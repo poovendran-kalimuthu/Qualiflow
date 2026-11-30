@@ -1,0 +1,79 @@
+const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
+const TOKEN_KEY = 'qualiflow_auth_token';
+
+export function getStoredToken() {
+  return localStorage.getItem(TOKEN_KEY) || '';
+}
+
+export function setStoredToken(token) {
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token);
+  } else {
+    localStorage.removeItem(TOKEN_KEY);
+  }
+}
+
+async function request(path, options = {}) {
+  const token = getStoredToken();
+  const response = await fetch(`${API_BASE}${path}`, {
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(options.headers || {}),
+    },
+    ...options,
+  });
+
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    if (response.status === 401) {
+      setStoredToken('');
+    }
+    const detail = Array.isArray(payload.details) ? ` (${payload.details.join(', ')})` : '';
+    const err = new Error((payload.error || `Request failed (${response.status})`) + detail);
+    err.status = response.status;
+    throw err;
+  }
+  return payload;
+}
+
+export const qmsApi = {
+  getHealth: () => request('/health'),
+  getAuthConfig: () => request('/auth/config'),
+  loginPassword: (body) =>
+    request('/auth/login', { method: 'POST', body: JSON.stringify(body) }),
+  loginGoogle: (payload) =>
+    request('/auth/google', {
+      method: 'POST',
+      body: JSON.stringify(typeof payload === 'string' ? { credential: payload } : payload),
+    }),
+  setPassword: (newPassword) =>
+    request('/auth/password', { method: 'POST', body: JSON.stringify({ newPassword }) }),
+  getMe: () => request('/auth/me'),
+
+  listUsers: () => request('/users'),
+  createUser: (body) =>
+    request('/users', { method: 'POST', body: JSON.stringify(body) }),
+  updateUser: (id, body) =>
+    request(`/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  updateUserRole: (id, role) =>
+    request(`/users/${id}/role`, { method: 'PATCH', body: JSON.stringify({ role }) }),
+  deleteUser: (id) =>
+    request(`/users/${id}`, { method: 'DELETE' }),
+
+  listTasks: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/tasks${qs ? `?${qs}` : ''}`);
+  },
+  listAssignees: () => request('/tasks/assignees'),
+  createTask: (body) =>
+    request('/tasks', { method: 'POST', body: JSON.stringify(body) }),
+  updateTask: (id, body) =>
+    request(`/tasks/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  acceptTask: (id) =>
+    request(`/tasks/${id}/accept`, { method: 'POST' }),
+  saveTaskIir: (id, body) =>
+    request(`/tasks/${id}/iir`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteTask: (id) =>
+    request(`/tasks/${id}`, { method: 'DELETE' }),
+};

@@ -1,0 +1,404 @@
+import { useState } from 'react';
+
+function BrandMark() {
+  return (
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="2" y="3" width="13" height="4" rx="1.5" fill="#252b59" />
+      <rect x="2" y="9.5" width="9.5" height="4" rx="1.5" fill="#0891b2" />
+      <path
+        d="M15.5 9.5H19C20.6569 9.5 22 10.8431 22 12.5V21H18V13.5H15.5V9.5Z"
+        fill="#252b59"
+      />
+      <rect x="9.5" y="15.5" width="5" height="5.5" rx="1.2" fill="#0891b2" />
+    </svg>
+  );
+}
+
+function Icon({ name }) {
+  const common = {
+    width: 16,
+    height: 16,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.75,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    'aria-hidden': true,
+  };
+
+  switch (name) {
+    case 'tasks':
+      return (
+        <svg {...common}>
+          <rect x="3" y="4" width="18" height="17" rx="2" />
+          <path d="M8 2v4" />
+          <path d="M16 2v4" />
+          <path d="m9 14 2 2 4-4" />
+        </svg>
+      );
+    case 'users':
+      return (
+        <svg {...common}>
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+          <circle cx="9" cy="7" r="4" />
+          <path d="M19 8v6" />
+          <path d="M22 11h-6" />
+        </svg>
+      );
+    case 'profile':
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="8" r="4" />
+          <path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1" />
+        </svg>
+      );
+    case 'settings':
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.78 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      );
+    case 'collapse':
+      return (
+        <svg {...common}>
+          <path d="M11 17l-5-5 5-5" />
+          <path d="M18 17V7" />
+        </svg>
+      );
+    case 'expand':
+      return (
+        <svg {...common}>
+          <path d="M13 17l5-5-5-5" />
+          <path d="M6 17V7" />
+        </svg>
+      );
+    case 'logout':
+      return (
+        <svg {...common}>
+          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+          <path d="m16 17 5-5-5-5" />
+          <path d="M21 12H9" />
+        </svg>
+      );
+    default:
+      return null;
+  }
+}
+
+export default function Sidebar({
+  user,
+  loading = false,
+  activeSection,
+  onSelectSection,
+  onOpenPassword,
+  onSignOut,
+  usersCount = 0,
+  tasksCount = 0,
+}) {
+  const [collapsed, setCollapsed] = useState(false);
+  const [usersExpanded, setUsersExpanded] = useState(true);
+  const [openFlyout, setOpenFlyout] = useState('');
+
+  const canManageUsers = Boolean(user?.permissions?.users?.view);
+  const initials = (user?.name || 'Q')
+    .split(' ')
+    .map((part) => part[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+
+  function handleNavClick(id) {
+    setOpenFlyout('');
+    onSelectSection(id);
+  }
+
+  return (
+    <aside
+      className={`sidebar ${collapsed ? 'is-collapsed' : 'is-expanded'}`}
+      aria-label="Primary navigation"
+    >
+      <div className="sidebar-brand-row">
+        <div className="sidebar-brand">
+          <div className="sidebar-logo-wrap">
+            <BrandMark />
+          </div>
+          {!collapsed && (
+            <div className="sidebar-brand-text">
+              <div className="sidebar-brand-title">Qualiflow QMS</div>
+              <div className="sidebar-brand-sub">{user?.role || 'Quality Workspace'}</div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="sidebar-toggle-row">
+        <button
+          type="button"
+          className="sidebar-toggle-btn"
+          onClick={() => {
+            setCollapsed((prev) => !prev);
+            setOpenFlyout('');
+          }}
+          aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          title={collapsed ? 'Expand sidebar' : 'Close sidebar'}
+        >
+          {!collapsed && <span>Close</span>}
+          <span className="sidebar-toggle-icon">
+            <Icon name={collapsed ? 'expand' : 'collapse'} />
+          </span>
+        </button>
+      </div>
+
+      <nav className="sidebar-nav" aria-label="QMS sections">
+        <div className="sidebar-group">
+          <button
+            type="button"
+            className={`sidebar-item ${activeSection === 'tasks' ? 'active' : ''}`}
+            onClick={() => handleNavClick('tasks')}
+            title={collapsed ? 'Task Manager' : undefined}
+          >
+            <span className="sidebar-item-icon">
+              <Icon name="tasks" />
+            </span>
+            {!collapsed && (
+              <>
+                <span className="sidebar-item-label">Task Manager</span>
+                {loading && tasksCount === 0 ? (
+                  <span className="skeleton-block skeleton-count" aria-hidden="true" />
+                ) : (
+                  <span className="sidebar-item-count">{tasksCount}</span>
+                )}
+              </>
+            )}
+          </button>
+        </div>
+
+        <hr className="sidebar-divider" />
+
+        {canManageUsers && (
+          <>
+            <div className="sidebar-group">
+              <div
+                className="sidebar-submenu-wrap"
+                onMouseLeave={() => {
+                  if (collapsed && openFlyout === 'users') setOpenFlyout('');
+                }}
+              >
+                <button
+                  type="button"
+                  className={`sidebar-item ${
+                    activeSection === 'users' || activeSection === 'rbac' ? 'active' : ''
+                  }`}
+                  onClick={() => {
+                    if (collapsed) {
+                      setOpenFlyout((prev) => (prev === 'users' ? '' : 'users'));
+                    } else {
+                      setUsersExpanded((prev) => !prev);
+                    }
+                  }}
+                  onMouseEnter={() => {
+                    if (collapsed) setOpenFlyout('users');
+                  }}
+                  aria-expanded={collapsed ? openFlyout === 'users' : usersExpanded}
+                  title={collapsed ? 'User Management' : undefined}
+                >
+                  <span className="sidebar-item-icon">
+                    <Icon name="users" />
+                  </span>
+                  {!collapsed && (
+                    <>
+                      <span className="sidebar-item-label">Users</span>
+                      {loading && usersCount === 0 ? (
+                        <span className="skeleton-block skeleton-count" aria-hidden="true" />
+                      ) : (
+                        <span className="sidebar-item-count">{usersCount}</span>
+                      )}
+                      <span className="sidebar-plusminus">{usersExpanded ? '−' : '+'}</span>
+                    </>
+                  )}
+                </button>
+
+                {!collapsed && usersExpanded && (
+                  <div className="sidebar-sublist">
+                    <button
+                      type="button"
+                      className={`sidebar-subitem ${activeSection === 'users' ? 'active' : ''}`}
+                      onClick={() => handleNavClick('users')}
+                    >
+                      <span className="sidebar-subdot" />
+                      <span>User Management</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`sidebar-subitem ${activeSection === 'rbac' ? 'active' : ''}`}
+                      onClick={() => handleNavClick('rbac')}
+                    >
+                      <span className="sidebar-subdot" />
+                      <span>Role Permissions</span>
+                    </button>
+                  </div>
+                )}
+
+                {collapsed && openFlyout === 'users' && (
+                  <div className="sidebar-flyout" role="menu" aria-label="Users menu">
+                    <button
+                      type="button"
+                      className={`sidebar-flyout-item ${activeSection === 'users' ? 'active' : ''}`}
+                      onClick={() => handleNavClick('users')}
+                    >
+                      <span className="sidebar-subdot" />
+                      <span>User Management</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`sidebar-flyout-item ${activeSection === 'rbac' ? 'active' : ''}`}
+                      onClick={() => handleNavClick('rbac')}
+                    >
+                      <span className="sidebar-subdot" />
+                      <span>Role Permissions</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <hr className="sidebar-divider" />
+          </>
+        )}
+
+        <div className="sidebar-group">
+          <button
+            type="button"
+            className={`sidebar-item ${activeSection === 'profile' ? 'active' : ''}`}
+            onClick={() => handleNavClick('profile')}
+            title={collapsed ? 'My Account' : undefined}
+          >
+            <span className="sidebar-item-icon">
+              <Icon name="profile" />
+            </span>
+            {!collapsed && <span className="sidebar-item-label">My Account</span>}
+          </button>
+
+          <button
+            type="button"
+            className="sidebar-item"
+            onClick={() => {
+              setOpenFlyout('');
+              onOpenPassword();
+            }}
+            title={collapsed ? 'Password Settings' : undefined}
+          >
+            <span className="sidebar-item-icon">
+              <Icon name="settings" />
+            </span>
+            {!collapsed && <span className="sidebar-item-label">Password Settings</span>}
+          </button>
+        </div>
+      </nav>
+
+      <div
+        className="sidebar-footer"
+        onMouseLeave={() => {
+          if (collapsed && openFlyout === 'user') setOpenFlyout('');
+        }}
+      >
+        {collapsed ? (
+          <>
+            <button
+              type="button"
+              className="sidebar-avatar-btn"
+              onClick={() => setOpenFlyout((prev) => (prev === 'user' ? '' : 'user'))}
+              onMouseEnter={() => setOpenFlyout('user')}
+              aria-label="Account menu"
+            >
+              {user?.picture ? (
+                <img
+                  className="sidebar-avatar"
+                  src={user.picture}
+                  alt={user.name}
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                <span className="sidebar-avatar">{initials}</span>
+              )}
+            </button>
+
+            {openFlyout === 'user' && (
+              <div className="sidebar-flyout sidebar-flyout-user" role="menu">
+                <div className="sidebar-flyout-profile">
+                  {user?.picture ? (
+                    <img
+                      className="sidebar-avatar"
+                      src={user.picture}
+                      alt={user.name}
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    <span className="sidebar-avatar">{initials}</span>
+                  )}
+                  <div>
+                    <div className="sidebar-user-name">{user?.name}</div>
+                    <div className="sidebar-user-role">{user?.role}</div>
+                  </div>
+                </div>
+                <hr className="sidebar-divider" style={{ margin: '10px 0' }} />
+                <button
+                  type="button"
+                  className="sidebar-flyout-item"
+                  onClick={() => {
+                    setOpenFlyout('');
+                    onOpenPassword();
+                  }}
+                >
+                  <Icon name="settings" />
+                  <span>Password Settings</span>
+                </button>
+                <button
+                  type="button"
+                  className="sidebar-flyout-item"
+                  onClick={() => {
+                    setOpenFlyout('');
+                    onSignOut();
+                  }}
+                >
+                  <Icon name="logout" />
+                  <span>Logout</span>
+                </button>
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="sidebar-user-row">
+            <div className="sidebar-user-info">
+              {user?.picture ? (
+                <img
+                  className="sidebar-avatar"
+                  src={user.picture}
+                  alt={user.name}
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                <span className="sidebar-avatar">{initials}</span>
+              )}
+              <div className="sidebar-user-text">
+                <div className="sidebar-user-name">{user?.name}</div>
+                <div className="sidebar-user-role">{user?.role}</div>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="sidebar-logout-btn"
+              onClick={onSignOut}
+              aria-label="Logout"
+              title="Logout"
+            >
+              <Icon name="logout" />
+            </button>
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}

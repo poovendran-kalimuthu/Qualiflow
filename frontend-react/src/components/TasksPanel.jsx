@@ -1,0 +1,1400 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  CircuitBoard,
+  ClipboardCheck,
+  Cog,
+  Cpu,
+  Eye,
+  Factory,
+  FileCheck2,
+  Flag,
+  Layers,
+  Lock,
+  MoreHorizontal,
+  Package,
+  PackageCheck,
+  Pencil,
+  Plus,
+  Search,
+  ShieldAlert,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
+import Modal from './Modal.jsx';
+import CustomSelect from './CustomSelect.jsx';
+import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
+import {
+  canAssignerDeleteTask,
+  canUserWorkOnTask,
+  isTaskAccepted,
+  isTaskAssigned,
+  isTaskAssignee,
+  isTaskAssigner,
+} from '../utils/taskAccess.js';
+
+const CATEGORY_ICON_MAP = {
+  'Inward Inspection': PackageCheck,
+  'Device Inspection': Cpu,
+  'Vendor-line Inspection': Factory,
+};
+
+const SUBCATEGORY_META = {
+  'Mechanical components Inward': {
+    icon: Cog,
+    hint: 'Machined housings, enclosures, fasteners & dimensional tolerances',
+  },
+  'Electrical & Electronics components Inward': {
+    icon: CircuitBoard,
+    hint: 'PCBs, power modules, cables, sensors & ESD verification',
+  },
+  'Bought - out (Consumables)': {
+    icon: Package,
+    hint: 'Gaskets, adhesives, labels, packaging & standard COTS stock',
+  },
+  'Sub - Assembly QC': {
+    icon: Layers,
+    hint: 'Pre-assembled modules, sub-frames & kitted vendor builds',
+  },
+  'Intermediate QC': {
+    icon: SlidersHorizontal,
+    hint: 'In-process assembly verification, torque & mid-line build checks',
+  },
+  'Final QC': {
+    icon: CheckCircle2,
+    hint: 'End-of-line calibration, functional testing, firmware & burn-in',
+  },
+  'Final Visual Inspection': {
+    icon: Eye,
+    hint: 'Cosmetic finish, labeling, serialization & dispatch readiness',
+  },
+  'Vendor Visit Inspection': {
+    icon: ClipboardCheck,
+    hint: 'On-site supplier production line audit, FAI & lot checks',
+  },
+  'CAPA Visit': {
+    icon: ShieldAlert,
+    hint: 'Corrective & preventive action effectiveness audit at vendor site',
+  },
+};
+
+const PRIORITIES = ['Low', 'Medium', 'High', 'Critical'];
+
+export const TASK_CATEGORIES = [
+  {
+    id: 'Inward Inspection',
+    label: 'Inward Inspection',
+    num: '01',
+    subtitle: 'Incoming raw material, lot sampling & CoA checks',
+    pathLabel: 'Inward Inspection Path',
+    tone: 'cyan',
+    subCategories: [
+      'Mechanical components Inward',
+      'Electrical & Electronics components Inward',
+      'Bought - out (Consumables)',
+      'Sub - Assembly QC',
+    ],
+    fields: [
+      { key: 'supplierName', label: 'Supplier / Vendor Name', type: 'text', placeholder: 'e.g. Apex Precision Metals', required: true },
+      { key: 'poOrGrnNumber', label: 'PO / GRN Number', type: 'text', placeholder: 'e.g. GRN-2026-412', required: true },
+      { key: 'lotNumber', label: 'Material / Lot Number', type: 'text', placeholder: 'e.g. LOT-884', required: true },
+      { key: 'sampleQty', label: 'Sample Quantity', type: 'number', placeholder: 'e.g. 50', required: false },
+      {
+        key: 'coaStatus',
+        label: 'CoA Status',
+        type: 'select',
+        options: ['Pending', 'Verified', 'Missing'],
+        defaultValue: 'Pending',
+        required: false,
+      },
+    ],
+  },
+  {
+    id: 'Device Inspection',
+    label: 'Device Inspection',
+    num: '02',
+    subtitle: 'Device assembly verification, functional & safety QC',
+    pathLabel: 'Device Inspection Path',
+    tone: 'indigo',
+    subCategories: [
+      'Intermediate QC',
+      'Final QC',
+      'Final Visual Inspection',
+    ],
+    fields: [
+      { key: 'deviceModel', label: 'Device Model', type: 'text', placeholder: 'e.g. QF-Sensor Pro v3', required: true },
+      { key: 'serialNumber', label: 'Serial / Unit Number', type: 'text', placeholder: 'e.g. SN-00492', required: true },
+      { key: 'firmwareVersion', label: 'Firmware / Build Version', type: 'text', placeholder: 'e.g. v2.4.1', required: false },
+      { key: 'testRigId', label: 'Test Rig / Calibration ID', type: 'text', placeholder: 'e.g. RIG-07', required: true },
+      {
+        key: 'inspectionStage',
+        label: 'Device Stage',
+        type: 'select',
+        options: ['In-Process Assembly', 'Final Functional QC', 'Burn-In Test'],
+        defaultValue: 'Final Functional QC',
+        required: false,
+      },
+    ],
+  },
+  {
+    id: 'Vendor-line Inspection',
+    label: 'Vendor - line QC',
+    num: '03',
+    subtitle: 'Supplier production line & pre-dispatch inspection',
+    pathLabel: 'Vendor - line QC Path',
+    tone: 'amber',
+    subCategories: [
+      'Vendor Visit Inspection',
+      'CAPA Visit',
+    ],
+    fields: [
+      { key: 'vendorName', label: 'Vendor Name', type: 'text', placeholder: 'e.g. Orion Electronics Ltd.', required: true },
+      { key: 'productionLine', label: 'Production Line / Plant', type: 'text', placeholder: 'e.g. Line B · Chennai', required: true },
+      { key: 'batchOrWorkOrder', label: 'Batch / Work Order #', type: 'text', placeholder: 'e.g. WO-9910', required: true },
+      {
+        key: 'auditType',
+        label: 'Inspection Type',
+        type: 'select',
+        options: ['First Article (FAI)', 'In-Line Process Audit', 'Pre-Dispatch Lot Check'],
+        defaultValue: 'In-Line Process Audit',
+        required: false,
+      },
+      { key: 'lineContact', label: 'Vendor Line Contact', type: 'text', placeholder: 'e.g. R. Karthik', required: false },
+    ],
+  },
+];
+
+function getCategoryDisplayLabel(categoryId) {
+  const match = TASK_CATEGORIES.find((c) => c.id === categoryId);
+  return match ? match.label : categoryId;
+}
+
+function getCategoryTone(categoryId) {
+  const match = TASK_CATEGORIES.find((c) => c.id === categoryId);
+  return match ? match.tone : 'cyan';
+}
+
+function getDefaultSubCategory(categoryId) {
+  const match = TASK_CATEGORIES.find((c) => c.id === categoryId) || TASK_CATEGORIES[0];
+  return match.subCategories[0] || '';
+}
+
+const KANBAN_COLUMNS = [
+  { id: 'To Do', label: 'To Do', dotClass: 'kb-dot-todo', countClass: 'kb-count-todo', progress: 0 },
+  { id: 'In Progress', label: 'In Progress', dotClass: 'kb-dot-progress', countClass: 'kb-count-progress', progress: 2 },
+  { id: 'Review', label: 'Review', dotClass: 'kb-dot-review', countClass: 'kb-count-review', progress: 3 },
+  { id: 'Complete', label: 'Complete', dotClass: 'kb-dot-complete', countClass: 'kb-count-complete', progress: 4 },
+];
+
+const TASK_STAGES = KANBAN_COLUMNS.map((c) => c.id);
+
+const CATEGORY_PILL_CLASS = {
+  'Inward Inspection': 'tm-cat-inward',
+  'Device Inspection': 'tm-cat-device',
+  'Vendor-line Inspection': 'tm-cat-vendor',
+};
+
+const PRIORITY_TAG_CLASS = {
+  Low: 'kb-tag-low',
+  Medium: 'kb-tag-medium',
+  High: 'kb-tag-high',
+  Critical: 'kb-tag-critical',
+};
+
+function TaskLogoMark() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M9 11l3 3L22 4" />
+      <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+    </svg>
+  );
+}
+
+const INWARD_COMPONENT_FORM_CONFIG = {
+  showTitle: false,
+  showDueDate: false,
+  showTaskCode: false,
+  fields: [
+    {
+      key: 'partName',
+      label: 'Part Name',
+      type: 'text',
+      placeholder: 'e.g. Sensor Housing / Controller PCB',
+      required: true,
+    },
+    {
+      key: 'vendorName',
+      label: 'Vendor Name',
+      type: 'text',
+      placeholder: 'e.g. Apex Precision Metals',
+      required: true,
+    },
+    {
+      key: 'partNumber',
+      label: 'Part Number',
+      type: 'text',
+      placeholder: 'e.g. PRT-2026-412',
+      required: true,
+    },
+    {
+      key: 'grnNumber',
+      label: 'GRN (Optional)',
+      type: 'text',
+      placeholder: 'e.g. GRN-2026-412',
+      required: false,
+    },
+    {
+      key: 'receivedQty',
+      label: 'Received Quantity',
+      type: 'number',
+      min: 1,
+      placeholder: 'e.g. 50',
+      required: true,
+    },
+  ],
+};
+
+const SUBCATEGORY_FORM_CONFIG = {
+  'Mechanical components Inward': INWARD_COMPONENT_FORM_CONFIG,
+  'Electrical & Electronics components Inward': INWARD_COMPONENT_FORM_CONFIG,
+  'Bought - out (Consumables)': INWARD_COMPONENT_FORM_CONFIG,
+  'Sub - Assembly QC': {
+    showTitle: false,
+    showDueDate: false,
+    showTaskCode: false,
+    fields: [
+      {
+        key: 'assemblyName',
+        label: 'Assembly Name',
+        type: 'text',
+        placeholder: 'e.g. Sensor Core Module',
+        required: true,
+      },
+      {
+        key: 'deviceName',
+        label: 'Device Name',
+        type: 'text',
+        placeholder: 'e.g. QF-Sensor Pro v3',
+        required: true,
+      },
+      {
+        key: 'vendorName',
+        label: 'Vendor Name',
+        type: 'text',
+        placeholder: 'e.g. Orion Electronics Ltd.',
+        required: true,
+      },
+      {
+        key: 'grnNumber',
+        label: 'GRN (Optional)',
+        type: 'text',
+        placeholder: 'e.g. GRN-2026-412',
+        required: false,
+      },
+      {
+        key: 'receivedQty',
+        label: 'Received Quantity',
+        type: 'number',
+        min: 1,
+        placeholder: 'e.g. 25',
+        required: true,
+      },
+    ],
+  },
+};
+
+function getTaskFormConfig(categoryId, subCategory) {
+  const override = SUBCATEGORY_FORM_CONFIG[subCategory];
+  if (override) {
+    return {
+      showTitle: override.showTitle ?? true,
+      showDueDate: override.showDueDate ?? true,
+      showTaskCode: override.showTaskCode ?? true,
+      fields: override.fields,
+    };
+  }
+  const cat = TASK_CATEGORIES.find((c) => c.id === categoryId) || TASK_CATEGORIES[0];
+  return {
+    showTitle: true,
+    showDueDate: true,
+    showTaskCode: true,
+    fields: cat.fields,
+  };
+}
+
+function createInitialDetails(categoryId, subCategory = getDefaultSubCategory(categoryId)) {
+  const formConfig = getTaskFormConfig(categoryId, subCategory);
+  const details = {};
+  for (const f of formConfig.fields) {
+    details[f.key] = f.defaultValue || '';
+  }
+  return details;
+}
+
+function createEmptyForm(
+  categoryId = 'Inward Inspection',
+  subCategory = getDefaultSubCategory(categoryId)
+) {
+  const resolvedSub = subCategory || getDefaultSubCategory(categoryId);
+  const formConfig = getTaskFormConfig(categoryId, resolvedSub);
+  return {
+    title: '',
+    taskCode: '',
+    category: categoryId,
+    subCategory: resolvedSub,
+    priority: 'Medium',
+    assignedTo: '',
+    assignedToEmail: '',
+    dueDate: formConfig.showDueDate ? new Date().toISOString().slice(0, 10) : '',
+    description: '',
+    details: createInitialDetails(categoryId, resolvedSub),
+  };
+}
+
+function formatDetailsSummary(task) {
+  const d = task?.details || {};
+  if (task.category === 'Inward Inspection') {
+    if (d.assemblyName || d.deviceName) {
+      return [
+        d.vendorName || d.supplierName,
+        d.deviceName,
+        d.grnNumber || d.poOrGrnNumber,
+        d.receivedQty ? `Qty ${d.receivedQty}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+    }
+    if (d.partName || d.partNumber || d.receivedQty) {
+      return [
+        d.vendorName || d.supplierName,
+        d.partNumber,
+        d.grnNumber || d.poOrGrnNumber,
+        d.receivedQty ? `Qty ${d.receivedQty}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+    }
+    return [d.supplierName, d.poOrGrnNumber, d.lotNumber ? `Lot ${d.lotNumber}` : '']
+      .filter(Boolean)
+      .join(' · ');
+  }
+  if (task.category === 'Device Inspection') {
+    return [d.deviceModel, d.serialNumber, d.testRigId].filter(Boolean).join(' · ');
+  }
+  if (task.category === 'Vendor-line Inspection') {
+    return [d.vendorName, d.productionLine, d.batchOrWorkOrder].filter(Boolean).join(' · ');
+  }
+  return '';
+}
+
+function getInitials(name = 'U') {
+  return String(name)
+    .split(' ')
+    .map((p) => p[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+}
+
+export default function TasksPanel({
+  items,
+  users = [],
+  currentUser = null,
+  loading = false,
+  permissions,
+  initialCategory = '',
+  onCreate,
+  onUpdate,
+  onAccept,
+  onDelete,
+  onStatusChange,
+  onOpenIir,
+}) {
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalStep, setModalStep] = useState('confirm');
+  const [editingTask, setEditingTask] = useState(null);
+  const [selectedCategory, setSelectedCategory] = useState(
+    initialCategory || 'Inward Inspection'
+  );
+  const [selectedSubCategory, setSelectedSubCategory] = useState(() =>
+    getDefaultSubCategory(initialCategory || 'Inward Inspection')
+  );
+  const [form, setForm] = useState(() =>
+    createEmptyForm(
+      initialCategory || 'Inward Inspection',
+      getDefaultSubCategory(initialCategory || 'Inward Inspection')
+    )
+  );
+  const [modalError, setModalError] = useState('');
+
+  const [search, setSearch] = useState('');
+  const [openCardMenuId, setOpenCardMenuId] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (initialCategory) {
+      setSelectedCategory(initialCategory);
+      setSelectedSubCategory(getDefaultSubCategory(initialCategory));
+    }
+  }, [initialCategory]);
+
+  const canCreate = Boolean(permissions?.create);
+  const canUpdate = Boolean(permissions?.update);
+
+  const activeCategoryConfig =
+    TASK_CATEGORIES.find((c) => c.id === selectedCategory) || TASK_CATEGORIES[0];
+
+  const activeSubCategory = activeCategoryConfig.subCategories.includes(selectedSubCategory)
+    ? selectedSubCategory
+    : activeCategoryConfig.subCategories[0];
+
+  const activeFormConfig = getTaskFormConfig(
+    activeCategoryConfig.id,
+    modalStep === 'form' ? form.subCategory : activeSubCategory
+  );
+
+  const filtered = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    if (!term) return items;
+    return items.filter((task) => {
+      const detailSummary = formatDetailsSummary(task).toLowerCase();
+      const catLabel = getCategoryDisplayLabel(task.category).toLowerCase();
+      return (
+        task.taskCode.toLowerCase().includes(term) ||
+        (task.iirNumber || '').toLowerCase().includes(term) ||
+        task.title.toLowerCase().includes(term) ||
+        task.category.toLowerCase().includes(term) ||
+        catLabel.includes(term) ||
+        (task.subCategory || '').toLowerCase().includes(term) ||
+        (task.assignedTo || '').toLowerCase().includes(term) ||
+        (task.description || '').toLowerCase().includes(term) ||
+        detailSummary.includes(term)
+      );
+    });
+  }, [items, search]);
+
+  const teamAvatars = useMemo(() => {
+    if (users.length > 0) {
+      return users.slice(0, 3);
+    }
+    const uniqueNames = Array.from(
+      new Set(items.map((t) => t.assignedTo).filter((n) => n && n !== 'Unassigned'))
+    );
+    return uniqueNames.slice(0, 3).map((name) => ({ id: name, name }));
+  }, [users, items]);
+
+  const extraTeamCount = Math.max(0, users.length - teamAvatars.length);
+
+  function openCreateModal(categoryId = selectedCategory || 'Inward Inspection') {
+    const resolvedCategory = categoryId || 'Inward Inspection';
+    const defaultSub = getDefaultSubCategory(resolvedCategory);
+    setEditingTask(null);
+    setSelectedCategory(resolvedCategory);
+    setSelectedSubCategory(defaultSub);
+    setForm(createEmptyForm(resolvedCategory, defaultSub));
+    setModalError('');
+    setModalStep('confirm');
+    setModalOpen(true);
+  }
+
+  function openEditModal(task) {
+    const resolvedCategory = task.category || 'Inward Inspection';
+    const resolvedSub = task.subCategory || getDefaultSubCategory(resolvedCategory);
+    const matchedUser = users.find(
+      (u) =>
+        (task.assignedToEmail && u.email === task.assignedToEmail) ||
+        (task.assignedTo && u.name === task.assignedTo)
+    );
+    setEditingTask(task);
+    setSelectedCategory(resolvedCategory);
+    setSelectedSubCategory(resolvedSub);
+    setForm({
+      title: task.title || '',
+      taskCode: task.taskCode || '',
+      category: resolvedCategory,
+      subCategory: resolvedSub,
+      priority: task.priority || 'Medium',
+      assignedTo:
+        task.assignedTo && task.assignedTo !== 'Unassigned' ? task.assignedTo : '',
+      assignedToEmail: task.assignedToEmail || matchedUser?.email || '',
+      dueDate: task.dueDate ? String(task.dueDate).slice(0, 10) : '',
+      description: task.description || '',
+      details: {
+        ...createInitialDetails(resolvedCategory, resolvedSub),
+        ...(task.details || {}),
+      },
+    });
+    setModalError('');
+    setModalStep('form');
+    setModalOpen(true);
+  }
+
+  function handleSelectCategoryOption(categoryId) {
+    setSelectedCategory(categoryId);
+    setSelectedSubCategory(getDefaultSubCategory(categoryId));
+  }
+
+  function handleConfirmCategoryPath() {
+    setModalError('');
+    setSelectedSubCategory((prev) =>
+      activeCategoryConfig.subCategories.includes(prev)
+        ? prev
+        : getDefaultSubCategory(activeCategoryConfig.id)
+    );
+    setModalStep('subcategory');
+  }
+
+  function handleConfirmSubCategoryPath() {
+    if (!activeSubCategory) {
+      setModalError(`Please select a sub-category for ${activeCategoryConfig.label}.`);
+      return;
+    }
+    setModalError('');
+    setForm(createEmptyForm(activeCategoryConfig.id, activeSubCategory));
+    setModalStep('form');
+  }
+
+  function updateDetailField(key, value) {
+    setForm((prev) => ({
+      ...prev,
+      details: {
+        ...prev.details,
+        [key]: value,
+      },
+    }));
+  }
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setModalError('');
+    if (activeFormConfig.showTitle && !form.title.trim()) {
+      setModalError('Task title is required.');
+      return;
+    }
+
+    if (!form.subCategory) {
+      setModalError(`Sub-category is required for ${activeCategoryConfig.label}.`);
+      return;
+    }
+
+    for (const field of activeFormConfig.fields) {
+      const rawValue = String(form.details?.[field.key] || '').trim();
+      if (field.required && !rawValue) {
+        setModalError(`${field.label} is required for ${form.subCategory}.`);
+        return;
+      }
+      if (field.type === 'number' && rawValue) {
+        const numericVal = Number(rawValue);
+        if (!Number.isFinite(numericVal) || numericVal <= 0) {
+          setModalError(`${field.label} must be greater than 0.`);
+          return;
+        }
+      }
+    }
+
+    const derivedTitle = form.title.trim()
+      ? form.title.trim()
+      : form.details?.assemblyName
+        ? form.details?.deviceName
+          ? `${form.details.assemblyName.trim()} (${form.details.deviceName.trim()})`
+          : form.details.assemblyName.trim()
+        : form.details?.partName
+          ? form.details?.partNumber
+            ? `${form.details.partName.trim()} (${form.details.partNumber.trim()})`
+            : form.details.partName.trim()
+          : form.subCategory;
+
+    setSubmitting(true);
+    try {
+      if (editingTask) {
+        await onUpdate(editingTask._id, {
+          title: derivedTitle,
+          subCategory: form.subCategory,
+          priority: form.priority,
+          assignedTo: form.assignedTo,
+          assignedToEmail: form.assignedToEmail,
+          dueDate: activeFormConfig.showDueDate ? form.dueDate : '',
+          description: form.description,
+          details: form.details,
+        });
+      } else {
+        await onCreate({
+          ...form,
+          title: derivedTitle,
+          dueDate: activeFormConfig.showDueDate ? form.dueDate : '',
+          taskCode: activeFormConfig.showTaskCode ? form.taskCode : '',
+          category: activeCategoryConfig.id,
+          subCategory: form.subCategory,
+        });
+      }
+      setEditingTask(null);
+      setModalOpen(false);
+    } catch (err) {
+      setModalError(err.message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function renderTaskCard(task) {
+    const colMeta = KANBAN_COLUMNS.find((c) => c.id === task.status) || KANBAN_COLUMNS[0];
+    const progressCount = colMeta.progress;
+    const stageIdx = TASK_STAGES.indexOf(task.status);
+    const nextStage =
+      stageIdx >= 0 && stageIdx < TASK_STAGES.length - 1 ? TASK_STAGES[stageIdx + 1] : null;
+    const detailSummary = formatDetailsSummary(task);
+    const menuOpen = openCardMenuId === task._id;
+    const hasWorkAccess = canUserWorkOnTask(task, currentUser);
+    const isAssigner = isTaskAssigner(task, currentUser);
+    const isAssignee = isTaskAssignee(task, currentUser);
+    const accepted = isTaskAccepted(task);
+    const canAccept = canUpdate && !accepted && (isAssignee || !isTaskAssigned(task));
+    const canWork = canUpdate && hasWorkAccess;
+    const canEdit = canUpdate && isAssigner;
+    const canDelete = canAssignerDeleteTask(task, currentUser);
+    const isRestricted = isTaskAssigned(task) && !hasWorkAccess;
+    const hasMenuActions =
+      canAccept || (canWork && accepted && task.status !== 'Complete') || canEdit || canDelete || (canWork && accepted && Boolean(nextStage));
+    const assignerLabel = task.assignedByName || task.assignedBy || task.createdBy || '';
+
+    return (
+      <article key={task._id} className="kb-card">
+        <div className="kb-card-top">
+          <div className="kb-card-tags">
+            <span className={`tm-cat-pill ${CATEGORY_PILL_CLASS[task.category] || ''}`}>
+              {getCategoryDisplayLabel(task.category)}
+            </span>
+            <span className={`kb-priority-pill ${PRIORITY_TAG_CLASS[task.priority] || ''}`}>
+              {task.priority}
+            </span>
+            <span className={`kb-status-pill ${colMeta.countClass}`}>
+              <span className={`kb-col-dot ${colMeta.dotClass}`} />
+              <span>{task.status}</span>
+            </span>
+          </div>
+
+          {hasMenuActions && (
+            <div className="kb-menu-wrap">
+              <button
+                type="button"
+                className="kb-dots-btn"
+                aria-label={`Options for ${task.taskCode}`}
+                onClick={() => setOpenCardMenuId((prev) => (prev === task._id ? '' : task._id))}
+              >
+                <MoreHorizontal size={16} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+              {menuOpen && (
+                <div className="kb-card-menu" role="menu">
+                  {canAccept && (
+                    <button
+                      type="button"
+                      className="kb-menu-action-item"
+                      onClick={() => {
+                        setOpenCardMenuId('');
+                        onAccept?.(task);
+                      }}
+                    >
+                      <Check size={13} strokeWidth={2} aria-hidden="true" />
+                      <span>Accept Task</span>
+                    </button>
+                  )}
+                  {canWork && accepted && task.status !== 'Complete' && (
+                    <button
+                      type="button"
+                      className="kb-menu-action-item"
+                      onClick={() => {
+                        setOpenCardMenuId('');
+                        onOpenIir?.(task);
+                      }}
+                    >
+                      <ClipboardCheck size={13} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Work / Complete IIR</span>
+                    </button>
+                  )}
+                  {canEdit && (
+                    <button
+                      type="button"
+                      className="kb-menu-action-item"
+                      onClick={() => {
+                        setOpenCardMenuId('');
+                        openEditModal(task);
+                      }}
+                    >
+                      <Pencil size={13} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Edit Task</span>
+                    </button>
+                  )}
+                  {canWork && accepted && nextStage && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenCardMenuId('');
+                        onStatusChange(task._id, nextStage);
+                      }}
+                    >
+                      Move to {nextStage} →
+                    </button>
+                  )}
+                  {canDelete && (
+                    <button
+                      type="button"
+                      className="is-danger"
+                      onClick={() => {
+                        setOpenCardMenuId('');
+                        onDelete?.(task._id, task.taskCode);
+                      }}
+                    >
+                      Delete Task
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {(task.subCategory || task.iirNumber) && (
+          <div className={`kb-card-subcat-row tone-${getCategoryTone(task.category)}`}>
+            {task.subCategory && (
+              <span className="kb-subcat-label">
+                <span className="kb-subcat-dot" aria-hidden="true" />
+                <span>{task.subCategory}</span>
+              </span>
+            )}
+            {task.iirNumber && (
+              <span className="tm-iir-badge" title="Assigned IIR Number">
+                {task.iirNumber}
+              </span>
+            )}
+          </div>
+        )}
+
+        <h3 className="kb-card-title">{task.title}</h3>
+        <p className="kb-card-desc">
+          {task.description || detailSummary || 'Quality inspection workflow task.'}
+        </p>
+        {task.description && detailSummary && (
+          <div className="kb-card-meta-line">{detailSummary}</div>
+        )}
+
+        <div className="kb-progress-block">
+          <div className="kb-progress-header">
+            <span>Progress</span>
+            <strong>{progressCount}/4</strong>
+          </div>
+          <div className="kb-progress-segments">
+            {[1, 2, 3, 4].map((step) => (
+              <span
+                key={step}
+                className={`kb-progress-bar ${
+                  step <= progressCount
+                    ? `is-filled stage-${colMeta.id.toLowerCase().replace(/\s+/g, '-')}`
+                    : ''
+                }`}
+              />
+            ))}
+          </div>
+        </div>
+
+        <div className="kb-card-footer">
+          <div
+            className="kb-assignee"
+            title={
+              assignerLabel
+                ? `Assigned to ${task.assignedTo || 'Unassigned'} by ${assignerLabel}`
+                : undefined
+            }
+          >
+            <span className="kb-assignee-avatar">{getInitials(task.assignedTo || 'U')}</span>
+            <span className="kb-assignee-name">{task.assignedTo || 'Unassigned'}</span>
+          </div>
+
+          <div className="kb-footer-right">
+            <span className="kb-code-pill">{task.taskCode}</span>
+            {task.status === 'Complete' ? (
+              <button
+                type="button"
+                className="kb-advance-btn is-view-iir"
+                onClick={() => onOpenIir?.(task)}
+                title="View completed Inspection Report (IIR)"
+              >
+                <FileCheck2 size={12} strokeWidth={1.85} aria-hidden="true" />
+                <span>View IIR</span>
+              </button>
+            ) : canAccept ? (
+              <button
+                type="button"
+                className="kb-advance-btn is-accept"
+                onClick={() => onAccept?.(task)}
+                title="Accept task to begin QC and lock deletion"
+              >
+                <Check size={12} strokeWidth={2.2} aria-hidden="true" />
+                <span>Accept Task</span>
+              </button>
+            ) : !accepted && isAssigner ? (
+              <span
+                className="kb-locked-pill is-pending"
+                title={`Waiting for ${task.assignedTo || 'assignee'} to accept. You can edit or delete until accepted.`}
+              >
+                <span>Pending Accept</span>
+              </span>
+            ) : canWork ? (
+              <button
+                type="button"
+                className="kb-advance-btn"
+                onClick={() => onOpenIir?.(task)}
+                title="Open QC Workspace to Complete IIR"
+              >
+                <ClipboardCheck size={12} strokeWidth={1.85} aria-hidden="true" />
+                <span>Complete IIR →</span>
+              </button>
+            ) : (
+              isRestricted && (
+                <span
+                  className="kb-locked-pill"
+                  title={`Only ${task.assignedTo || 'the assigned person'} and ${
+                    assignerLabel || 'the task assigner'
+                  } can work on this task`}
+                >
+                  <Lock size={11} strokeWidth={1.85} aria-hidden="true" />
+                  <span>Assigned only</span>
+                </span>
+              )
+            )}
+          </div>
+        </div>
+      </article>
+    );
+  }
+
+  return (
+    <section className="kb-shell" aria-label="Task Manager">
+      <div className="kb-header-bar">
+        <div className="kb-brand-title">
+          <span className="kb-brand-square">
+            <TaskLogoMark />
+          </span>
+          <h1>Task Manager</h1>
+        </div>
+
+        <div className="kb-header-right">
+          {loading && <SyncStatusBadge label="Syncing tasks..." />}
+
+          <div className="kb-search-box">
+            <span className="kb-search-icon" aria-hidden="true">
+              <Search size={15} strokeWidth={1.75} />
+            </span>
+            <input
+              type="search"
+              aria-label="Search tasks"
+              placeholder="Search..."
+              value={search}
+              disabled={loading}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+
+          {loading && teamAvatars.length === 0 ? (
+            <div className="kb-avatar-stack" aria-hidden="true">
+              <span className="skeleton-block skeleton-circle-sm" />
+              <span className="skeleton-block skeleton-circle-sm" />
+              <span className="skeleton-block skeleton-circle-sm" />
+            </div>
+          ) : (
+            teamAvatars.length > 0 && (
+              <div className="kb-avatar-stack" aria-label="Quality team">
+                {teamAvatars.map((member) => (
+                  <span key={member.id} className="kb-stack-avatar" title={member.name}>
+                    {member.picture ? (
+                      <img src={member.picture} alt={member.name} referrerPolicy="no-referrer" />
+                    ) : (
+                      getInitials(member.name)
+                    )}
+                  </span>
+                ))}
+                {extraTeamCount > 0 && (
+                  <span className="kb-stack-more">+{extraTeamCount}</span>
+                )}
+              </div>
+            )
+          )}
+
+          {canCreate && (
+            <button
+              type="button"
+              className="btn-kb-new"
+              disabled={loading}
+              onClick={() => openCreateModal(selectedCategory)}
+            >
+              <Plus size={15} strokeWidth={2} aria-hidden="true" />
+              <span>New Task</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Flat Cards Grid (With Priority & Status) */}
+      {loading ? (
+        <TasksSkeletonGrid count={6} />
+      ) : filtered.length === 0 ? (
+        <div className="empty-state">
+          <span>
+            {search.trim()
+              ? 'No tasks match your search.'
+              : 'No tasks created yet. Click + New Task to create one.'}
+          </span>
+          {search.trim() && (
+            <button type="button" className="btn btn-ghost" onClick={() => setSearch('')}>
+              Clear search
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="kb-cards-grid section-transition">
+          {filtered.map(renderTaskCard)}
+        </div>
+      )}
+
+      {/* 3-Step Category, Sub-category & Task Creation Modal Flow */}
+      <Modal
+        open={modalOpen}
+        label={editingTask ? `Edit ${editingTask.taskCode}` : 'Create Inspection Task'}
+        cardClassName={
+          modalStep === 'form'
+            ? 'modal-card-wide tm-modal-card'
+            : 'modal-card-wide tm-modal-landscape'
+        }
+        onClose={() => {
+          setEditingTask(null);
+          setModalOpen(false);
+        }}
+      >
+        <div key={modalStep} className="section-transition">
+          <div className="modal-header">
+            <div>
+              <h3>
+                {modalStep === 'confirm'
+                  ? 'Select Task Category'
+                  : modalStep === 'subcategory'
+                    ? 'Select Sub-category'
+                    : editingTask
+                      ? `Edit ${activeCategoryConfig.label} Task`
+                      : `Create ${activeCategoryConfig.label} Task`}
+              </h3>
+              {editingTask ? (
+                <div className="tm-modal-step-indicator">
+                  <span className="is-current">Editing {editingTask.taskCode}</span>
+                </div>
+              ) : (
+                <div className="tm-modal-step-indicator">
+                  <span className={modalStep === 'confirm' ? 'is-current' : 'is-done'}>
+                    {modalStep !== 'confirm' && <Check size={12} strokeWidth={2.25} aria-hidden="true" />}
+                    1. Category
+                  </span>
+                  <ChevronRight size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span
+                    className={
+                      modalStep === 'subcategory'
+                        ? 'is-current'
+                        : modalStep === 'form'
+                          ? 'is-done'
+                          : ''
+                    }
+                  >
+                    {modalStep === 'form' && <Check size={12} strokeWidth={2.25} aria-hidden="true" />}
+                    2. Sub-category
+                  </span>
+                  <ChevronRight size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span className={modalStep === 'form' ? 'is-current' : ''}>
+                    3. Task Form
+                  </span>
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              className="modal-close-icon-btn"
+              onClick={() => {
+                setEditingTask(null);
+                setModalOpen(false);
+              }}
+              aria-label="Close modal"
+            >
+              <X size={16} strokeWidth={1.75} />
+            </button>
+          </div>
+
+          {modalError && (
+            <div className="auth-error" role="alert">
+              {modalError}
+            </div>
+          )}
+
+          {modalStep === 'confirm' && (
+            <div className="tm-confirm-step">
+              <p className="panel-subtitle" style={{ marginBottom: '14px' }}>
+                Choose the inspection workflow category to continue to sub-categories.
+              </p>
+
+              <div className="tm-confirm-list" role="radiogroup" aria-label="Select task category">
+                {TASK_CATEGORIES.map((cat) => {
+                  const isSelected = selectedCategory === cat.id;
+                  const CatIcon = CATEGORY_ICON_MAP[cat.id] || PackageCheck;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={isSelected}
+                      className={`tm-confirm-option ${isSelected ? 'is-selected' : ''}`}
+                      onClick={() => handleSelectCategoryOption(cat.id)}
+                    >
+                      <div className="tm-hero-card-top">
+                        <span className="tm-hero-icon-stage" aria-hidden="true">
+                          <CatIcon size={28} strokeWidth={1.6} />
+                        </span>
+                        <span
+                          className={`tm-subcat-check ${isSelected ? 'is-checked' : ''}`}
+                          aria-hidden="true"
+                        >
+                          {isSelected && <Check size={12} strokeWidth={2.5} />}
+                        </span>
+                      </div>
+
+                      <div className="tm-hero-card-body">
+                        <div className="tm-category-title">{cat.label}</div>
+                        <div className="tm-category-desc">{cat.subtitle}</div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="modal-actions-full" style={{ marginTop: '18px' }}>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => setModalOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary tm-btn-icon"
+                  onClick={handleConfirmCategoryPath}
+                >
+                  <span>Choose Sub-category</span>
+                  <ArrowRight size={15} strokeWidth={1.85} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {modalStep === 'subcategory' && (() => {
+            const ActiveCatIcon = CATEGORY_ICON_MAP[activeCategoryConfig.id] || PackageCheck;
+            return (
+              <div className="tm-confirm-step">
+                <div className="tm-selected-path-banner" style={{ marginBottom: '14px' }}>
+                  <span className="tm-path-crumb">
+                    <ActiveCatIcon size={15} strokeWidth={1.75} aria-hidden="true" />
+                    <span>Category:</span>
+                    <strong>{activeCategoryConfig.label}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-link-inline"
+                    onClick={() => {
+                      setModalError('');
+                      setModalStep('confirm');
+                    }}
+                  >
+                    Switch Category
+                  </button>
+                </div>
+
+                <p className="panel-subtitle" style={{ marginBottom: '12px' }}>
+                  Pick the specific inspection track under {activeCategoryConfig.label}.
+                </p>
+
+                <div
+                  className={`tm-subcat-grid ${
+                    activeCategoryConfig.subCategories.length === 3 ? 'is-cols-3' : 'is-cols-2'
+                  }`}
+                  role="radiogroup"
+                  aria-label="Select sub-category"
+                >
+                  {activeCategoryConfig.subCategories.map((sub) => {
+                    const isSubSelected = activeSubCategory === sub;
+                    const meta = SUBCATEGORY_META[sub] || {
+                      icon: ClipboardCheck,
+                      hint: 'Standard quality inspection task',
+                    };
+                    const SubIcon = meta.icon;
+                    return (
+                      <button
+                        key={sub}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSubSelected}
+                        className={`tm-subcat-option ${isSubSelected ? 'is-selected' : ''}`}
+                        onClick={() => setSelectedSubCategory(sub)}
+                      >
+                        <div className="tm-hero-card-top">
+                          <span className="tm-hero-icon-stage is-sub" aria-hidden="true">
+                            <SubIcon size={24} strokeWidth={1.6} />
+                          </span>
+                          <span
+                            className={`tm-subcat-check ${isSubSelected ? 'is-checked' : ''}`}
+                            aria-hidden="true"
+                          >
+                            {isSubSelected && <Check size={12} strokeWidth={2.5} />}
+                          </span>
+                        </div>
+
+                        <div className="tm-hero-card-body">
+                          <div className="tm-subcat-title">{sub}</div>
+                          <div className="tm-category-desc">{meta.hint}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="modal-actions-full" style={{ marginTop: '18px' }}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost tm-btn-icon"
+                    onClick={() => {
+                      setModalError('');
+                      setModalStep('confirm');
+                    }}
+                  >
+                    <ArrowLeft size={15} strokeWidth={1.85} aria-hidden="true" />
+                    <span>Back</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary tm-btn-icon"
+                    onClick={handleConfirmSubCategoryPath}
+                  >
+                    <span>Continue to Form</span>
+                    <ArrowRight size={15} strokeWidth={1.85} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
+          {modalStep === 'form' && (() => {
+            const ActiveCatIcon = CATEGORY_ICON_MAP[activeCategoryConfig.id] || PackageCheck;
+            return (
+              <form className="modal-form-grid" onSubmit={handleSubmit}>
+                <div className="tm-selected-path-banner">
+                  <span className="tm-path-crumb">
+                    <ActiveCatIcon size={15} strokeWidth={1.75} aria-hidden="true" />
+                    <strong>{activeCategoryConfig.label}</strong>
+                    <ChevronRight size={13} strokeWidth={1.75} aria-hidden="true" />
+                    <strong>{form.subCategory}</strong>
+                  </span>
+                  {!editingTask && (
+                    <button
+                      type="button"
+                      className="btn-link-inline"
+                      onClick={() => {
+                        setModalError('');
+                        setModalStep('subcategory');
+                      }}
+                    >
+                      Change Sub-category
+                    </button>
+                  )}
+                </div>
+
+                {activeFormConfig.showTitle && (
+                  <div className="auth-field tm-col-span-2">
+                    <label htmlFor="modal-task-title">Task Title</label>
+                    <input
+                      id="modal-task-title"
+                      type="text"
+                      placeholder={`e.g. ${form.subCategory} Check`}
+                      value={form.title}
+                      onChange={(e) => setForm({ ...form, title: e.target.value })}
+                      required
+                    />
+                  </div>
+                )}
+
+                {activeFormConfig.fields.map((field) => (
+                  <div key={field.key} className="auth-field">
+                    <label htmlFor={`detail-${field.key}`}>
+                      {field.label}
+                      {field.required ? ' *' : ''}
+                    </label>
+                    {field.type === 'select' ? (
+                      <CustomSelect
+                        id={`detail-${field.key}`}
+                        ariaLabel={field.label}
+                        value={form.details?.[field.key] ?? field.defaultValue ?? ''}
+                        options={field.options}
+                        onChange={(nextVal) => updateDetailField(field.key, nextVal)}
+                      />
+                    ) : (
+                      <input
+                        id={`detail-${field.key}`}
+                        type={field.type}
+                        min={field.min}
+                        placeholder={field.placeholder}
+                        value={form.details?.[field.key] ?? ''}
+                        onChange={(e) => updateDetailField(field.key, e.target.value)}
+                        required={field.required}
+                      />
+                    )}
+                  </div>
+                ))}
+
+                <div className="auth-field">
+                  <label htmlFor="modal-task-assignee">Assigned To</label>
+                  {users.length > 0 ? (
+                    <CustomSelect
+                      id="modal-task-assignee"
+                      ariaLabel="Assigned To"
+                      value={form.assignedToEmail}
+                      placeholder="Select inspector or engineer"
+                      options={[
+                        { value: '', label: 'Unassigned' },
+                        ...users.map((u) => ({
+                          value: u.email,
+                          label: u.name,
+                          sublabel: u.role,
+                        })),
+                      ]}
+                      onChange={(nextEmail) => {
+                        const matched = users.find((u) => u.email === nextEmail);
+                        setForm({
+                          ...form,
+                          assignedTo: matched ? matched.name : '',
+                          assignedToEmail: matched ? matched.email : '',
+                        });
+                      }}
+                    />
+                  ) : (
+                    <input
+                      id="modal-task-assignee"
+                      type="text"
+                      placeholder="Inspector or Engineer name"
+                      value={form.assignedTo}
+                      onChange={(e) =>
+                        setForm({ ...form, assignedTo: e.target.value, assignedToEmail: '' })
+                      }
+                    />
+                  )}
+                </div>
+
+                {activeFormConfig.showDueDate && (
+                  <div className="auth-field">
+                    <label htmlFor="modal-task-due">Due Date</label>
+                    <input
+                      id="modal-task-due"
+                      type="date"
+                      value={form.dueDate}
+                      onChange={(e) => setForm({ ...form, dueDate: e.target.value })}
+                    />
+                  </div>
+                )}
+
+                {activeFormConfig.showTaskCode && (
+                  <div className="auth-field">
+                    <label htmlFor="modal-task-code">Task Code (optional)</label>
+                    <input
+                      id="modal-task-code"
+                      type="text"
+                      placeholder="Auto-generated (TSK-...)"
+                      value={form.taskCode}
+                      onChange={(e) => setForm({ ...form, taskCode: e.target.value })}
+                    />
+                  </div>
+                )}
+
+                <div className="auth-field tm-col-span-2">
+                  <label>Priority Level</label>
+                  <div className="tm-priority-segmented" role="radiogroup" aria-label="Task priority">
+                    {PRIORITIES.map((level) => {
+                      const active = form.priority === level;
+                      return (
+                        <button
+                          key={level}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          className={`tm-priority-btn ${active ? 'is-selected' : ''}`}
+                          onClick={() => setForm({ ...form, priority: level })}
+                        >
+                          <Flag size={13} strokeWidth={1.75} aria-hidden="true" />
+                          <span>{level}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="auth-field tm-col-span-2">
+                  <label htmlFor="modal-task-notes">Inspection Notes / Scope</label>
+                  <input
+                    id="modal-task-notes"
+                    type="text"
+                    placeholder="Acceptance criteria or remarks..."
+                    value={form.description}
+                    onChange={(e) => setForm({ ...form, description: e.target.value })}
+                  />
+                </div>
+
+                <div className="modal-actions-full">
+                  {editingTask ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={() => {
+                        setEditingTask(null);
+                        setModalOpen(false);
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-ghost tm-btn-icon"
+                      onClick={() => {
+                        setModalError('');
+                        setModalStep('subcategory');
+                      }}
+                    >
+                      <ArrowLeft size={15} strokeWidth={1.85} aria-hidden="true" />
+                      <span>Back</span>
+                    </button>
+                  )}
+                  <button type="submit" className="btn btn-primary tm-btn-icon" disabled={submitting}>
+                    {!editingTask && <Plus size={15} strokeWidth={2} aria-hidden="true" />}
+                    <span>
+                      {submitting
+                        ? editingTask
+                          ? 'Saving Changes...'
+                          : 'Creating Task...'
+                        : editingTask
+                          ? 'Save Changes'
+                          : `Create ${activeCategoryConfig.label} Task`}
+                    </span>
+                  </button>
+                </div>
+              </form>
+            );
+          })()}
+        </div>
+      </Modal>
+    </section>
+  );
+}

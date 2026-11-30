@@ -1,0 +1,173 @@
+import mongoose from 'mongoose';
+
+export const TASK_CATEGORIES = [
+  'Inward Inspection',
+  'Device Inspection',
+  'Vendor-line Inspection',
+];
+
+export const TASK_SUBCATEGORIES_BY_CATEGORY = {
+  'Inward Inspection': [
+    'Mechanical components Inward',
+    'Electrical & Electronics components Inward',
+    'Bought - out (Consumables)',
+    'Sub - Assembly QC',
+  ],
+  'Device Inspection': [
+    'Intermediate QC',
+    'Final QC',
+    'Final Visual Inspection',
+  ],
+  'Vendor-line Inspection': [
+    'Vendor Visit Inspection',
+    'CAPA Visit',
+  ],
+};
+
+export const TASK_SUBCATEGORIES = Object.values(TASK_SUBCATEGORIES_BY_CATEGORY).flat();
+
+export const TASK_PRIORITIES = ['Low', 'Medium', 'High', 'Critical'];
+export const TASK_STATUSES = ['To Do', 'In Progress', 'Review', 'Complete'];
+
+const taskSchema = new mongoose.Schema(
+  {
+    taskCode: {
+      type: String,
+      required: [true, 'Task code is required'],
+      unique: true,
+      trim: true,
+      uppercase: true,
+    },
+    title: {
+      type: String,
+      required: [true, 'Task title is required'],
+      trim: true,
+    },
+    category: {
+      type: String,
+      enum: {
+        values: TASK_CATEGORIES,
+        message: `Category must be one of: ${TASK_CATEGORIES.join(', ')}`,
+      },
+      required: [true, 'Task category is required'],
+    },
+    subCategory: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    priority: {
+      type: String,
+      enum: TASK_PRIORITIES,
+      default: 'Medium',
+    },
+    status: {
+      type: String,
+      enum: TASK_STATUSES,
+      default: 'To Do',
+    },
+    assignedTo: {
+      type: String,
+      default: 'Unassigned',
+      trim: true,
+    },
+    assignedToEmail: {
+      type: String,
+      default: '',
+      trim: true,
+      lowercase: true,
+    },
+    assignedBy: {
+      type: String,
+      default: '',
+      trim: true,
+      lowercase: true,
+    },
+    assignedByName: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    acceptedAt: {
+      type: Date,
+      default: null,
+    },
+    acceptedBy: {
+      type: String,
+      default: '',
+      trim: true,
+      lowercase: true,
+    },
+    acceptedByName: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    iirNumber: {
+      type: String,
+      default: '',
+      trim: true,
+      index: true,
+    },
+    dueDate: {
+      type: Date,
+    },
+    description: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    details: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {},
+    },
+    createdBy: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    iirReport: {
+      type: new mongoose.Schema(
+        {
+          inspectionDate: { type: String, default: '' },
+          sampleCount: { type: Number, default: 1 },
+          sampledQty: { type: Number, default: 0 },
+          acceptedQty: { type: Number, default: 0 },
+          rejectedQty: { type: Number, default: 0 },
+          disposition: { type: String, default: 'Accepted' },
+          checks: [
+            {
+              parameter: { type: String, default: '', trim: true },
+              specification: { type: String, default: '', trim: true },
+              instrument: { type: String, default: '', trim: true },
+              uom: { type: String, default: '', trim: true },
+              sampleCount: { type: Number, default: 0 },
+              samples: [{ type: String, default: '', trim: true }],
+              observed: { type: String, default: '', trim: true },
+              result: { type: String, enum: ['Pass', 'Fail', 'N/A'], default: 'Pass' },
+            },
+          ],
+          remarks: { type: String, default: '', trim: true },
+          completedAt: { type: Date },
+          completedBy: { type: String, default: '', trim: true },
+          completedByName: { type: String, default: '', trim: true },
+          updatedAt: { type: Date },
+        },
+        { _id: false }
+      ),
+      default: null,
+    },
+  },
+  {
+    timestamps: true,
+  }
+);
+
+export const Task = mongoose.model('Task', taskSchema);
+
+const iirCounterSchema = new mongoose.Schema({
+  _id: { type: String, required: true },
+  seq: { type: Number, default: 0 },
+});
+
+export const IirCounter = mongoose.model('IirCounter', iirCounterSchema);

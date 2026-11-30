@@ -1,0 +1,60 @@
+import express from 'express';
+import cors from 'cors';
+import morgan from 'morgan';
+import { requireAuth } from './middleware/auth.js';
+import authRoutes from './routes/authRoutes.js';
+import userRoutes from './routes/userRoutes.js';
+import taskRoutes from './routes/taskRoutes.js';
+import healthRoutes from './routes/healthRoutes.js';
+
+const app = express();
+
+const allowedOrigins = (process.env.CORS_ORIGINS || 'http://localhost:5173')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Origin ${origin} not allowed by CORS`));
+    },
+  })
+);
+app.use(express.json());
+app.use(morgan('dev'));
+
+app.get('/', (req, res) => {
+  res.json({
+    name: 'Qualiflow QMS Backend',
+    version: '1.0.0',
+    endpoints: ['/api/health', '/api/auth', '/api/users', '/api/tasks'],
+  });
+});
+
+app.use('/api/health', healthRoutes);
+app.use('/api/auth', authRoutes);
+app.use('/api/users', requireAuth, userRoutes);
+app.use('/api/tasks', requireAuth, taskRoutes);
+
+app.use((req, res) => {
+  res.status(404).json({ error: `Route not found: ${req.method} ${req.originalUrl}` });
+});
+
+app.use((err, req, res, next) => {
+  if (err.name === 'ValidationError') {
+    const details = Object.values(err.errors).map((e) => e.message);
+    return res.status(400).json({ error: 'Validation failed', details });
+  }
+  if (err.code === 11000) {
+    const fields = Object.keys(err.keyPattern || {});
+    return res.status(409).json({ error: `Duplicate value for ${fields.join(', ')}` });
+  }
+  console.error(err);
+  return res.status(err.status || 500).json({ error: err.message || 'Internal server error' });
+});
+
+export default app;

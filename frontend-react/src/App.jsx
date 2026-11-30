@@ -1,0 +1,857 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { getStoredToken, qmsApi, setStoredToken } from './api/client.js';
+import { buildAppUrl, getPageTitle, parseAppRoute } from './utils/router.js';
+import LoginScreen from './components/LoginScreen.jsx';
+import PasswordModal from './components/PasswordModal.jsx';
+import ConfirmModal from './components/ConfirmModal.jsx';
+import ToastStack from './components/ToastStack.jsx';
+import Navbar from './components/Navbar.jsx';
+import Sidebar from './components/Sidebar.jsx';
+import TasksPanel from './components/TasksPanel.jsx';
+import TaskIirPage from './components/TaskIirPage.jsx';
+import UsersPanel from './components/UsersPanel.jsx';
+import RbacMatrixPanel from './components/RbacMatrixPanel.jsx';
+import {
+  DefaultLoader,
+  ProfileSkeletonCards,
+  SyncStatusBadge,
+} from './components/SkeletonLoaders.jsx';
+
+const DEFAULT_LOADER_MIN_MS = 1400;
+
+async function waitRemainingTime(startedAt, minimumMs) {
+  if (!minimumMs || minimumMs <= 0) return;
+  const elapsed = Date.now() - startedAt;
+  const remaining = minimumMs - elapsed;
+  if (remaining > 0) {
+    await new Promise((resolve) => setTimeout(resolve, remaining));
+  }
+}
+
+export default function App() {
+  const initialRoute = useRef(parseAppRoute());
+  const intendedRouteRef = useRef(
+    initialRoute.current.section !== 'login' && initialRoute.current.section !== 'default'
+      ? initialRoute.current
+      : null
+  );
+
+  const [user, setUser] = useState(null);
+  const [authConfig, setAuthConfig] = useState(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [confirmState, setConfirmState] = useState(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const [activeSection, setActiveSection] = useState(
+    initialRoute.current.section === 'default' || initialRoute.current.section === 'login'
+      ? 'tasks'
+      : initialRoute.current.section
+  );
+  const [selectedTaskCategory, setSelectedTaskCategory] = useState(
+    initialRoute.current.taskCategory
+  );
+  const [selectedTaskId, setSelectedTaskId] = useState(initialRoute.current.taskId || '');
+  const [userFilterRole, setUserFilterRole] = useState(initialRoute.current.userRole);
+  const [userPage, setUserPage] = useState(initialRoute.current.userPage);
+
+  const [health, setHealth] = useState({ status: 'checking', database: 'unknown' });
+  const [tasks, setTasks] = useState([]);
+  const [users, setUsers] = useState([]);
+  const [assignees, setAssignees] = useState([]);
+  const [error, setError] = useState('');
+  const [toasts, setToasts] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const timersRef = useRef(new Map());
+  const workspaceLoadIdRef = useRef(0);
+
+  const userId = user?.id || '';
+  const canManageUsers = Boolean(user?.permissions?.users?.view);
+  const canCreateTasks = Boolean(user?.permissions?.tasks?.create);
+
+  const dismissToast = useCallback((id) => {
+    const timer = timersRef.current.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      timersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const pushToast = useCallback(
+    ({ type = 'success', title, message = '', duration = 4000 }) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setToasts((prev) => [...prev.slice(-3), { id, type, title, message }]);
+      const timer = setTimeout(() => {
+        timersRef.current.delete(id);
+        setToasts((prev) => prev.filter((item) => item.id !== id));
+      }, duration);
+      timersRef.current.set(id, timer);
+    },
+    []
+  );
+
+  const resolveLandingRoute = useCallback((authedUser) => {
+    const canAdmin = Boolean(authedUser?.permissions?.users?.view);
+    const intended = intendedRouteRef.current;
+    intendedRouteRef.current = null;
+
+    if (intended && intended.section !== 'login' && intended.section !== 'default') {
+      const allowedSection =
+        !canAdmin && (intended.section === 'users' || intended.section === 'rbac')
+          ? 'tasks'
+          : intended.section;
+      return {
+        section: allowedSection,
+        taskId: intended.taskId || '',
+        taskCategory: intended.taskCategory || '',
+        userRole: intended.userRole || '',
+        userPage: intended.userPage || 1,
+      };
+    }
+
+    return {
+      section: canAdmin ? 'users' : 'tasks',
+      taskId: '',
+      taskCategory: '',
+      userRole: '',
+      userPage: 1,
+    };
+  }, []);
+
+  const loadWorkspace = useCallback(
+    async (
+      showRefreshToast = false,
+      { minimumMs = DEFAULT_LOADER_MIN_MS, silent = false } = {}
+    ) => {
+      if (!userId) return;
+
+      const loadId = ++workspaceLoadIdRef.current;
+      const startedAt = Date.now();
+      setError('');
+      if (!silent) {
+        setLoading(true);
+      }
+
+      try {
+        const healthRes = await qmsApi.getHealth();
+        if (workspaceLoadIdRef.current !== loadId) return;
+        setHealth(healthRes);
+
+        let tasksRes = null;
+        let usersRes = null;
+        let assigneesRes = null;
+        if (healthRes.database === 'connected') {
+          const taskReq = qmsApi.listTasks();
+          const peopleReq = canManageUsers
+            ? qmsApi.listUsers()
+            : canCreateTasks
+              ? qmsApi.listAssignees()
+              : Promise.resolve(null);
+          const [tRes, pRes] = await Promise.all([taskReq, peopleReq]);
+          tasksRes = tRes;
+          if (canManageUsers) {
+            usersRes = pRes;
+          } else if (canCreateTasks) {
+            assigneesRes = pRes;
+          }
+          if (workspaceLoadIdRef.current !== loadId) return;
+        }
+
+        if (!silent && minimumMs > 0) {
+          await waitRemainingTime(startedAt, minimumMs);
+          if (workspaceLoadIdRef.current !== loadId) return;
+        }
+
+        if (tasksRes) {
+          setTasks(tasksRes.data || []);
+        }
+        if (usersRes) {
+          setUsers(usersRes.data || []);
+        }
+        if (assigneesRes) {
+          setAssignees(assigneesRes.data || []);
+        }
+
+        if (showRefreshToast) {
+          pushToast({
+            type: 'info',
+            title: 'Workspace refreshed',
+            message: `Database status: ${healthRes.database}.`,
+          });
+        }
+      } catch (err) {
+        if (workspaceLoadIdRef.current !== loadId) return;
+        if (err.status === 401) {
+          setUser(null);
+          return;
+        }
+        if (!silent && minimumMs > 0) {
+          await waitRemainingTime(startedAt, minimumMs);
+          if (workspaceLoadIdRef.current !== loadId) return;
+        }
+        setError(err.message);
+        setHealth({ status: 'offline', database: 'disconnected' });
+        if (showRefreshToast) {
+          pushToast({
+            type: 'error',
+            title: 'Refresh failed',
+            message: err.message,
+          });
+        }
+      } finally {
+        if (workspaceLoadIdRef.current === loadId && !silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [userId, canManageUsers, canCreateTasks, pushToast]
+  );
+
+  const syncRouteState = useCallback(
+    (nextState, { replace = false } = {}) => {
+      const targetSection =
+        !canManageUsers && (nextState.section === 'users' || nextState.section === 'rbac')
+          ? 'tasks'
+          : nextState.section;
+
+      const resolved = {
+        section: targetSection,
+        taskId: nextState.taskId ?? '',
+        taskCategory: nextState.taskCategory ?? '',
+        userRole: nextState.userRole ?? '',
+        userPage: nextState.userPage ?? 1,
+        query: nextState.query ?? '',
+      };
+
+      const isSectionChange =
+        resolved.section !== activeSection ||
+        (resolved.section === 'tasks' && resolved.taskCategory !== selectedTaskCategory) ||
+        (resolved.section === 'task-iir' && resolved.taskId !== selectedTaskId);
+
+      setActiveSection(resolved.section);
+      setSelectedTaskId(resolved.taskId);
+      setSelectedTaskCategory(resolved.taskCategory);
+      setUserFilterRole(resolved.userRole);
+      setUserPage(resolved.userPage);
+
+      const nextUrl = buildAppUrl(resolved);
+      const currentUrl = `${window.location.pathname}${window.location.search}`;
+      if (nextUrl !== currentUrl) {
+        if (replace) {
+          window.history.replaceState(resolved, '', nextUrl);
+        } else {
+          window.history.pushState(resolved, '', nextUrl);
+        }
+      }
+      document.title = getPageTitle(resolved.section, resolved.taskCategory);
+
+      if (isSectionChange && userId && resolved.section !== 'task-iir') {
+        loadWorkspace(false, { minimumMs: DEFAULT_LOADER_MIN_MS });
+      }
+    },
+    [canManageUsers, activeSection, selectedTaskCategory, selectedTaskId, userId, loadWorkspace]
+  );
+
+  useEffect(() => {
+    const timerMap = timersRef.current;
+    return () => {
+      for (const timer of timerMap.values()) {
+        clearTimeout(timer);
+      }
+      timerMap.clear();
+    };
+  }, []);
+
+  // Sync browser Back / Forward navigation
+  useEffect(() => {
+    function handlePopState() {
+      const parsed = parseAppRoute();
+      if (!user) {
+        if (window.location.pathname !== '/login') {
+          window.history.replaceState(null, '', '/login');
+        }
+        document.title = getPageTitle('login');
+        return;
+      }
+
+      let nextSection = parsed.section;
+      if (nextSection === 'default' || nextSection === 'login') {
+        nextSection = canManageUsers ? 'users' : 'tasks';
+      }
+      if (!canManageUsers && (nextSection === 'users' || nextSection === 'rbac')) {
+        nextSection = 'tasks';
+      }
+
+      setActiveSection(nextSection);
+      setSelectedTaskId(parsed.taskId || '');
+      setSelectedTaskCategory(parsed.taskCategory);
+      setUserFilterRole(parsed.userRole);
+      setUserPage(parsed.userPage);
+      document.title = getPageTitle(nextSection, parsed.taskCategory);
+      loadWorkspace(false, { minimumMs: DEFAULT_LOADER_MIN_MS });
+    }
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [user, canManageUsers, loadWorkspace]);
+
+  // Keep /login URL when unauthenticated after initial auth check
+  useEffect(() => {
+    if (authChecking) return;
+    if (!user) {
+      if (window.location.pathname !== '/login') {
+        window.history.replaceState({ section: 'login' }, '', '/login');
+      }
+      document.title = getPageTitle('login');
+    } else {
+      document.title = getPageTitle(activeSection, selectedTaskCategory);
+    }
+  }, [authChecking, user, activeSection, selectedTaskCategory]);
+
+  useEffect(() => {
+    let active = true;
+
+    async function bootstrapAuth() {
+      const startedAt = Date.now();
+      let authed = false;
+      try {
+        const [healthRes, configRes] = await Promise.all([
+          qmsApi.getHealth(),
+          qmsApi.getAuthConfig(),
+        ]);
+        if (!active) return;
+        setHealth(healthRes);
+        setAuthConfig(configRes.data);
+
+        if (getStoredToken()) {
+          const meRes = await qmsApi.getMe();
+          if (!active) return;
+          const authedUser = meRes.data.user;
+          authed = true;
+          setUser(authedUser);
+
+          const landing = resolveLandingRoute(authedUser);
+          setActiveSection(landing.section);
+          setSelectedTaskId(landing.taskId || '');
+          setSelectedTaskCategory(landing.taskCategory);
+          setUserFilterRole(landing.userRole);
+          setUserPage(landing.userPage);
+          const landingUrl = buildAppUrl(landing);
+          if (`${window.location.pathname}${window.location.search}` !== landingUrl) {
+            window.history.replaceState(landing, '', landingUrl);
+          }
+          document.title = getPageTitle(landing.section, landing.taskCategory);
+        }
+      } catch (err) {
+        if (!active) return;
+        if (err.status !== 401) {
+          setError(err.message);
+        }
+      } finally {
+        if (!authed) {
+          await waitRemainingTime(startedAt, DEFAULT_LOADER_MIN_MS);
+        }
+        if (active) {
+          setAuthChecking(false);
+        }
+      }
+    }
+
+    bootstrapAuth();
+    return () => {
+      active = false;
+    };
+  }, [resolveLandingRoute]);
+
+  useEffect(() => {
+    if (userId) {
+      loadWorkspace(false, { minimumMs: DEFAULT_LOADER_MIN_MS });
+    }
+  }, [userId, loadWorkspace]);
+
+  const applyAuthenticatedUser = useCallback(
+    (authedUser) => {
+      setLoading(true);
+      setUser(authedUser);
+      const landing = resolveLandingRoute(authedUser);
+      setActiveSection(landing.section);
+      setSelectedTaskId(landing.taskId || '');
+      setSelectedTaskCategory(landing.taskCategory);
+      setUserFilterRole(landing.userRole);
+      setUserPage(landing.userPage);
+      window.history.replaceState(landing, '', buildAppUrl(landing));
+      document.title = getPageTitle(landing.section, landing.taskCategory);
+    },
+    [resolveLandingRoute]
+  );
+
+  const handleGoogleCredential = useCallback(
+    async (googlePayload) => {
+      setError('');
+      setAuthSubmitting(true);
+      try {
+        const res = await qmsApi.loginGoogle(googlePayload);
+        setStoredToken(res.data.token);
+        applyAuthenticatedUser(res.data.user);
+        pushToast({
+          type: 'success',
+          title: 'Signed in with Google',
+          message: `Welcome, ${res.data.user.name}.`,
+        });
+      } catch (err) {
+        setError(err.message);
+        pushToast({ type: 'error', title: 'Google sign-in failed', message: err.message });
+      } finally {
+        setAuthSubmitting(false);
+      }
+    },
+    [applyAuthenticatedUser, pushToast]
+  );
+
+  const handlePasswordSubmit = useCallback(
+    async ({ email, password }) => {
+      setError('');
+      setAuthSubmitting(true);
+      try {
+        const res = await qmsApi.loginPassword({ email, password });
+        setStoredToken(res.data.token);
+        applyAuthenticatedUser(res.data.user);
+        pushToast({
+          type: 'success',
+          title: 'Logged in',
+          message: `Welcome back, ${res.data.user.name}.`,
+        });
+      } catch (err) {
+        setError(err.message);
+        pushToast({ type: 'error', title: 'Login failed', message: err.message });
+      } finally {
+        setAuthSubmitting(false);
+      }
+    },
+    [applyAuthenticatedUser, pushToast]
+  );
+
+  async function handleSavePassword(newPassword) {
+    const res = await qmsApi.setPassword(newPassword);
+    setStoredToken(res.data.token);
+    setUser(res.data.user);
+    pushToast({
+      type: 'success',
+      title: 'Password saved',
+      message: res.message || 'Email & password login is now enabled.',
+    });
+  }
+
+  function handleSignOut() {
+    workspaceLoadIdRef.current += 1;
+    setLoading(false);
+    setStoredToken('');
+    setUser(null);
+    setTasks([]);
+    setUsers([]);
+    setAssignees([]);
+    setSelectedTaskId('');
+    setSelectedTaskCategory('');
+    setUserFilterRole('');
+    setUserPage(1);
+    setActiveSection('tasks');
+    setShowPasswordModal(false);
+    setConfirmState(null);
+    setError('');
+    window.history.replaceState({ section: 'login' }, '', '/login');
+    document.title = getPageTitle('login');
+    pushToast({
+      type: 'info',
+      title: 'Signed out',
+      message: 'You have logged out of Qualiflow.',
+    });
+  }
+
+  async function runMutation(action, toastMeta, rethrow = false) {
+    setError('');
+    try {
+      const result = await action();
+      await loadWorkspace(false, { silent: true, minimumMs: 0 });
+      const resolvedToast =
+        typeof toastMeta === 'function' ? toastMeta(result) : toastMeta;
+      if (resolvedToast) {
+        pushToast({ type: 'success', title: resolvedToast.title, message: resolvedToast.message });
+      }
+      return result;
+    } catch (err) {
+      if (err.status === 401) {
+        handleSignOut();
+        return;
+      }
+      pushToast({ type: 'error', title: 'Action failed', message: err.message });
+      if (rethrow) {
+        throw err;
+      }
+      setError(err.message);
+    }
+  }
+
+  async function handleConfirmAction() {
+    if (!confirmState) return;
+    setConfirmBusy(true);
+    try {
+      await confirmState.onConfirm();
+      setConfirmState(null);
+    } finally {
+      setConfirmBusy(false);
+    }
+  }
+
+  if (authChecking) {
+    return (
+      <DefaultLoader
+        label="Loading Qualiflow QMS..."
+        sublabel="Checking session and syncing workspace configuration"
+      />
+    );
+  }
+
+  if (!user) {
+    return (
+      <>
+        <ToastStack toasts={toasts} onDismiss={dismissToast} />
+        <LoginScreen
+          authConfig={authConfig}
+          error={error}
+          submitting={authSubmitting}
+          onGoogleCredential={handleGoogleCredential}
+          onPasswordSubmit={handlePasswordSubmit}
+        />
+      </>
+    );
+  }
+
+  const dbConnected = health.database === 'connected';
+  const currentSection =
+    !canManageUsers && (activeSection === 'users' || activeSection === 'rbac')
+      ? 'tasks'
+      : activeSection;
+
+  const navActiveSection = currentSection === 'task-iir' ? 'tasks' : currentSection;
+
+  return (
+    <div className="app-frame">
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
+
+      <Navbar
+        user={user}
+        health={health}
+        loading={loading}
+        activeSection={navActiveSection}
+        onSelectSection={(sec) => syncRouteState({ section: sec })}
+        onSelectTaskCategory={(cat) =>
+          syncRouteState({ section: 'tasks', taskCategory: cat })
+        }
+        onRefresh={() => loadWorkspace(true)}
+        onOpenPassword={() => setShowPasswordModal(true)}
+        onSignOut={handleSignOut}
+      />
+
+      <div className="workspace-layout">
+        <Sidebar
+          user={user}
+          loading={loading}
+          activeSection={navActiveSection}
+          onSelectSection={(sec) => syncRouteState({ section: sec })}
+          onOpenPassword={() => setShowPasswordModal(true)}
+          onSignOut={handleSignOut}
+          usersCount={users.length}
+          tasksCount={tasks.length}
+        />
+
+        <main className="workspace-main">
+          {error && (
+            <div className="alert" role="alert">
+              {error}
+            </div>
+          )}
+
+          {!loading && dbConnected && !user.hasPassword && (
+            <div className="notice-info" role="status">
+              <span>
+                Enable dual login: set a password for <strong>{user.email}</strong> so you can sign in with either Google OAuth or Email/Password.
+              </span>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ height: '34px' }}
+                onClick={() => setShowPasswordModal(true)}
+              >
+                Set Password
+              </button>
+            </div>
+          )}
+
+          {!loading && !dbConnected && (
+            <div className="alert" role="status">
+              MongoDB is currently <strong>{health.database}</strong>.{' '}
+              {health.dbError ? (
+                <span>{health.dbError} </span>
+              ) : (
+                <>
+                  Check <code>MONGO_URI</code> in <code>.env</code> and{' '}
+                </>
+              )}
+              Then run <code>npm run seed</code> to initialize the Administration account.
+            </div>
+          )}
+
+          {currentSection === 'tasks' && (
+            <div key="tasks" className="section-transition">
+              <TasksPanel
+                items={tasks}
+                users={canManageUsers ? users : assignees}
+                currentUser={user}
+                loading={loading}
+                permissions={user.permissions?.tasks}
+                initialCategory={selectedTaskCategory}
+                onCreate={(body) =>
+                  runMutation(
+                    () => qmsApi.createTask(body),
+                    {
+                      title: 'Task created',
+                      message: `Created "${body.title}" under ${body.category}${body.subCategory ? ` · ${body.subCategory}` : ''}.`,
+                    },
+                    true
+                  )
+                }
+                onUpdate={(id, body) =>
+                  runMutation(
+                    () => qmsApi.updateTask(id, body),
+                    {
+                      title: 'Task updated',
+                      message: `Saved updates to "${body.title || body.subCategory || 'task'}".`,
+                    },
+                    true
+                  )
+                }
+                onAccept={(taskItem) =>
+                  runMutation(() => qmsApi.acceptTask(taskItem._id), (res) => ({
+                    title: 'Task accepted',
+                    message: res?.data?.iirNumber
+                      ? `Accepted ${taskItem.taskCode} · Assigned ${res.data.iirNumber}.`
+                      : `Accepted ${taskItem.taskCode}. You can now complete the IIR.`,
+                  }))
+                }
+                onDelete={(id, code) => {
+                  setConfirmState({
+                    title: 'Delete Task',
+                    message: `Delete unaccepted task ${code}? Once accepted by the assignee, tasks cannot be deleted.`,
+                    confirmLabel: 'Delete Task',
+                    onConfirm: () =>
+                      runMutation(() => qmsApi.deleteTask(id), {
+                        title: 'Task deleted',
+                        message: `Removed unaccepted task ${code}.`,
+                      }),
+                  });
+                }}
+                onStatusChange={(id, status) =>
+                  runMutation(() => qmsApi.updateTask(id, { status }), {
+                    title: 'Task updated',
+                    message: `Task moved to ${status}.`,
+                  })
+                }
+                onOpenIir={(taskItem) =>
+                  syncRouteState({
+                    section: 'task-iir',
+                    taskId: taskItem._id,
+                    taskCategory: selectedTaskCategory,
+                  })
+                }
+              />
+            </div>
+          )}
+
+          {currentSection === 'task-iir' && (
+            <div key={`iir-${selectedTaskId}`} className="section-transition">
+              <TaskIirPage
+                task={tasks.find((item) => item._id === selectedTaskId) || null}
+                currentUser={user}
+                permissions={user.permissions?.tasks}
+                loading={loading}
+                onBack={() =>
+                  syncRouteState({ section: 'tasks', taskCategory: selectedTaskCategory })
+                }
+                onAccept={(taskItem) =>
+                  runMutation(() => qmsApi.acceptTask(taskItem._id), (res) => ({
+                    title: 'Task accepted',
+                    message: res?.data?.iirNumber
+                      ? `Accepted ${taskItem.taskCode} · Assigned ${res.data.iirNumber}.`
+                      : `Accepted ${taskItem.taskCode}. You can now complete the IIR.`,
+                  }))
+                }
+                onSaveIir={(taskId, body) =>
+                  runMutation(
+                    () => qmsApi.saveTaskIir(taskId, body),
+                    {
+                      title:
+                        body.action === 'complete'
+                          ? 'IIR Completed'
+                          : body.action === 'review'
+                            ? 'Sent to Review'
+                            : 'IIR Draft Saved',
+                      message:
+                        body.action === 'complete'
+                          ? 'Inspection report completed and task marked Complete.'
+                          : body.action === 'review'
+                            ? 'Inspection report submitted for review.'
+                            : 'Saved inspection progress to task.',
+                    },
+                    true
+                  )
+                }
+              />
+            </div>
+          )}
+
+          {currentSection === 'users' && canManageUsers && (
+            <div key="users" className="section-transition">
+              <UsersPanel
+                items={users}
+                loading={loading}
+                currentUserEmail={user.email}
+                roleFilter={userFilterRole}
+                currentPage={userPage}
+                onRoleFilterChange={(nextRole) =>
+                  syncRouteState({ section: 'users', userRole: nextRole, userPage: 1 })
+                }
+                onPageChange={(nextPage) =>
+                  syncRouteState({
+                    section: 'users',
+                    userRole: userFilterRole,
+                    userPage: nextPage,
+                  })
+                }
+                onNavigateHome={() => syncRouteState({ section: 'tasks' })}
+                onCreate={(body) =>
+                  runMutation(
+                    () => qmsApi.createUser(body),
+                    {
+                      title: 'User added',
+                      message: `${body.name} (${body.role}) was created.`,
+                    },
+                    true
+                  )
+                }
+                onUpdate={(id, body) =>
+                  runMutation(
+                    () => qmsApi.updateUser(id, body),
+                    {
+                      title: 'User updated',
+                      message: `Saved profile updates for ${body.email}.`,
+                    },
+                    true
+                  )
+                }
+                onRoleChange={(id, role) =>
+                  runMutation(() => qmsApi.updateUserRole(id, role), {
+                    title: 'Role updated',
+                    message: `User role changed to ${role}.`,
+                  })
+                }
+                onDelete={(id, email) => {
+                  setConfirmState({
+                    title: 'Remove User',
+                    message: `Remove ${email} from Qualiflow? This user will lose workspace access.`,
+                    confirmLabel: 'Remove User',
+                    onConfirm: () =>
+                      runMutation(() => qmsApi.deleteUser(id), {
+                        title: 'User removed',
+                        message: `${email} was removed.`,
+                      }),
+                  });
+                }}
+              />
+            </div>
+          )}
+
+          {currentSection === 'rbac' && canManageUsers && (
+            <div key="rbac" className="section-transition">
+              <RbacMatrixPanel loading={loading} />
+            </div>
+          )}
+
+          {currentSection === 'profile' && (
+            <div key="profile" className="section-transition">
+              <section className="panel" aria-label="My Account">
+                <div className="panel-header">
+                  <div>
+                    <h2>My Account</h2>
+                    <p className="panel-subtitle">
+                      Your active Qualiflow profile, assigned RBAC role, and login methods.
+                    </p>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    {loading && <SyncStatusBadge label="Syncing profile..." />}
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={loading}
+                      onClick={() => setShowPasswordModal(true)}
+                    >
+                      {user.hasPassword ? 'Update Password' : 'Set Password'}
+                    </button>
+                  </div>
+                </div>
+
+                {loading ? (
+                  <ProfileSkeletonCards />
+                ) : (
+                  <div className="kpi-grid" style={{ marginBottom: 0 }}>
+                    <div className="kpi-card">
+                      <div className="kpi-label">User Name</div>
+                      <div className="kpi-value" style={{ fontSize: '1.2rem' }}>{user.name}</div>
+                      <div className="kpi-sub">{user.email}</div>
+                    </div>
+                    <div className="kpi-card">
+                      <div className="kpi-label">Assigned Role</div>
+                      <div className="kpi-value" style={{ fontSize: '1.2rem' }}>{user.role}</div>
+                      <div className="kpi-sub">{user.designation || 'Quality Team'}</div>
+                    </div>
+                    <div className="kpi-card">
+                      <div className="kpi-label">Login Access</div>
+                      <div className="kpi-value" style={{ fontSize: '1.2rem' }}>
+                        {user.hasPassword ? 'Email + Google' : 'Google OAuth'}
+                      </div>
+                      <div className="kpi-sub">
+                        {user.dateOfJoining
+                          ? `Joined ${String(user.dateOfJoining).slice(0, 10)}`
+                          : 'Dual login supported'}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {showPasswordModal && (
+        <PasswordModal
+          user={user}
+          onSave={handleSavePassword}
+          onClose={() => setShowPasswordModal(false)}
+        />
+      )}
+
+      {confirmState && (
+        <ConfirmModal
+          title={confirmState.title}
+          message={confirmState.message}
+          confirmLabel={confirmState.confirmLabel}
+          busy={confirmBusy}
+          onConfirm={handleConfirmAction}
+          onCancel={() => setConfirmState(null)}
+        />
+      )}
+    </div>
+  );
+}
