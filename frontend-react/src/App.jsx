@@ -135,8 +135,14 @@ export default function App() {
       }
 
       try {
-        const healthRes = await qmsApi.getHealth();
+        let healthRes = await qmsApi.getHealth();
         if (workspaceLoadIdRef.current !== loadId) return;
+        if (healthRes.database !== 'connected') {
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          if (workspaceLoadIdRef.current !== loadId) return;
+          healthRes = await qmsApi.getHealth();
+          if (workspaceLoadIdRef.current !== loadId) return;
+        }
         setHealth(healthRes);
 
         let tasksRes = null;
@@ -192,7 +198,11 @@ export default function App() {
           if (workspaceLoadIdRef.current !== loadId) return;
         }
         setError(err.message);
-        setHealth({ status: 'offline', database: 'disconnected' });
+        if (err.status === 503) {
+          setHealth({ status: 'degraded', database: 'disconnected', dbError: err.message });
+        } else if (!err.status) {
+          setHealth({ status: 'offline', database: 'unreachable' });
+        }
         if (showRefreshToast) {
           pushToast({
             type: 'error',
@@ -208,6 +218,15 @@ export default function App() {
     },
     [userId, canManageUsers, canCreateTasks, pushToast]
   );
+
+  useEffect(() => {
+    if (!userId || loading) return;
+    if (health.status === 'checking' || health.database === 'connected') return;
+    const retryTimer = setTimeout(() => {
+      loadWorkspace(false, { minimumMs: 0, silent: true });
+    }, 4000);
+    return () => clearTimeout(retryTimer);
+  }, [userId, loading, health.status, health.database, loadWorkspace]);
 
   const syncRouteState = useCallback(
     (nextState, { replace = false } = {}) => {
@@ -591,15 +610,21 @@ export default function App() {
 
           {!loading && !dbConnected && (
             <div className="alert" role="status">
-              MongoDB is currently <strong>{health.database}</strong>.{' '}
-              {health.dbError ? (
-                <span>{health.dbError} </span>
+              {health.status === 'offline' || health.database === 'unreachable' ? (
+                <span>API server is temporarily unreachable. Retrying connection automatically…</span>
               ) : (
                 <>
-                  Check <code>MONGO_URI</code> in <code>.env</code> and{' '}
+                  MongoDB is currently <strong>{health.database}</strong>.{' '}
+                  {health.dbError ? (
+                    <span>{health.dbError} </span>
+                  ) : (
+                    <>
+                      Check <code>MONGO_URI</code> in <code>.env</code>.{' '}
+                    </>
+                  )}
+                  Retrying automatically…
                 </>
               )}
-              Then run <code>npm run seed</code> to initialize the Administration account.
             </div>
           )}
 

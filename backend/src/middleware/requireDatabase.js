@@ -1,9 +1,11 @@
-import { getDBStatus } from '../config/db.js';
+import { ensureDBConnected, getLastDBError } from '../config/db.js';
 
-export function requireDatabase(req, res, next) {
-  if (getDBStatus() !== 'connected') {
+export async function requireDatabase(req, res, next) {
+  const connected = await ensureDBConnected();
+  if (!connected) {
     return res.status(503).json({
-      error: 'MongoDB is not connected. Start MongoDB or update MONGO_URI in .env.',
+      error:
+        getLastDBError() || 'MongoDB is not connected. Start MongoDB or update MONGO_URI in .env.',
     });
   }
   return next();

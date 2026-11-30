@@ -1,15 +1,20 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
+  Check,
   CheckCircle2,
+  Keyboard,
   Lock,
-  Minus,
+  Pencil,
   Plus,
   Save,
   Send,
   Trash2,
+  X,
 } from 'lucide-react';
-import CustomSelect from './CustomSelect.jsx';
+import CustomSelect, { focusAdjacentField } from './CustomSelect.jsx';
+import Modal from './Modal.jsx';
 import {
   canUserWorkOnTask,
   isTaskAccepted,
@@ -23,8 +28,34 @@ const DISPOSITION_OPTIONS = [
   'Rejected / Hold',
 ];
 
-const CHECK_RESULTS = ['Pass', 'Fail', 'N/A'];
 const MAX_SAMPLE_COLUMNS = 20;
+
+const PREDEFINED_PARAMETERS = [
+  'Outer Diameter (OD)',
+  'Inner Diameter (ID)',
+  'Length',
+  'Width',
+  'Height / Thickness',
+  'Wall Thickness',
+  'Hole Diameter',
+  'Center-to-Center Distance',
+  'Thread Pitch / Go-NoGo',
+  'Chamfer / Radius',
+  'Surface Finish (Ra)',
+  'Concentricity / Runout',
+  'Flatness / Straightness',
+  'Perpendicularity',
+  'Hardness',
+  'Weight',
+  'Coating / Plating Thickness',
+  'Visual Finish / Burrs',
+  'Marking / Labeling',
+  'Continuity / Resistance',
+  'Voltage / Current Output',
+  'Insulation Resistance',
+  'Solder Joint Quality',
+  'Dimensional Fitment',
+];
 
 const PREDEFINED_INSTRUMENTS = [
   'Vernier Caliper',
@@ -87,6 +118,190 @@ function clampSampleCount(val) {
   return Math.min(MAX_SAMPLE_COLUMNS, Math.floor(num));
 }
 
+function getBalancedStripCols(count) {
+  const n = clampSampleCount(count);
+  if (n <= 10) return n;
+  if (n === 15) return 5;
+  return Math.ceil(n / 2);
+}
+
+function parsePositiveSampleCount(val) {
+  const raw = String(val ?? '').trim();
+  if (!raw) return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 1) return null;
+  return Math.min(MAX_SAMPLE_COLUMNS, Math.floor(num));
+}
+
+function getFirstMissingParamField(row, idx, isMechanical) {
+  if (!String(row?.parameter || '').trim()) {
+    return { id: `check-param-${idx}`, label: 'Parameter' };
+  }
+  if (isMechanical && !String(row?.specification || '').trim()) {
+    return { id: `check-spec-${idx}`, label: 'Required Specification' };
+  }
+  if (isMechanical && !String(row?.instrument || '').trim()) {
+    return { id: `check-inst-${idx}`, label: 'Instrument' };
+  }
+  if (isMechanical && !String(row?.uom || '').trim()) {
+    return { id: `check-uom-${idx}`, label: 'UOM' };
+  }
+  if (!parsePositiveSampleCount(row?.sampleCount)) {
+    return { id: `check-samples-${idx}`, label: 'No. of Samples' };
+  }
+  return null;
+}
+
+function getLastNonEmptySampleValue(samples = [], count = 1) {
+  const limit = clampSampleCount(count);
+  let hasEmpty = false;
+  let lastValue = '';
+  for (let i = 0; i < limit; i += 1) {
+    const val = String(samples?.[i] ?? '').trim();
+    if (!val) {
+      hasEmpty = true;
+    } else {
+      lastValue = val;
+    }
+  }
+  return hasEmpty && lastValue ? lastValue : '';
+}
+
+function getRepeatedSampleSuggestion(samples = [], count = 1) {
+  const limit = clampSampleCount(count);
+  let repeatedValue = '';
+  let emptyCount = 0;
+
+  for (let i = 0; i < limit; i += 1) {
+    const curr = String(samples?.[i] ?? '').trim();
+    if (!curr) {
+      emptyCount += 1;
+    } else if (i > 0) {
+      const prev = String(samples?.[i - 1] ?? '').trim();
+      if (prev && prev === curr) {
+        repeatedValue = curr;
+      }
+    }
+  }
+
+  if (!repeatedValue || emptyCount === 0) return null;
+  return { value: repeatedValue, emptyCount };
+}
+
+function parseStrictNumber(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s || !/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+function roundCalc(num) {
+  if (!Number.isFinite(num)) return 0;
+  return Math.round((num + Number.EPSILON) * 1e6) / 1e6;
+}
+
+function formatCalcNumber(num) {
+  if (!Number.isFinite(num)) return '';
+  return String(roundCalc(num));
+}
+
+function analyzeParameterRow(row, fallbackSampleCount = 1) {
+  const parsedCount = parsePositiveSampleCount(row?.sampleCount);
+  const hasSampleCount = parsedCount !== null;
+  const rowSampleCount = parsedCount || clampSampleCount(fallbackSampleCount);
+  const nominal = parseStrictNumber(row?.specification);
+  const tolMinusStr = String(row?.toleranceMinus ?? '').trim();
+  const tolPlusStr = String(row?.tolerancePlus ?? '').trim();
+  const tolMinusVal = parseStrictNumber(tolMinusStr);
+  const tolPlusVal = parseStrictNumber(tolPlusStr);
+
+  const hasLimits = nominal !== null && (tolMinusVal !== null || tolPlusVal !== null);
+  let minLimit = null;
+  let maxLimit = null;
+
+  if (hasLimits) {
+    const lowerDelta =
+      tolMinusVal === null
+        ? 0
+        : tolMinusStr.startsWith('+')
+          ? Math.abs(tolMinusVal)
+          : -Math.abs(tolMinusVal);
+    const upperDelta =
+      tolPlusVal === null
+        ? 0
+        : tolPlusStr.startsWith('-')
+          ? -Math.abs(tolPlusVal)
+          : Math.abs(tolPlusVal);
+    const boundA = roundCalc(nominal + lowerDelta);
+    const boundB = roundCalc(nominal + upperDelta);
+    minLimit = Math.min(boundA, boundB);
+    maxLimit = Math.max(boundA, boundB);
+  }
+
+  const sampleEvals = [];
+  const numericValues = [];
+  let inSpecCount = 0;
+  let outOfSpecCount = 0;
+
+  for (let i = 0; i < rowSampleCount; i += 1) {
+    const raw = String(row?.samples?.[i] ?? '').trim();
+    if (!raw) {
+      sampleEvals.push({ status: 'empty', deltaText: '' });
+      continue;
+    }
+    const numVal = parseStrictNumber(raw);
+    if (numVal === null) {
+      sampleEvals.push({ status: 'text', deltaText: '' });
+      continue;
+    }
+    numericValues.push(numVal);
+
+    if (hasLimits) {
+      const diffLow = roundCalc(numVal - minLimit);
+      const diffHigh = roundCalc(numVal - maxLimit);
+      if (numVal >= minLimit - 1e-9 && numVal <= maxLimit + 1e-9) {
+        inSpecCount += 1;
+        sampleEvals.push({ status: 'pass', deltaText: 'In spec' });
+      } else if (diffHigh > 1e-9) {
+        outOfSpecCount += 1;
+        sampleEvals.push({ status: 'fail', deltaText: `+${formatCalcNumber(diffHigh)} over` });
+      } else {
+        outOfSpecCount += 1;
+        sampleEvals.push({ status: 'fail', deltaText: `${formatCalcNumber(diffLow)} under` });
+      }
+    } else {
+      sampleEvals.push({ status: 'neutral', deltaText: '' });
+    }
+  }
+
+  const evaluatedCount = inSpecCount + outOfSpecCount;
+  const minReading = numericValues.length ? Math.min(...numericValues) : null;
+  const maxReading = numericValues.length ? Math.max(...numericValues) : null;
+  const avgReading = numericValues.length
+    ? roundCalc(numericValues.reduce((sum, v) => sum + v, 0) / numericValues.length)
+    : null;
+  const computedResult =
+    hasLimits && evaluatedCount > 0 ? (outOfSpecCount > 0 ? 'Fail' : 'Pass') : null;
+
+  return {
+    hasSampleCount,
+    rowSampleCount,
+    nominal,
+    hasLimits,
+    minLimit,
+    maxLimit,
+    sampleEvals,
+    numericCount: numericValues.length,
+    minReading,
+    maxReading,
+    avgReading,
+    inSpecCount,
+    outOfSpecCount,
+    evaluatedCount,
+    computedResult,
+  };
+}
+
 function getSavedChecks(task) {
   if (task?.iirReport?.checks?.length) {
     const reportCount = clampSampleCount(task.iirReport.sampleCount || 1);
@@ -103,6 +318,8 @@ function getSavedChecks(task) {
       return {
         parameter: c.parameter || '',
         specification: c.specification || '',
+        tolerancePlus: c.tolerancePlus || '',
+        toleranceMinus: c.toleranceMinus || '',
         instrument: c.instrument || '',
         uom: c.uom || '',
         sampleCount: rowCount,
@@ -155,10 +372,36 @@ export default function TaskIirPage({
   const [acceptedQty, setAcceptedQty] = useState('');
   const [rejectedQty, setRejectedQty] = useState('0');
   const [disposition, setDisposition] = useState('Accepted');
+  const [hasManualDisposition, setHasManualDisposition] = useState(false);
   const [checks, setChecks] = useState([]);
   const [remarks, setRemarks] = useState('');
   const [formError, setFormError] = useState('');
   const [busyAction, setBusyAction] = useState('');
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [sampleModalIdx, setSampleModalIdx] = useState(null);
+  const [modalSkeletonCount, setModalSkeletonCount] = useState(null);
+  const [editingParamIdx, setEditingParamIdx] = useState(null);
+  const [dismissedFillKey, setDismissedFillKey] = useState('');
+  const shortcutActionsRef = useRef(null);
+  const sampleResizeTimerRef = useRef(null);
+
+  function clearSampleResizeTimer() {
+    if (sampleResizeTimerRef.current) {
+      window.clearTimeout(sampleResizeTimerRef.current);
+      sampleResizeTimerRef.current = null;
+    }
+  }
+
+  useEffect(() => {
+    function onWindowKeyDown(e) {
+      shortcutActionsRef.current?.(e);
+    }
+    window.addEventListener('keydown', onWindowKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener('keydown', onWindowKeyDown, { capture: true });
+      clearSampleResizeTimer();
+    };
+  }, []);
 
   useEffect(() => {
     if (!task) return;
@@ -193,12 +436,74 @@ export default function TaskIirPage({
         : '0'
     );
     setDisposition(report.disposition || 'Accepted');
+    setHasManualDisposition(Boolean(report.disposition && report.disposition !== 'Accepted'));
     setChecks(savedChecks);
     setRemarks(report.remarks || '');
     setFormError('');
+    setSampleModalIdx(null);
+    setEditingParamIdx(null);
+    setDismissedFillKey('');
   }, [task]);
 
   const specEntries = useMemo(() => getTaskSpecEntries(task), [task]);
+
+  const isCompleted = task?.status === 'Complete';
+  const hasPermission = Boolean(permissions?.update);
+  const accepted = task ? isTaskAccepted(task) : false;
+  const isAssignee = task ? isTaskAssignee(task, currentUser) : false;
+  const needsAcceptance =
+    Boolean(task) && !isCompleted && !accepted && (isAssignee || !isTaskAssigned(task));
+  const canWork =
+    Boolean(task) &&
+    hasPermission &&
+    !isCompleted &&
+    accepted &&
+    canUserWorkOnTask(task, currentUser);
+  const isLocked = Boolean(task) && isTaskAssigned(task) && !canUserWorkOnTask(task, currentUser);
+  const isMechanical = task?.subCategory === 'Mechanical components Inward';
+
+  const sampledNum = Number(sampledQty || 0);
+  const acceptedNum = Number(acceptedQty || 0);
+  const rejectedNum = Number(rejectedQty || 0);
+  const qtyMatched = sampledNum > 0 && acceptedNum + rejectedNum === sampledNum;
+  const rowAnalyses = checks.map((row) => analyzeParameterRow(row, sampleCount));
+  const incompleteRowIdx = checks.findIndex(
+    (row, idx) => getFirstMissingParamField(row, idx, isMechanical) !== null
+  );
+  const canAddNextParam = canWork && incompleteRowIdx === -1;
+  const configuredChecks = checks
+    .map((row, idx) => ({ row, idx, analysis: rowAnalyses[idx] }))
+    .filter(({ row, analysis }) => row.parameter.trim().length > 0 && analysis.hasSampleCount);
+
+  const overallCalc = configuredChecks.reduce(
+    (acc, { row, analysis }) => {
+      if (row.result === 'Fail') acc.failParams += 1;
+      else if (row.result === 'N/A') acc.naParams += 1;
+      else acc.passParams += 1;
+
+      acc.evaluatedSamples += analysis.evaluatedCount;
+      acc.inSpecSamples += analysis.inSpecCount;
+      acc.outOfSpecSamples += analysis.outOfSpecCount;
+      return acc;
+    },
+    {
+      passParams: 0,
+      failParams: 0,
+      naParams: 0,
+      evaluatedSamples: 0,
+      inSpecSamples: 0,
+      outOfSpecSamples: 0,
+    }
+  );
+
+  useEffect(() => {
+    if (!canWork || hasManualDisposition) return;
+    if (overallCalc.failParams > 0) {
+      setDisposition('Rejected / Hold');
+    } else if (overallCalc.evaluatedSamples > 0) {
+      setDisposition('Accepted');
+    }
+  }, [canWork, hasManualDisposition, overallCalc.failParams, overallCalc.evaluatedSamples]);
 
   if (loading && !task) {
     return (
@@ -236,54 +541,128 @@ export default function TaskIirPage({
     );
   }
 
-  const isCompleted = task.status === 'Complete';
-  const hasPermission = Boolean(permissions?.update);
-  const accepted = isTaskAccepted(task);
-  const isAssignee = isTaskAssignee(task, currentUser);
-  const needsAcceptance = !isCompleted && !accepted && (isAssignee || !isTaskAssigned(task));
-  const canWork =
-    hasPermission && !isCompleted && accepted && canUserWorkOnTask(task, currentUser);
-  const isLocked = isTaskAssigned(task) && !canUserWorkOnTask(task, currentUser);
-  const isMechanical = task.subCategory === 'Mechanical components Inward';
+  function applyCalculatedResult(row) {
+    if (row.result === 'N/A') return row;
+    const analysis = analyzeParameterRow(row, sampleCount);
+    if (!analysis.computedResult) return row;
+    return { ...row, result: analysis.computedResult };
+  }
 
-  const sampledNum = Number(sampledQty || 0);
-  const acceptedNum = Number(acceptedQty || 0);
-  const rejectedNum = Number(rejectedQty || 0);
-  const qtyMatched = sampledNum > 0 && acceptedNum + rejectedNum === sampledNum;
-  const configuredChecks = checks
-    .map((row, idx) => ({ row, idx }))
-    .filter(({ row }) => row.parameter.trim().length > 0);
+  function openSampleModal(rowIndex) {
+    if (rowIndex === null || rowIndex < 0 || rowIndex >= checks.length) return;
+    clearSampleResizeTimer();
+    setModalSkeletonCount(null);
+    setDismissedFillKey('');
+    setSampleModalIdx(rowIndex);
+    requestAnimationFrame(() => {
+      const firstInput = document.getElementById('modal-sample-0');
+      firstInput?.focus({ preventScroll: true });
+      firstInput?.select?.();
+    });
+  }
 
-  function updateDefaultSampleCount(nextVal) {
-    const next = clampSampleCount(nextVal);
-    setSampleCount(next);
-    setChecks((prev) =>
-      prev.map((row) => (row.hasCustomSampleCount ? row : { ...row, sampleCount: next }))
+  function startEditingParam(rowIndex, focusFieldId) {
+    if (!canWork || rowIndex < 0 || rowIndex >= checks.length) return;
+    setEditingParamIdx(rowIndex);
+    requestAnimationFrame(() => {
+      const target = document.getElementById(focusFieldId || `check-param-${rowIndex}`);
+      target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      requestAnimationFrame(() => {
+        target?.focus({ preventScroll: true });
+        target?.select?.();
+      });
+    });
+  }
+
+  function finishEditingParam(rowIndex) {
+    const row = checks[rowIndex];
+    if (!row) {
+      setEditingParamIdx(null);
+      return;
+    }
+    const missing = getFirstMissingParamField(row, rowIndex, isMechanical);
+    if (missing) {
+      const missingEl = document.getElementById(missing.id);
+      missingEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      requestAnimationFrame(() => missingEl?.focus({ preventScroll: true }));
+      return;
+    }
+    setEditingParamIdx(null);
+  }
+
+  function closeSampleModal(focusAddButton = false) {
+    clearSampleResizeTimer();
+    setModalSkeletonCount(null);
+    setSampleModalIdx(null);
+    setDismissedFillKey('');
+    if (focusAddButton) {
+      requestAnimationFrame(() => {
+        document.getElementById('iir-add-param-btn')?.focus({ preventScroll: true });
+      });
+    }
+  }
+
+  function handleModalSampleCountChange(rawValue, currentCount) {
+    if (sampleModalIdx === null) return;
+    updateCheckField(sampleModalIdx, 'sampleCount', rawValue);
+    const parsed = parsePositiveSampleCount(rawValue);
+
+    if (parsed && parsed === currentCount && modalSkeletonCount === null) {
+      return;
+    }
+
+    const targetCount = parsed || modalSkeletonCount || currentCount;
+    setModalSkeletonCount(targetCount);
+    clearSampleResizeTimer();
+    sampleResizeTimerRef.current = window.setTimeout(
+      () => {
+        sampleResizeTimerRef.current = null;
+        setModalSkeletonCount(null);
+      },
+      rawValue === '' ? 450 : 280
     );
   }
 
-  function updateRowSampleCount(rowIndex, nextVal) {
-    const next = clampSampleCount(nextVal);
+  function fillRemainingSamples(rowIndex, fillValue) {
+    const cleanVal = String(fillValue ?? '').trim();
+    if (!cleanVal) return;
     setChecks((prev) =>
-      prev.map((row, idx) =>
-        idx === rowIndex
-          ? {
-              ...row,
-              sampleCount: next,
-              hasCustomSampleCount: true,
-              samples: Array.from(
-                { length: Math.max(next, row.samples?.length || 0) },
-                (_, i) => row.samples?.[i] ?? ''
-              ),
-            }
-          : row
-      )
+      prev.map((row, idx) => {
+        if (idx !== rowIndex) return row;
+        const rowCount = clampSampleCount(row.sampleCount || sampleCount);
+        const nextSamples = Array.from({ length: rowCount }, (_, i) => {
+          const existing = String(row.samples?.[i] ?? '').trim();
+          return existing || cleanVal;
+        });
+        return applyCalculatedResult({ ...row, samples: nextSamples });
+      })
     );
+    setDismissedFillKey('');
   }
 
   function updateCheckField(index, field, value) {
     setChecks((prev) =>
-      prev.map((row, idx) => (idx === index ? { ...row, [field]: value } : row))
+      prev.map((row, idx) => {
+        if (idx !== index) return row;
+        if (field === 'sampleCount') {
+          const parsed = parsePositiveSampleCount(value);
+          const nextRow = {
+            ...row,
+            sampleCount: value === '' ? '' : parsed ?? value,
+            hasCustomSampleCount: true,
+            samples: parsed
+              ? Array.from(
+                  { length: Math.max(parsed, row.samples?.length || 0) },
+                  (_, i) => row.samples?.[i] ?? ''
+                )
+              : row.samples || [],
+          };
+          return applyCalculatedResult(nextRow);
+        }
+        const nextRow = { ...row, [field]: value };
+        if (field === 'result') return nextRow;
+        return applyCalculatedResult(nextRow);
+      })
     );
   }
 
@@ -297,29 +676,88 @@ export default function TaskIirPage({
           (_, i) => (row.samples?.[i] ?? '')
         );
         nextSamples[sampleIdx] = value;
-        return { ...row, samples: nextSamples };
+        return applyCalculatedResult({ ...row, samples: nextSamples });
       })
     );
   }
 
   function addCheckRow() {
+    if (!canWork) return;
+    if (incompleteRowIdx !== -1) {
+      const missing = getFirstMissingParamField(
+        checks[incompleteRowIdx],
+        incompleteRowIdx,
+        isMechanical
+      );
+      if (missing) {
+        const missingEl = document.getElementById(missing.id);
+        missingEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        requestAnimationFrame(() => missingEl?.focus({ preventScroll: true }));
+      }
+      return;
+    }
+    const nextIdx = checks.length;
     setChecks((prev) => [
       ...prev,
       {
         parameter: '',
         specification: '',
+        tolerancePlus: '',
+        toleranceMinus: '',
         instrument: '',
         uom: '',
-        sampleCount,
-        hasCustomSampleCount: false,
-        samples: Array.from({ length: sampleCount }, () => ''),
+        sampleCount: '',
+        hasCustomSampleCount: true,
+        modalAutoOpened: false,
+        samples: [],
         result: 'Pass',
       },
     ]);
+    setEditingParamIdx(nextIdx);
+    requestAnimationFrame(() => {
+      const target = document.getElementById(`check-param-${nextIdx}`);
+      target?.focus();
+    });
   }
 
   function removeCheckRow(index) {
     setChecks((prev) => prev.filter((_, idx) => idx !== index));
+    setEditingParamIdx((prev) => {
+      if (prev === null) return null;
+      if (prev === index) return null;
+      return prev > index ? prev - 1 : prev;
+    });
+    setSampleModalIdx((prev) => {
+      if (prev === null) return null;
+      if (prev === index) return null;
+      return prev > index ? prev - 1 : prev;
+    });
+  }
+
+  function handleEnterAdvance(e) {
+    if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.altKey) return;
+    e.preventDefault();
+    focusAdjacentField(e.currentTarget, e.shiftKey ? -1 : 1);
+  }
+
+  function jumpToSection(sectionKey) {
+    const idMap = {
+      params: checks.length > 0 ? 'check-param-0' : 'iir-add-param-btn',
+      samples: configuredChecks.length > 0 ? 'iir-edit-sample-0' : null,
+      lot: 'iir-sampled',
+      remarks: 'iir-remarks',
+    };
+    const targetId = idMap[sectionKey];
+    if (!targetId) return;
+    const el = document.getElementById(targetId);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    requestAnimationFrame(() => {
+      el.focus({ preventScroll: true });
+      if (typeof el.select === 'function' && el.tagName === 'INPUT') {
+        el.select();
+      }
+    });
   }
 
   async function handleAction(action) {
@@ -335,6 +773,8 @@ export default function TaskIirPage({
         return {
           parameter: c.parameter.trim(),
           specification: c.specification.trim(),
+          tolerancePlus: (c.tolerancePlus || '').trim(),
+          toleranceMinus: (c.toleranceMinus || '').trim(),
           instrument: (c.instrument || '').trim(),
           uom: (c.uom || '').trim(),
           sampleCount: rowCount,
@@ -347,6 +787,8 @@ export default function TaskIirPage({
         (c) =>
           c.parameter ||
           c.specification ||
+          c.tolerancePlus ||
+          c.toleranceMinus ||
           c.instrument ||
           c.uom ||
           c.samples.some(Boolean)
@@ -406,15 +848,128 @@ export default function TaskIirPage({
     }
   }
 
+  shortcutActionsRef.current = (e) => {
+    if (!task) return;
+    if (sampleModalIdx !== null) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key === 'Enter') {
+        e.preventDefault();
+        closeSampleModal(true);
+        return;
+      }
+      const isAltF =
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        (e.code === 'KeyF' || String(e.key || '').toLowerCase() === 'f');
+      if (isAltF) {
+        e.preventDefault();
+        e.stopPropagation();
+        const modalRow = checks[sampleModalIdx];
+        if (!modalRow || !canWork) return;
+        const modalCount = clampSampleCount(modalRow.sampleCount || sampleCount);
+        const suggestion = getRepeatedSampleSuggestion(modalRow.samples, modalCount);
+        const fillValue =
+          suggestion?.value || getLastNonEmptySampleValue(modalRow.samples, modalCount);
+        if (fillValue) {
+          fillRemainingSamples(sampleModalIdx, fillValue);
+        }
+      }
+      return;
+    }
+    const target = e.target;
+    const isEditable =
+      target instanceof HTMLElement &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable);
+    const keyLower = String(e.key || '').toLowerCase();
+
+    if (e.key === 'Escape') {
+      if (showShortcuts) {
+        e.preventDefault();
+        setShowShortcuts(false);
+      } else if (isEditable && target.closest('.iir-page')) {
+        target.blur();
+      }
+      return;
+    }
+
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      if (keyLower === 's') {
+        e.preventDefault();
+        if (canWork && !busyAction) handleAction('draft');
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (!canWork || busyAction) return;
+        if (e.shiftKey && task.status !== 'Review') {
+          handleAction('review');
+        } else if (!e.shiftKey) {
+          handleAction('complete');
+        }
+        return;
+      }
+    }
+
+    if (e.altKey && !e.ctrlKey && !e.metaKey) {
+      if (keyLower === 'k') {
+        e.preventDefault();
+        setShowShortcuts((prev) => !prev);
+      } else if (keyLower === 'b') {
+        e.preventDefault();
+        onBack?.();
+      } else if (keyLower === 'a' && canWork) {
+        e.preventDefault();
+        addCheckRow();
+      } else if (e.key === '1') {
+        e.preventDefault();
+        jumpToSection('params');
+      } else if (e.key === '2') {
+        e.preventDefault();
+        jumpToSection('samples');
+      } else if (e.key === '3') {
+        e.preventDefault();
+        jumpToSection('lot');
+      } else if (e.key === '4') {
+        e.preventDefault();
+        jumpToSection('remarks');
+      }
+      return;
+    }
+
+    if (!isEditable && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === '?') {
+      e.preventDefault();
+      setShowShortcuts((prev) => !prev);
+    }
+  };
+
   return (
     <section className="iir-page" aria-label="Incoming Inspection Report Workspace">
       <div className="iir-topbar">
-        <button type="button" className="btn btn-ghost tm-btn-icon" onClick={onBack}>
+        <button
+          type="button"
+          className="btn btn-ghost tm-btn-icon"
+          title="Back to Task Manager (Alt+B)"
+          onClick={onBack}
+        >
           <ArrowLeft size={15} strokeWidth={1.85} aria-hidden="true" />
           <span>Task Manager</span>
         </button>
 
         <div className="iir-topbar-badges">
+          <button
+            type="button"
+            className={`iir-shortcut-toggle ${showShortcuts ? 'is-active' : ''}`}
+            aria-expanded={showShortcuts}
+            title="Toggle keyboard shortcuts (Alt+K or ?)"
+            onClick={() => setShowShortcuts((prev) => !prev)}
+          >
+            <Keyboard size={14} strokeWidth={1.8} aria-hidden="true" />
+            <span>Shortcuts</span>
+            <kbd>Alt+K</kbd>
+          </button>
           <span className="kb-code-pill">{task.taskCode}</span>
           <span className="kb-priority-pill kb-tag-medium">{task.priority}</span>
           <span
@@ -432,6 +987,66 @@ export default function TaskIirPage({
           </span>
         </div>
       </div>
+
+      {showShortcuts && (
+        <div className="iir-shortcuts-panel" role="region" aria-label="IIR Keyboard Shortcuts">
+          <div className="iir-shortcuts-head">
+            <strong>IIR Keyboard Shortcuts</strong>
+            <button
+              type="button"
+              className="iir-shortcuts-close"
+              aria-label="Close shortcuts guide"
+              onClick={() => setShowShortcuts(false)}
+            >
+              <X size={14} strokeWidth={2} />
+            </button>
+          </div>
+          <div className="iir-shortcuts-grid">
+            <div className="iir-shortcut-item">
+              <span>Move next / previous field</span>
+              <span className="iir-shortcut-keys">
+                <kbd>Enter</kbd> / <kbd>Shift+Enter</kbd>
+              </span>
+            </div>
+            <div className="iir-shortcut-item">
+              <span>Add new parameter</span>
+              <span className="iir-shortcut-keys">
+                <kbd>Alt+A</kbd>
+              </span>
+            </div>
+            <div className="iir-shortcut-item">
+              <span>Jump: Parameters / Samples / Lot / Remarks</span>
+              <span className="iir-shortcut-keys">
+                <kbd>Alt+1</kbd>–<kbd>4</kbd>
+              </span>
+            </div>
+            <div className="iir-shortcut-item">
+              <span>Save Draft</span>
+              <span className="iir-shortcut-keys">
+                <kbd>Ctrl+S</kbd>
+              </span>
+            </div>
+            <div className="iir-shortcut-item">
+              <span>Send to Review / Complete IIR</span>
+              <span className="iir-shortcut-keys">
+                <kbd>Ctrl+Shift+Enter</kbd> / <kbd>Ctrl+Enter</kbd>
+              </span>
+            </div>
+            <div className="iir-shortcut-item">
+              <span>Back to Task Manager</span>
+              <span className="iir-shortcut-keys">
+                <kbd>Alt+B</kbd>
+              </span>
+            </div>
+            <div className="iir-shortcut-item">
+              <span>Toggle this guide</span>
+              <span className="iir-shortcut-keys">
+                <kbd>Alt+K</kbd> or <kbd>?</kbd>
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
 
       <article className="iir-sheet">
         <header className="iir-sheet-header">
@@ -554,42 +1169,17 @@ export default function TaskIirPage({
             </div>
 
             <div className="iir-param-toolbar">
-              <div className="iir-sample-stepper" aria-label="Default samples per parameter">
-                <span className="iir-stepper-label">Default Samples</span>
-                <button
-                  type="button"
-                  className="iir-stepper-btn"
-                  disabled={!canWork || sampleCount <= 1}
-                  aria-label="Decrease default sample count"
-                  onClick={() => updateDefaultSampleCount(sampleCount - 1)}
-                >
-                  <Minus size={14} strokeWidth={2} />
-                </button>
-                <input
-                  type="number"
-                  className="iir-stepper-input"
-                  min="1"
-                  max={MAX_SAMPLE_COLUMNS}
-                  aria-label="Default samples per parameter"
-                  disabled={!canWork}
-                  value={sampleCount}
-                  onChange={(e) => updateDefaultSampleCount(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="iir-stepper-btn"
-                  disabled={!canWork || sampleCount >= MAX_SAMPLE_COLUMNS}
-                  aria-label="Increase default sample count"
-                  onClick={() => updateDefaultSampleCount(sampleCount + 1)}
-                >
-                  <Plus size={14} strokeWidth={2} />
-                </button>
-              </div>
-
               {canWork && (
                 <button
+                  id="iir-add-param-btn"
                   type="button"
                   className="btn btn-primary tm-btn-icon"
+                  disabled={!canAddNextParam}
+                  title={
+                    canAddNextParam
+                      ? 'Add Parameter (Alt+A)'
+                      : `Complete row ${String(incompleteRowIdx + 1).padStart(2, '0')} details first`
+                  }
                   onClick={addCheckRow}
                 >
                   <Plus size={15} strokeWidth={2} aria-hidden="true" />
@@ -607,107 +1197,230 @@ export default function TaskIirPage({
             </div>
           ) : (
             <>
-              <div className={`iir-param-table ${isMechanical ? 'is-mechanical' : ''}`}>
+              <div
+                className={`iir-param-table ${isMechanical ? 'is-mechanical' : ''} ${
+                  canWork ? '' : 'is-readonly'
+                }`.trim()}
+              >
                 <div className="iir-param-table-head" aria-hidden="true">
                   <span>#</span>
                   <span>{isMechanical ? 'Parameter *' : 'Check Parameter *'}</span>
-                  <span>{isMechanical ? 'Required Specification *' : 'Specification / Criteria'}</span>
+                  <span>{isMechanical ? 'Specification *' : 'Specification'}</span>
+                  <span>Tol (-)</span>
+                  <span>Tol (+)</span>
                   {isMechanical && <span>Instrument *</span>}
                   {isMechanical && <span>UOM *</span>}
+                  <span className="iir-head-center">Samples *</span>
                   {canWork && <span />}
                 </div>
 
-                {checks.map((row, idx) => (
-                  <div key={idx} className="iir-param-table-row">
-                    <span className="iir-row-num">{String(idx + 1).padStart(2, '0')}</span>
+                {checks.map((row, idx) => {
+                  const rowAnalysis = rowAnalyses[idx];
+                  const isRowComplete = getFirstMissingParamField(row, idx, isMechanical) === null;
+                  const isRowEditing = canWork && (editingParamIdx === idx || !isRowComplete);
+                  const showCalcBar = rowAnalysis.hasLimits;
+                  return (
+                    <div
+                      key={idx}
+                      className={`iir-param-row-wrap ${isRowEditing ? 'is-editing' : ''}`}
+                    >
+                      <div className="iir-param-table-row">
+                        <span className="iir-row-num">{String(idx + 1).padStart(2, '0')}</span>
 
-                    <div className="iir-cell-field">
-                      <label htmlFor={`check-param-${idx}`} className="iir-mobile-label">
-                        {isMechanical ? 'Parameter *' : 'Check Parameter *'}
-                      </label>
-                      <input
-                        id={`check-param-${idx}`}
-                        type="text"
-                        disabled={!canWork}
-                        placeholder={
-                          isMechanical ? 'e.g. Outer Diameter' : 'e.g. Visual Finish'
-                        }
-                        value={row.parameter}
-                        onChange={(e) => updateCheckField(idx, 'parameter', e.target.value)}
-                      />
-                    </div>
-
-                    <div className="iir-cell-field">
-                      <label htmlFor={`check-spec-${idx}`} className="iir-mobile-label">
-                        {isMechanical ? 'Required Specification *' : 'Specification'}
-                      </label>
-                      <input
-                        id={`check-spec-${idx}`}
-                        type="text"
-                        disabled={!canWork}
-                        placeholder={isMechanical ? 'e.g. 24.50 ± 0.05' : 'Tolerance / limit'}
-                        value={row.specification}
-                        onChange={(e) => updateCheckField(idx, 'specification', e.target.value)}
-                      />
-                    </div>
-
-                    {isMechanical && (
-                      <>
                         <div className="iir-cell-field">
-                          <label htmlFor={`check-inst-${idx}`} className="iir-mobile-label">
-                            Instrument *
+                          <label htmlFor={`check-param-${idx}`} className="iir-mobile-label">
+                            {isMechanical ? 'Parameter *' : 'Check Parameter *'}
                           </label>
                           <CustomSelect
-                            id={`check-inst-${idx}`}
-                            ariaLabel={`Instrument for parameter ${idx + 1}`}
-                            disabled={!canWork}
-                            value={row.instrument || ''}
-                            placeholder="Select instrument"
-                            searchPlaceholder="Search or type instrument..."
-                            options={PREDEFINED_INSTRUMENTS}
+                            id={`check-param-${idx}`}
+                            ariaLabel={`Parameter ${idx + 1}`}
+                            disabled={!isRowEditing}
+                            value={row.parameter || ''}
+                            placeholder="Select parameter"
+                            options={PREDEFINED_PARAMETERS}
                             allowCustom
-                            onChange={(val) => updateCheckField(idx, 'instrument', val)}
+                            inlineSearch
+                            advanceOnEnter
+                            onChange={(val) => updateCheckField(idx, 'parameter', val)}
                           />
                         </div>
 
                         <div className="iir-cell-field">
-                          <label htmlFor={`check-uom-${idx}`} className="iir-mobile-label">
-                            UOM *
+                          <label htmlFor={`check-spec-${idx}`} className="iir-mobile-label">
+                            {isMechanical ? 'Specification *' : 'Specification'}
                           </label>
-                          <CustomSelect
-                            id={`check-uom-${idx}`}
-                            ariaLabel={`UOM for parameter ${idx + 1}`}
-                            disabled={!canWork}
-                            value={row.uom || ''}
-                            placeholder="UOM"
-                            searchPlaceholder="Search or type UOM..."
-                            options={PREDEFINED_UOMS}
-                            allowCustom
-                            onChange={(val) => updateCheckField(idx, 'uom', val)}
+                          <input
+                            id={`check-spec-${idx}`}
+                            type="text"
+                            autoComplete="off"
+                            disabled={!isRowEditing}
+                            placeholder={isRowEditing ? (isMechanical ? '24.50' : 'Nominal') : '—'}
+                            value={row.specification}
+                            onChange={(e) => updateCheckField(idx, 'specification', e.target.value)}
+                            onKeyDown={handleEnterAdvance}
                           />
                         </div>
-                      </>
-                    )}
 
-                    {canWork && (
-                      <div className="iir-param-actions">
-                        <button
-                          type="button"
-                          className="iir-row-remove"
-                          aria-label={`Remove parameter ${idx + 1}`}
-                          onClick={() => removeCheckRow(idx)}
-                        >
-                          <Trash2 size={14} strokeWidth={1.75} />
-                        </button>
+                        <div className="iir-cell-field">
+                          <label htmlFor={`check-tol-minus-${idx}`} className="iir-mobile-label">
+                            Tol (-)
+                          </label>
+                          <input
+                            id={`check-tol-minus-${idx}`}
+                            type="text"
+                            autoComplete="off"
+                            disabled={!isRowEditing}
+                            placeholder={isRowEditing ? '-0.05' : '—'}
+                            value={row.toleranceMinus || ''}
+                            onChange={(e) => updateCheckField(idx, 'toleranceMinus', e.target.value)}
+                            onKeyDown={handleEnterAdvance}
+                          />
+                        </div>
+
+                        <div className="iir-cell-field">
+                          <label htmlFor={`check-tol-plus-${idx}`} className="iir-mobile-label">
+                            Tol (+)
+                          </label>
+                          <input
+                            id={`check-tol-plus-${idx}`}
+                            type="text"
+                            autoComplete="off"
+                            disabled={!isRowEditing}
+                            placeholder={isRowEditing ? '+0.05' : '—'}
+                            value={row.tolerancePlus || ''}
+                            onChange={(e) => updateCheckField(idx, 'tolerancePlus', e.target.value)}
+                            onKeyDown={handleEnterAdvance}
+                          />
+                        </div>
+
+                        {isMechanical && (
+                          <>
+                            <div className="iir-cell-field">
+                              <label htmlFor={`check-inst-${idx}`} className="iir-mobile-label">
+                                Instrument *
+                              </label>
+                              <CustomSelect
+                                id={`check-inst-${idx}`}
+                                ariaLabel={`Instrument for parameter ${idx + 1}`}
+                                disabled={!isRowEditing}
+                                value={row.instrument || ''}
+                                placeholder="Instrument"
+                                options={PREDEFINED_INSTRUMENTS}
+                                allowCustom
+                                inlineSearch
+                                advanceOnEnter
+                                onChange={(val) => updateCheckField(idx, 'instrument', val)}
+                              />
+                            </div>
+
+                            <div className="iir-cell-field">
+                              <label htmlFor={`check-uom-${idx}`} className="iir-mobile-label">
+                                UOM *
+                              </label>
+                              <CustomSelect
+                                id={`check-uom-${idx}`}
+                                ariaLabel={`UOM for parameter ${idx + 1}`}
+                                disabled={!isRowEditing}
+                                value={row.uom || ''}
+                                placeholder="UOM"
+                                options={PREDEFINED_UOMS}
+                                allowCustom
+                                inlineSearch
+                                advanceOnEnter
+                                onChange={(val) => updateCheckField(idx, 'uom', val)}
+                              />
+                            </div>
+                          </>
+                        )}
+
+                        <div className="iir-cell-field">
+                          <label htmlFor={`check-samples-${idx}`} className="iir-mobile-label">
+                            Samples *
+                          </label>
+                          <input
+                            id={`check-samples-${idx}`}
+                            type="number"
+                            min="1"
+                            max={MAX_SAMPLE_COLUMNS}
+                            autoComplete="off"
+                            className="iir-param-samples-input"
+                            disabled={!isRowEditing}
+                            placeholder={isRowEditing ? 'Qty' : '—'}
+                            value={row.sampleCount ?? ''}
+                            onFocus={(e) => e.currentTarget.select()}
+                            onChange={(e) => updateCheckField(idx, 'sampleCount', e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.altKey) return;
+                              e.preventDefault();
+                              if (e.shiftKey) {
+                                focusAdjacentField(e.currentTarget, -1);
+                                return;
+                              }
+                              if (isRowComplete) {
+                                setEditingParamIdx(null);
+                                openSampleModal(idx);
+                              }
+                            }}
+                          />
+                        </div>
+
+                        {canWork && (
+                          <div className="iir-param-actions">
+                            {isRowEditing ? (
+                              <button
+                                type="button"
+                                className="iir-param-edit-btn is-done"
+                                title="Save parameter row"
+                                onClick={() => finishEditingParam(idx)}
+                              >
+                                <Check size={13} strokeWidth={2.2} aria-hidden="true" />
+                                <span>Done</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="iir-param-edit-btn"
+                                title={`Edit parameter ${idx + 1}`}
+                                onClick={() => startEditingParam(idx)}
+                              >
+                                <Pencil size={13} strokeWidth={1.85} aria-hidden="true" />
+                                <span>Edit</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="iir-row-remove"
+                              aria-label={`Remove parameter ${idx + 1}`}
+                              onClick={() => removeCheckRow(idx)}
+                            >
+                              <Trash2 size={14} strokeWidth={1.75} />
+                            </button>
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                ))}
+
+                      {showCalcBar && (
+                        <div className="iir-param-calc-row">
+                          <span className="iir-calc-chip is-range">
+                            Range:{' '}
+                            <strong>
+                              {formatCalcNumber(rowAnalysis.minLimit)} –{' '}
+                              {formatCalcNumber(rowAnalysis.maxLimit)}
+                              {row.uom ? ` ${row.uom}` : ''}
+                            </strong>
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
 
-              {configuredChecks.length === 0 && (
+              {canWork && incompleteRowIdx !== -1 && (
                 <p className="iir-param-helper-note">
-                  Enter a Parameter name to open its sample measurement row below.
+                  {configuredChecks.length === 0
+                    ? `Enter ${getFirstMissingParamField(checks[incompleteRowIdx], incompleteRowIdx, isMechanical)?.label || 'required details'} on row ${String(incompleteRowIdx + 1).padStart(2, '0')} to measure samples and add another parameter.`
+                    : `Complete required details on row ${String(incompleteRowIdx + 1).padStart(2, '0')} before adding another parameter.`}
                 </p>
               )}
             </>
@@ -725,16 +1438,15 @@ export default function TaskIirPage({
             </div>
 
             <div className="iir-measurements-list">
-              {configuredChecks.map(({ row, idx: rowIdx }, displayIdx) => {
-                const rowSampleCount = clampSampleCount(row.sampleCount || sampleCount);
+              {configuredChecks.map(({ row, idx: rowIdx, analysis }, displayIdx) => {
+                const rowSampleCount = analysis.rowSampleCount;
                 const rowSampleIndices = Array.from({ length: rowSampleCount }, (_, i) => i);
-                const specMeta = [
-                  row.specification,
-                  row.uom,
-                  row.instrument,
-                ]
-                  .filter(Boolean)
-                  .join(' · ');
+                const specUnit = row.uom?.trim() || '';
+                const targetText = analysis.hasLimits
+                  ? `${formatCalcNumber(analysis.minLimit)}–${formatCalcNumber(analysis.maxLimit)}${specUnit ? ` ${specUnit}` : ''}`
+                  : row.specification?.trim()
+                    ? `${row.specification.trim()}${specUnit ? ` ${specUnit}` : ''}`
+                    : specUnit;
 
                 return (
                   <div key={rowIdx} className="iir-measure-block">
@@ -745,84 +1457,104 @@ export default function TaskIirPage({
                         </span>
                         <div className="iir-measure-heading">
                           <strong>{row.parameter.trim()}</strong>
-                          {specMeta && <span className="iir-measure-spec">{specMeta}</span>}
+                          {targetText && (
+                            <button
+                              type="button"
+                              className="iir-target-chip"
+                              title="Edit specification or tolerances in Parameters"
+                              onClick={() => {
+                                if (canWork) {
+                                  startEditingParam(rowIdx, `check-spec-${rowIdx}`);
+                                }
+                              }}
+                            >
+                              {analysis.hasLimits ? `Target ${targetText}` : targetText}
+                            </button>
+                          )}
                         </div>
                       </div>
 
                       <div className="iir-samples-card-controls">
-                        <div
-                          className="iir-sample-stepper is-compact"
-                          aria-label={`Sample count for ${row.parameter.trim()}`}
-                        >
-                          <span className="iir-stepper-label">Samples</span>
-                          <button
-                            type="button"
-                            className="iir-stepper-btn"
-                            disabled={!canWork || rowSampleCount <= 1}
-                            aria-label={`Decrease samples for ${row.parameter.trim()}`}
-                            onClick={() => updateRowSampleCount(rowIdx, rowSampleCount - 1)}
-                          >
-                            <Minus size={13} strokeWidth={2} />
-                          </button>
-                          <input
-                            type="number"
-                            className="iir-stepper-input"
-                            min="1"
-                            max={MAX_SAMPLE_COLUMNS}
-                            aria-label={`Number of samples for ${row.parameter.trim()}`}
-                            disabled={!canWork}
-                            value={rowSampleCount}
-                            onChange={(e) => updateRowSampleCount(rowIdx, e.target.value)}
-                          />
-                          <button
-                            type="button"
-                            className="iir-stepper-btn"
-                            disabled={!canWork || rowSampleCount >= MAX_SAMPLE_COLUMNS}
-                            aria-label={`Increase samples for ${row.parameter.trim()}`}
-                            onClick={() => updateRowSampleCount(rowIdx, rowSampleCount + 1)}
-                          >
-                            <Plus size={13} strokeWidth={2} />
-                          </button>
-                        </div>
+                        {analysis.numericCount > 0 && (
+                          <div className="iir-measure-stats">
+                            {analysis.hasLimits && analysis.evaluatedCount > 0 && (
+                              <span
+                                className={`iir-stat-fraction ${
+                                  analysis.outOfSpecCount > 0 ? 'is-fail' : 'is-pass'
+                                }`}
+                              >
+                                {analysis.inSpecCount}/{analysis.evaluatedCount} pass
+                              </span>
+                            )}
+                            <span className="iir-stat-avg">
+                              Avg {formatCalcNumber(analysis.avgReading)}
+                              {specUnit ? ` ${specUnit}` : ''}
+                            </span>
+                          </div>
+                        )}
 
-                        <div
-                          className="iir-segmented"
-                          role="radiogroup"
-                          aria-label={`Result for ${row.parameter || rowIdx + 1}`}
+                        <span className="iir-sample-count-note">
+                          {rowSampleCount} {rowSampleCount === 1 ? 'Sample' : 'Samples'}
+                        </span>
+
+                        <span
+                          className={`iir-result-chip tone-${row.result.toLowerCase().replace('/', '')}`}
                         >
-                          {CHECK_RESULTS.map((resOpt) => (
-                            <button
-                              key={resOpt}
-                              type="button"
-                              disabled={!canWork}
-                              className={`iir-seg-btn tone-${resOpt.toLowerCase().replace('/', '')} ${
-                                row.result === resOpt ? 'is-selected' : ''
-                              }`}
-                              onClick={() => updateCheckField(rowIdx, 'result', resOpt)}
-                            >
-                              {resOpt}
-                            </button>
-                          ))}
-                        </div>
+                          {row.result}
+                        </span>
+
+                        {canWork && (
+                          <button
+                            id={`iir-edit-sample-${displayIdx}`}
+                            type="button"
+                            className="iir-param-samples-btn is-compact"
+                            onClick={() => openSampleModal(rowIdx)}
+                          >
+                            Edit Sample
+                          </button>
+                        )}
                       </div>
                     </div>
 
-                    <div className="iir-samples-grid">
-                      {rowSampleIndices.map((sIdx) => (
-                        <div key={sIdx} className="iir-sample-field">
-                          <label htmlFor={`sample-${rowIdx}-${sIdx}`}>
-                            Sample {sIdx + 1}
-                          </label>
-                          <input
-                            id={`sample-${rowIdx}-${sIdx}`}
-                            type="text"
-                            disabled={!canWork}
-                            placeholder={row.uom || `S${sIdx + 1}`}
-                            value={row.samples?.[sIdx] ?? ''}
-                            onChange={(e) => updateSampleReading(rowIdx, sIdx, e.target.value)}
-                          />
-                        </div>
-                      ))}
+                    <div
+                      className="iir-samples-strip is-readonly"
+                      style={{ '--strip-cols': getBalancedStripCols(rowSampleCount) }}
+                    >
+                      {rowSampleIndices.map((sIdx) => {
+                        const evalState = analysis.sampleEvals[sIdx] || {
+                          status: 'empty',
+                          deltaText: '',
+                        };
+                        const rawReading = String(row.samples?.[sIdx] ?? '').trim();
+                        return (
+                          <div
+                            key={sIdx}
+                            className={`iir-sample-cell ${
+                              evalState.status === 'pass'
+                                ? 'is-sample-pass'
+                                : evalState.status === 'fail'
+                                  ? 'is-sample-fail'
+                                  : ''
+                            }`}
+                          >
+                            <div className="iir-sample-cell-head">
+                              <span className="iir-sample-cell-label">S{sIdx + 1}</span>
+                              {evalState.status === 'fail' ? (
+                                <span className="iir-cell-delta is-fail" title={evalState.deltaText}>
+                                  {evalState.deltaText.replace(/\s*(over|under)$/i, '')}
+                                </span>
+                              ) : evalState.status === 'pass' ? (
+                                <span className="iir-cell-dot-ok" aria-label="In tolerance" />
+                              ) : null}
+                            </div>
+                            <span
+                              className={`iir-sample-value ${rawReading ? '' : 'is-empty'}`}
+                            >
+                              {rawReading || '—'}
+                            </span>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 );
@@ -837,9 +1569,28 @@ export default function TaskIirPage({
             <div className="iir-band-title">
               <h2>Lot Disposition &amp; Sign-Off</h2>
             </div>
-            <span className={`iir-balance-pill ${qtyMatched ? 'is-valid' : 'is-warn'}`}>
-              {acceptedNum + rejectedNum} / {sampledNum || 0} accounted
-            </span>
+            <div className="iir-band-badges">
+              {configuredChecks.length > 0 && (
+                <span
+                  className={`iir-balance-pill ${
+                    overallCalc.failParams > 0 ? 'is-fail' : 'is-valid'
+                  }`}
+                >
+                  {overallCalc.failParams > 0
+                    ? `${overallCalc.failParams} parameter${overallCalc.failParams === 1 ? '' : 's'} failed${
+                        overallCalc.outOfSpecSamples > 0
+                          ? ` · ${overallCalc.outOfSpecSamples} out of spec`
+                          : ''
+                      }`
+                    : overallCalc.evaluatedSamples > 0
+                      ? `${overallCalc.passParams}/${configuredChecks.length} parameters pass · ${overallCalc.inSpecSamples}/${overallCalc.evaluatedSamples} in spec`
+                      : `${overallCalc.passParams}/${configuredChecks.length} parameters pass`}
+                </span>
+              )}
+              <span className={`iir-balance-pill ${qtyMatched ? 'is-valid' : 'is-warn'}`}>
+                {acceptedNum + rejectedNum} / {sampledNum || 0} accounted
+              </span>
+            </div>
           </div>
 
           <div className="iir-qty-grid">
@@ -851,6 +1602,7 @@ export default function TaskIirPage({
                 disabled={!canWork}
                 value={inspectionDate}
                 onChange={(e) => setInspectionDate(e.target.value)}
+                onKeyDown={handleEnterAdvance}
               />
             </div>
 
@@ -860,9 +1612,24 @@ export default function TaskIirPage({
                 id="iir-sampled"
                 type="number"
                 min="1"
+                autoComplete="off"
                 disabled={!canWork}
                 value={sampledQty}
-                onChange={(e) => setSampledQty(e.target.value)}
+                onKeyDown={handleEnterAdvance}
+                onChange={(e) => {
+                  const nextSampledStr = e.target.value;
+                  setSampledQty(nextSampledStr);
+                  const nextSampled = Number(nextSampledStr);
+                  if (Number.isFinite(nextSampled) && nextSampled >= 0) {
+                    const rejN = Number(rejectedQty || 0);
+                    if (Number.isFinite(rejN) && rejN >= 0 && rejN <= nextSampled) {
+                      setAcceptedQty(String(nextSampled - rejN));
+                    } else {
+                      setAcceptedQty(String(nextSampled));
+                      setRejectedQty('0');
+                    }
+                  }
+                }}
               />
             </div>
 
@@ -872,8 +1639,10 @@ export default function TaskIirPage({
                 id="iir-accepted"
                 type="number"
                 min="0"
+                autoComplete="off"
                 disabled={!canWork}
                 value={acceptedQty}
+                onKeyDown={handleEnterAdvance}
                 onChange={(e) => {
                   const nextAcc = e.target.value;
                   setAcceptedQty(nextAcc);
@@ -891,9 +1660,18 @@ export default function TaskIirPage({
                 id="iir-rejected"
                 type="number"
                 min="0"
+                autoComplete="off"
                 disabled={!canWork}
                 value={rejectedQty}
-                onChange={(e) => setRejectedQty(e.target.value)}
+                onKeyDown={handleEnterAdvance}
+                onChange={(e) => {
+                  const nextRej = e.target.value;
+                  setRejectedQty(nextRej);
+                  const rejN = Number(nextRej);
+                  if (Number.isFinite(rejN) && sampledNum >= rejN && rejN >= 0) {
+                    setAcceptedQty(String(sampledNum - rejN));
+                  }
+                }}
               />
             </div>
 
@@ -905,7 +1683,11 @@ export default function TaskIirPage({
                 disabled={!canWork}
                 value={disposition}
                 options={DISPOSITION_OPTIONS}
-                onChange={(val) => setDisposition(val)}
+                advanceOnEnter
+                onChange={(val) => {
+                  setHasManualDisposition(true);
+                  setDisposition(val);
+                }}
               />
             </div>
           </div>
@@ -924,10 +1706,21 @@ export default function TaskIirPage({
         </section>
 
         <footer className="iir-sheet-footer">
-          <button type="button" className="btn btn-ghost tm-btn-icon" onClick={onBack}>
-            <ArrowLeft size={15} strokeWidth={1.85} aria-hidden="true" />
-            <span>Back to Tasks</span>
-          </button>
+          <div className="iir-footer-left">
+            <button
+              type="button"
+              className="btn btn-ghost tm-btn-icon"
+              title="Back to Task Manager (Alt+B)"
+              onClick={onBack}
+            >
+              <ArrowLeft size={15} strokeWidth={1.85} aria-hidden="true" />
+              <span>Back to Tasks</span>
+            </button>
+            <span className="iir-footer-kbd-hint">
+              <kbd>Enter</kbd> next · <kbd>Shift+Enter</kbd> prev · <kbd>Alt+A</kbd> add param ·{' '}
+              <kbd>Alt+K</kbd> shortcuts
+            </span>
+          </div>
 
           {canWork && (
             <div className="iir-footer-right">
@@ -935,6 +1728,7 @@ export default function TaskIirPage({
                 type="button"
                 className="btn btn-ghost tm-btn-icon"
                 disabled={Boolean(busyAction)}
+                title="Save Draft (Ctrl+S)"
                 onClick={() => handleAction('draft')}
               >
                 <Save size={15} strokeWidth={1.75} aria-hidden="true" />
@@ -946,6 +1740,7 @@ export default function TaskIirPage({
                   type="button"
                   className="btn btn-ghost tm-btn-icon"
                   disabled={Boolean(busyAction)}
+                  title="Send to Review (Ctrl+Shift+Enter)"
                   onClick={() => handleAction('review')}
                 >
                   <Send size={15} strokeWidth={1.75} aria-hidden="true" />
@@ -957,6 +1752,7 @@ export default function TaskIirPage({
                 type="button"
                 className="btn btn-primary tm-btn-icon"
                 disabled={Boolean(busyAction)}
+                title="Complete IIR (Ctrl+Enter)"
                 onClick={() => handleAction('complete')}
               >
                 <CheckCircle2 size={15} strokeWidth={1.85} aria-hidden="true" />
@@ -966,6 +1762,285 @@ export default function TaskIirPage({
           )}
         </footer>
       </article>
+
+      {sampleModalIdx !== null && checks[sampleModalIdx] && (() => {
+        const modalRow = checks[sampleModalIdx];
+        const modalAnalysis = rowAnalyses[sampleModalIdx] || analyzeParameterRow(modalRow, sampleCount);
+        const modalSampleCount = modalAnalysis.rowSampleCount;
+        const isModalGridLoading = modalSkeletonCount !== null;
+        const displaySampleCount = isModalGridLoading ? modalSkeletonCount : modalSampleCount;
+        const modalSampleIndices = Array.from({ length: displaySampleCount }, (_, i) => i);
+        const specUnit = modalRow.uom?.trim() || '';
+        const targetLabel = modalAnalysis.hasLimits
+          ? `Target ${formatCalcNumber(modalAnalysis.minLimit)}–${formatCalcNumber(modalAnalysis.maxLimit)}${specUnit ? ` ${specUnit}` : ''}`
+          : modalRow.specification?.trim()
+            ? `${modalRow.specification.trim()}${specUnit ? ` ${specUnit}` : ''}`
+            : specUnit;
+        const repeatSuggestion = canWork
+          ? getRepeatedSampleSuggestion(modalRow.samples, modalSampleCount)
+          : null;
+        const fillKey = repeatSuggestion
+          ? `${sampleModalIdx}:${repeatSuggestion.value}:${modalSampleCount}`
+          : '';
+        const showFillPrompt = Boolean(
+          !isModalGridLoading && repeatSuggestion && dismissedFillKey !== fillKey
+        );
+
+        return (
+          <Modal
+            open
+            label={`Sample Measurements for ${modalRow.parameter.trim() || `Parameter ${sampleModalIdx + 1}`}`}
+            cardClassName="tm-modal-landscape"
+            onClose={() => closeSampleModal(true)}
+          >
+            <div className="modal-header">
+              <div>
+                <div className="iir-sample-modal-kicker">
+                  Parameter {String(sampleModalIdx + 1).padStart(2, '0')}
+                  {modalRow.instrument ? ` · ${modalRow.instrument}` : ''}
+                </div>
+                <h3>{modalRow.parameter.trim() || 'Sample Measurements'}</h3>
+              </div>
+              <button
+                type="button"
+                className="modal-close"
+                aria-label="Close sample entry modal"
+                onClick={() => closeSampleModal(true)}
+              >
+                <X size={16} strokeWidth={2} />
+              </button>
+            </div>
+
+            <div className="iir-sample-modal-body">
+              <div className="iir-sample-modal-toolbar">
+                <div className="iir-sample-modal-meta">
+                  {targetLabel && <span className="iir-target-chip">{targetLabel}</span>}
+                  {modalAnalysis.numericCount > 0 && (
+                    <div className="iir-measure-stats">
+                      {modalAnalysis.hasLimits && modalAnalysis.evaluatedCount > 0 && (
+                        <span
+                          className={`iir-stat-fraction ${
+                            modalAnalysis.outOfSpecCount > 0 ? 'is-fail' : 'is-pass'
+                          }`}
+                        >
+                          {modalAnalysis.inSpecCount}/{modalAnalysis.evaluatedCount} pass
+                        </span>
+                      )}
+                      <span className="iir-stat-avg">
+                        Avg {formatCalcNumber(modalAnalysis.avgReading)}
+                        {specUnit ? ` ${specUnit}` : ''}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="iir-samples-card-controls">
+                  <div className="iir-modal-samples-field">
+                    <label htmlFor="modal-sample-count">Samples</label>
+                    <input
+                      id="modal-sample-count"
+                      type="number"
+                      min="1"
+                      max={MAX_SAMPLE_COLUMNS}
+                      autoComplete="off"
+                      aria-label={`Number of samples for ${modalRow.parameter.trim() || sampleModalIdx + 1}`}
+                      disabled={!canWork}
+                      value={modalRow.sampleCount ?? ''}
+                      onFocus={(e) => e.currentTarget.select()}
+                      onChange={(e) => handleModalSampleCountChange(e.target.value, modalSampleCount)}
+                      onBlur={() => {
+                        clearSampleResizeTimer();
+                        setModalSkeletonCount(null);
+                        if (!parsePositiveSampleCount(modalRow.sampleCount)) {
+                          updateCheckField(sampleModalIdx, 'sampleCount', modalSampleCount);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                          e.preventDefault();
+                          clearSampleResizeTimer();
+                          setModalSkeletonCount(null);
+                          if (!parsePositiveSampleCount(modalRow.sampleCount)) {
+                            updateCheckField(sampleModalIdx, 'sampleCount', modalSampleCount);
+                          }
+                          requestAnimationFrame(() => {
+                            const firstSample = document.getElementById('modal-sample-0');
+                            firstSample?.focus();
+                            firstSample?.select?.();
+                          });
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div
+                className={`iir-samples-strip ${
+                  isModalGridLoading ? 'is-skeleton-loading' : 'is-settled'
+                }`}
+                style={{ '--strip-cols': getBalancedStripCols(displaySampleCount) }}
+                aria-busy={isModalGridLoading}
+              >
+                {modalSampleIndices.map((sIdx) => {
+                  if (isModalGridLoading) {
+                    return (
+                      <div
+                        key={`skeleton-${sIdx}`}
+                        className="iir-sample-cell is-skeleton skeleton-card"
+                        aria-hidden="true"
+                      >
+                        <div className="iir-sample-cell-head">
+                          <span className="skeleton-block iir-sample-skel-label" />
+                          <span className="skeleton-block iir-sample-skel-dot" />
+                        </div>
+                        <div className="iir-sample-skel-value-wrap">
+                          <span className="skeleton-block iir-sample-skel-value" />
+                        </div>
+                      </div>
+                    );
+                  }
+                  const evalState = modalAnalysis.sampleEvals[sIdx] || {
+                    status: 'empty',
+                    deltaText: '',
+                  };
+                  return (
+                    <div
+                      key={sIdx}
+                      className={`iir-sample-cell ${
+                        evalState.status === 'pass'
+                          ? 'is-sample-pass'
+                          : evalState.status === 'fail'
+                            ? 'is-sample-fail'
+                            : ''
+                      }`}
+                    >
+                      <div className="iir-sample-cell-head">
+                        <label htmlFor={`modal-sample-${sIdx}`}>S{sIdx + 1}</label>
+                        {evalState.status === 'fail' ? (
+                          <span className="iir-cell-delta is-fail" title={evalState.deltaText}>
+                            {evalState.deltaText.replace(/\s*(over|under)$/i, '')}
+                          </span>
+                        ) : evalState.status === 'pass' ? (
+                          <span className="iir-cell-dot-ok" aria-label="In tolerance" />
+                        ) : null}
+                      </div>
+                      <input
+                        id={`modal-sample-${sIdx}`}
+                        type="text"
+                        autoComplete="off"
+                        className="iir-sample-input"
+                        disabled={!canWork}
+                        placeholder={modalRow.specification || modalRow.uom || '—'}
+                        value={modalRow.samples?.[sIdx] ?? ''}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) => updateSampleReading(sampleModalIdx, sIdx, e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.altKey) return;
+                          e.preventDefault();
+                          if (e.shiftKey) {
+                            if (sIdx > 0) {
+                              const prevEl = document.getElementById(`modal-sample-${sIdx - 1}`);
+                              prevEl?.focus();
+                              prevEl?.select?.();
+                            }
+                            return;
+                          }
+                          if (sIdx + 1 < modalSampleCount) {
+                            const nextEl = document.getElementById(`modal-sample-${sIdx + 1}`);
+                            nextEl?.focus();
+                            nextEl?.select?.();
+                          } else {
+                            closeSampleModal(true);
+                          }
+                        }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="iir-sample-modal-footer">
+              <span className="iir-footer-kbd-hint">
+                <kbd>Enter</kbd> next · <kbd>Enter</kbd> on last sample closes ·{' '}
+                {showFillPrompt ? (
+                  <>
+                    <kbd>Alt+F</kbd> fill balance ·{' '}
+                  </>
+                ) : null}
+                <kbd>Esc</kbd> close
+              </span>
+              <div className="iir-footer-right">
+                {canAddNextParam && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => {
+                      closeSampleModal(false);
+                      addCheckRow();
+                    }}
+                  >
+                    Done &amp; Add Next Parameter
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => closeSampleModal(true)}
+                >
+                  Save Samples
+                </button>
+              </div>
+            </div>
+
+            {showFillPrompt &&
+              createPortal(
+                <div className="iir-center-toast-wrap" role="status" aria-live="polite">
+                  <div className="iir-center-toast">
+                    <span className="iir-center-toast-icon" aria-hidden="true">
+                      <CheckCircle2 size={16} strokeWidth={2} />
+                    </span>
+                    <div className="iir-center-toast-body">
+                      <div className="iir-center-toast-title">
+                        Fill remaining <strong>{repeatSuggestion.emptyCount}</strong>{' '}
+                        {repeatSuggestion.emptyCount === 1 ? 'sample' : 'samples'} with{' '}
+                        <strong>
+                          {repeatSuggestion.value}
+                          {specUnit ? ` ${specUnit}` : ''}
+                        </strong>
+                        ?
+                      </div>
+                      <div className="iir-center-toast-sub">
+                        Repeated reading detected · <kbd>Alt+F</kbd> to fill
+                      </div>
+                    </div>
+                    <div className="iir-center-toast-actions">
+                      <button
+                        type="button"
+                        className="btn btn-primary iir-fill-btn"
+                        title="Fill remaining samples (Alt+F)"
+                        onClick={() => fillRemainingSamples(sampleModalIdx, repeatSuggestion.value)}
+                      >
+                        Fill Balance ({repeatSuggestion.emptyCount})
+                      </button>
+                      <button
+                        type="button"
+                        className="toast-close"
+                        aria-label="Dismiss fill balance suggestion"
+                        title="Dismiss"
+                        onClick={() => setDismissedFillKey(fillKey)}
+                      >
+                        <X size={14} strokeWidth={2} />
+                      </button>
+                    </div>
+                  </div>
+                </div>,
+                document.body
+              )}
+          </Modal>
+        );
+      })()}
     </section>
   );
 }

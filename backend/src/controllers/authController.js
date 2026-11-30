@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { OAuth2Client } from 'google-auth-library';
-import { getDBStatus } from '../config/db.js';
+import { ensureDBConnected } from '../config/db.js';
 import {
   getPermissionsForRole,
   normalizeEmail,
@@ -74,7 +74,7 @@ export function getAuthConfig(req, res) {
 
 export async function loginWithPassword(req, res, next) {
   try {
-    if (getDBStatus() !== 'connected') {
+    if (!(await ensureDBConnected())) {
       return res.status(503).json({
         error: 'MongoDB is disconnected. Connect MongoDB before signing in with email/password.',
       });
@@ -160,7 +160,7 @@ export async function loginWithGoogle(req, res, next) {
     const defaultName = payload.name || email.split('@')[0];
     let userPayload;
 
-    if (getDBStatus() === 'connected') {
+    if (await ensureDBConnected()) {
       const existing = await User.findOne({ email }).select('+passwordHash');
       if (existing) {
         existing.googleId = payload.sub;
@@ -210,7 +210,7 @@ export async function loginWithGoogle(req, res, next) {
 
 export async function setMyPassword(req, res, next) {
   try {
-    if (getDBStatus() !== 'connected') {
+    if (!(await ensureDBConnected())) {
       return res.status(503).json({
         error: 'MongoDB must be connected to set or update your password.',
       });

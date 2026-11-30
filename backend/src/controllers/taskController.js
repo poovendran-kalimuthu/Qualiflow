@@ -175,7 +175,7 @@ const CATEGORY_SCHEMA = {
 const INWARD_COMPONENT_FIELDS = [
   { key: 'partName', label: 'Part Name', required: true },
   { key: 'vendorName', label: 'Vendor Name', required: true },
-  { key: 'partNumber', label: 'Part Number', required: true },
+  { key: 'partNumber', label: 'Part Number', required: false },
   { key: 'grnNumber', label: 'GRN', required: false },
   { key: 'receivedQty', label: 'Received Quantity', required: true },
 ];
@@ -624,6 +624,8 @@ export async function submitTaskIir(req, res, next) {
         return {
           parameter: String(item?.parameter || '').trim(),
           specification: String(item?.specification || '').trim(),
+          tolerancePlus: String(item?.tolerancePlus || '').trim(),
+          toleranceMinus: String(item?.toleranceMinus || '').trim(),
           instrument: String(item?.instrument || '').trim(),
           uom: String(item?.uom || '').trim(),
           sampleCount: rowSampleCount,
@@ -636,6 +638,8 @@ export async function submitTaskIir(req, res, next) {
         (item) =>
           item.parameter ||
           item.specification ||
+          item.tolerancePlus ||
+          item.toleranceMinus ||
           item.instrument ||
           item.uom ||
           item.observed ||

@@ -139,6 +139,8 @@ const taskSchema = new mongoose.Schema(
             {
               parameter: { type: String, default: '', trim: true },
               specification: { type: String, default: '', trim: true },
+              tolerancePlus: { type: String, default: '', trim: true },
+              toleranceMinus: { type: String, default: '', trim: true },
               instrument: { type: String, default: '', trim: true },
               uom: { type: String, default: '', trim: true },
               sampleCount: { type: Number, default: 0 },

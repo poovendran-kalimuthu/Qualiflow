@@ -1,9 +1,12 @@
 import { Router } from 'express';
-import { getDBStatus, getLastDBError } from '../config/db.js';
+import { ensureDBConnected, getDBStatus, getLastDBError } from '../config/db.js';
 
 const router = Router();
 
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
+  if (getDBStatus() !== 'connected') {
+    await ensureDBConnected({ waitMs: 2500 });
+  }
   const dbStatus = getDBStatus();
   const dbError = getLastDBError();
   res.json({

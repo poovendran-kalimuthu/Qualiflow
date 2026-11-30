@@ -235,10 +235,10 @@ const INWARD_COMPONENT_FORM_CONFIG = {
     },
     {
       key: 'partNumber',
-      label: 'Part Number',
+      label: 'Part Number (Optional)',
       type: 'text',
       placeholder: 'e.g. PRT-2026-412',
-      required: true,
+      required: false,
     },
     {
       key: 'grnNumber',
@@ -602,8 +602,8 @@ export default function TasksPanel({
         ? form.details?.deviceName
           ? `${form.details.assemblyName.trim()} (${form.details.deviceName.trim()})`
           : form.details.assemblyName.trim()
-        : form.details?.partName
-          ? form.details?.partNumber
+        : form.details?.partName?.trim()
+          ? form.details?.partNumber?.trim()
             ? `${form.details.partName.trim()} (${form.details.partNumber.trim()})`
             : form.details.partName.trim()
           : form.subCategory;

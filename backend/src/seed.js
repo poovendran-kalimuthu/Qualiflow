@@ -194,7 +194,7 @@ const sampleTasks = [
 ];
 
 async function seed() {
-  const conn = await connectDB();
+  const conn = await connectDB(undefined, { autoReconnect: false });
   if (!conn) {
     process.exit(1);
   }

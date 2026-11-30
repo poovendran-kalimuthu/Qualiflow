@@ -2,6 +2,36 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from 'react-dom';
 import { ChevronDown, Search, X } from 'lucide-react';
 
+export function focusAdjacentField(fromElement, step = 1) {
+  if (!fromElement || typeof document === 'undefined') return;
+  const selector =
+    'input:not([disabled]):not([type="hidden"]):not(.custom-select-search-input):not(.iir-stepper-input), select:not([disabled]), textarea:not([disabled]), button.custom-select-trigger:not([disabled])';
+  const scope = fromElement.closest('.iir-sheet, form, .panel') || document.body;
+  const focusables = Array.from(scope.querySelectorAll(selector)).filter((el) => {
+    if (el.offsetParent === null) return false;
+    return true;
+  });
+  const currentIdx = focusables.indexOf(fromElement);
+  const nextIdx = currentIdx + step;
+  if (currentIdx >= 0 && nextIdx >= 0 && nextIdx < focusables.length) {
+    const nextEl = focusables[nextIdx];
+    requestAnimationFrame(() => {
+      nextEl.focus();
+      if (typeof nextEl.select === 'function' && nextEl.tagName === 'INPUT') {
+        nextEl.select();
+      }
+    });
+  }
+}
+
+export function focusNextField(fromElement) {
+  focusAdjacentField(fromElement, 1);
+}
+
+export function focusPreviousField(fromElement) {
+  focusAdjacentField(fromElement, -1);
+}
+
 function normalizeOption(opt) {
   if (opt && typeof opt === 'object') {
     return {
@@ -23,17 +53,22 @@ export default function CustomSelect({
   searchPlaceholder = 'Search...',
   searchable = true,
   allowCustom = false,
+  inlineSearch = allowCustom,
+  advanceOnEnter = false,
   disabled = false,
   triggerClassName = '',
   defaultOpen = false,
   onChange,
   onClose,
 }) {
+  const isInline = Boolean(inlineSearch);
   const [open, setOpen] = useState(Boolean(defaultOpen) && !disabled);
   const [searchTerm, setSearchTerm] = useState('');
+  const [hasTyped, setHasTyped] = useState(false);
   const [menuStyle, setMenuStyle] = useState(null);
   const [activeIndex, setActiveIndex] = useState(-1);
 
+  const wrapperRef = useRef(null);
   const triggerRef = useRef(null);
   const menuRef = useRef(null);
   const searchInputRef = useRef(null);
@@ -50,8 +85,10 @@ export default function CustomSelect({
       ? stringValue
       : '';
 
+  const effectiveSearch = isInline ? (hasTyped ? searchTerm : '') : searchTerm;
+
   const filteredOptions = useMemo(() => {
-    const term = searchTerm.trim().toLowerCase();
+    const term = effectiveSearch.trim().toLowerCase();
     const matched = !searchable || !term
       ? normalized
       : normalized.filter(
@@ -60,7 +97,7 @@ export default function CustomSelect({
             opt.sublabel.toLowerCase().includes(term)
         );
     if (!allowCustom || !term) return matched;
-    const rawTerm = searchTerm.trim();
+    const rawTerm = effectiveSearch.trim();
     const hasExactMatch = normalized.some(
       (opt) =>
         opt.value.toLowerCase() === term || opt.label.toLowerCase() === term
@@ -70,12 +107,13 @@ export default function CustomSelect({
       ...matched,
       { value: rawTerm, label: `Use "${rawTerm}"`, sublabel: 'Custom' },
     ];
-  }, [normalized, searchable, searchTerm, allowCustom]);
+  }, [normalized, searchable, effectiveSearch, allowCustom]);
 
   const closeMenu = useCallback(
     (notify = true) => {
       setOpen(false);
       setSearchTerm('');
+      setHasTyped(false);
       if (notify) {
         onClose?.();
       }
@@ -84,11 +122,11 @@ export default function CustomSelect({
   );
 
   const updateMenuPosition = useCallback(() => {
-    const triggerEl = triggerRef.current;
-    if (!triggerEl) return;
-    const rect = triggerEl.getBoundingClientRect();
+    const anchorEl = (isInline && wrapperRef.current) || triggerRef.current;
+    if (!anchorEl) return;
+    const rect = anchorEl.getBoundingClientRect();
     const gap = 6;
-    const searchAllowance = searchable ? 48 : 12;
+    const searchAllowance = !isInline && searchable ? 48 : 12;
     const estimatedHeight = Math.min(312, normalized.length * 42 + searchAllowance + 12);
     const spaceBelow = window.innerHeight - rect.bottom - gap - 12;
     const spaceAbove = rect.top - gap - 12;
@@ -113,28 +151,48 @@ export default function CustomSelect({
         ? { bottom: `${window.innerHeight - rect.top + gap}px` }
         : { top: `${rect.bottom + gap}px` }),
     });
-  }, [normalized.length, searchable]);
+  }, [isInline, normalized.length, searchable]);
 
   useLayoutEffect(() => {
     if (!open) return;
     updateMenuPosition();
-    const idx = filteredOptions.findIndex((o) => o.value === String(value ?? ''));
-    setActiveIndex(idx >= 0 ? idx : 0);
-  }, [open, updateMenuPosition, filteredOptions, value]);
+    const idx = hasTyped
+      ? 0
+      : filteredOptions.findIndex((o) => o.value === stringValue);
+    setActiveIndex(idx >= 0 ? idx : filteredOptions.length > 0 ? 0 : -1);
+  }, [open, updateMenuPosition, filteredOptions, stringValue, hasTyped]);
 
   useEffect(() => {
-    if (!open || !searchable) return undefined;
+    if (!open || isInline || !searchable) return undefined;
     const frameId = requestAnimationFrame(() => {
       searchInputRef.current?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frameId);
-  }, [open, searchable]);
+  }, [open, isInline, searchable]);
+
+  useEffect(() => {
+    if (!open || activeIndex < 0 || !menuRef.current) return;
+    const activeEl = menuRef.current.querySelector(`[data-option-idx="${activeIndex}"]`);
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [open, activeIndex]);
+
+  const commitValue = useCallback(
+    (nextValue, advanceStep = 0) => {
+      onChange?.(nextValue);
+      closeMenu(false);
+      if (advanceStep !== 0) {
+        focusAdjacentField(triggerRef.current, advanceStep);
+      }
+    },
+    [onChange, closeMenu]
+  );
 
   useEffect(() => {
     if (!open) return undefined;
 
     function handleMouseDown(e) {
       if (
+        wrapperRef.current?.contains(e.target) ||
         triggerRef.current?.contains(e.target) ||
         menuRef.current?.contains(e.target)
       ) {
@@ -148,6 +206,8 @@ export default function CustomSelect({
         e.stopPropagation();
         closeMenu(true);
         triggerRef.current?.focus();
+      } else if (e.key === 'Tab') {
+        closeMenu(true);
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         setActiveIndex((prev) =>
@@ -160,13 +220,18 @@ export default function CustomSelect({
             ? -1
             : (prev - 1 + filteredOptions.length) % filteredOptions.length
         );
-      } else if (e.key === 'Enter' && filteredOptions.length > 0) {
-        const chosen =
-          (activeIndex >= 0 && filteredOptions[activeIndex]) || filteredOptions[0];
-        if (chosen) {
+      } else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const step = advanceOnEnter ? (e.shiftKey ? -1 : 1) : 0;
+        if (filteredOptions.length > 0) {
+          const chosen =
+            (activeIndex >= 0 && filteredOptions[activeIndex]) || filteredOptions[0];
+          if (chosen) {
+            e.preventDefault();
+            commitValue(chosen.value, step);
+          }
+        } else if (allowCustom && hasTyped && searchTerm.trim()) {
           e.preventDefault();
-          onChange?.(chosen.value);
-          closeMenu(false);
+          commitValue(searchTerm.trim(), step);
         }
       }
     }
@@ -189,39 +254,158 @@ export default function CustomSelect({
       window.removeEventListener('resize', handleViewportChange);
       window.removeEventListener('scroll', handleViewportChange, true);
     };
-  }, [open, filteredOptions, activeIndex, onChange, closeMenu, updateMenuPosition]);
+  }, [
+    open,
+    filteredOptions,
+    activeIndex,
+    allowCustom,
+    hasTyped,
+    searchTerm,
+    advanceOnEnter,
+    commitValue,
+    closeMenu,
+    updateMenuPosition,
+  ]);
 
   return (
     <>
-      <button
-        ref={triggerRef}
-        id={id}
-        type="button"
-        disabled={disabled}
-        aria-label={ariaLabel}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        className={`custom-select-trigger ${open ? 'is-open' : ''} ${triggerClassName}`.trim()}
-        onClick={() => {
-          if (disabled) return;
-          if (open) {
-            closeMenu(true);
-          } else {
-            setSearchTerm('');
-            setOpen(true);
-          }
-        }}
-      >
-        <span className={`custom-select-value ${displayLabel ? '' : 'is-placeholder'}`}>
-          {displayLabel || placeholder}
-        </span>
-        <ChevronDown
-          size={15}
-          strokeWidth={1.75}
-          className={`custom-select-chevron ${open ? 'is-rotated' : ''}`}
-          aria-hidden="true"
-        />
-      </button>
+      {isInline ? (
+        <div
+          ref={wrapperRef}
+          className={`custom-select-combobox ${open ? 'is-open' : ''} ${
+            disabled ? 'is-disabled' : ''
+          } ${triggerClassName}`.trim()}
+        >
+          <input
+            ref={triggerRef}
+            id={id}
+            type="text"
+            role="combobox"
+            autoComplete="off"
+            disabled={disabled}
+            aria-label={ariaLabel}
+            aria-haspopup="listbox"
+            aria-expanded={open}
+            aria-autocomplete="list"
+            placeholder={placeholder}
+            className="custom-select-combobox-input"
+            value={hasTyped ? searchTerm : displayLabel}
+            onFocus={(e) => {
+              if (disabled) return;
+              const inputEl = e.currentTarget;
+              if (!open) {
+                setSearchTerm('');
+                setHasTyped(false);
+                setOpen(true);
+              }
+              requestAnimationFrame(() => inputEl?.select?.());
+            }}
+            onClick={(e) => {
+              if (disabled) return;
+              if (!open) {
+                setSearchTerm('');
+                setHasTyped(false);
+                setOpen(true);
+                e.currentTarget.select();
+              }
+            }}
+            onChange={(e) => {
+              setHasTyped(true);
+              setSearchTerm(e.target.value);
+              if (!open) setOpen(true);
+              setActiveIndex(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown' && !open) {
+                e.preventDefault();
+                setSearchTerm('');
+                setHasTyped(false);
+                setOpen(true);
+              } else if (
+                e.key === 'Enter' &&
+                !open &&
+                advanceOnEnter &&
+                !e.ctrlKey &&
+                !e.metaKey &&
+                !e.altKey
+              ) {
+                e.preventDefault();
+                focusAdjacentField(triggerRef.current, e.shiftKey ? -1 : 1);
+              }
+            }}
+            onBlur={(e) => {
+              const nextTarget = e.relatedTarget;
+              if (
+                nextTarget &&
+                (wrapperRef.current?.contains(nextTarget) ||
+                  menuRef.current?.contains(nextTarget))
+              ) {
+                return;
+              }
+              if (open) {
+                closeMenu(true);
+              }
+            }}
+          />
+          <button
+            type="button"
+            tabIndex={-1}
+            disabled={disabled}
+            aria-label={`Toggle ${ariaLabel || 'options'}`}
+            className="custom-select-combobox-btn"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              if (disabled) return;
+              if (open) {
+                closeMenu(true);
+              } else {
+                setSearchTerm('');
+                setHasTyped(false);
+                setOpen(true);
+                triggerRef.current?.focus();
+              }
+            }}
+          >
+            <ChevronDown
+              size={15}
+              strokeWidth={1.75}
+              className={`custom-select-chevron ${open ? 'is-rotated' : ''}`}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+      ) : (
+        <button
+          ref={triggerRef}
+          id={id}
+          type="button"
+          disabled={disabled}
+          aria-label={ariaLabel}
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          className={`custom-select-trigger ${open ? 'is-open' : ''} ${triggerClassName}`.trim()}
+          onClick={() => {
+            if (disabled) return;
+            if (open) {
+              closeMenu(true);
+            } else {
+              setSearchTerm('');
+              setHasTyped(false);
+              setOpen(true);
+            }
+          }}
+        >
+          <span className={`custom-select-value ${displayLabel ? '' : 'is-placeholder'}`}>
+            {displayLabel || placeholder}
+          </span>
+          <ChevronDown
+            size={15}
+            strokeWidth={1.75}
+            className={`custom-select-chevron ${open ? 'is-rotated' : ''}`}
+            aria-hidden="true"
+          />
+        </button>
+      )}
 
       {open &&
         menuStyle &&
@@ -230,8 +414,13 @@ export default function CustomSelect({
             ref={menuRef}
             className="custom-select-menu"
             style={menuStyle}
+            onMouseDown={(e) => {
+              if (isInline && !e.target.closest('.custom-select-search-input')) {
+                e.preventDefault();
+              }
+            }}
           >
-            {searchable && (
+            {!isInline && searchable && (
               <div className="custom-select-search-wrap">
                 <Search
                   size={14}
@@ -242,6 +431,7 @@ export default function CustomSelect({
                 <input
                   ref={searchInputRef}
                   type="text"
+                  autoComplete="off"
                   className="custom-select-search-input"
                   placeholder={searchPlaceholder}
                   aria-label={`Search ${ariaLabel || 'options'}`}
@@ -277,22 +467,21 @@ export default function CustomSelect({
                 <div className="custom-select-empty">No matching options</div>
               ) : (
                 filteredOptions.map((opt, idx) => {
-                  const isSelected = opt.value === String(value ?? '');
+                  const isSelected = opt.value === stringValue;
                   const isHighlighted = idx === activeIndex;
                   return (
                     <button
                       key={`${opt.value}-${idx}`}
                       type="button"
                       role="option"
+                      data-option-idx={idx}
                       aria-selected={isSelected}
                       className={`custom-select-option ${isSelected ? 'is-selected' : ''} ${
                         isHighlighted && !isSelected ? 'is-highlighted' : ''
                       }`.trim()}
+                      onMouseDown={(e) => e.preventDefault()}
                       onMouseEnter={() => setActiveIndex(idx)}
-                      onClick={() => {
-                        onChange?.(opt.value);
-                        closeMenu(false);
-                      }}
+                      onClick={() => commitValue(opt.value, 0)}
                     >
                       <span>{opt.label}</span>
                       {opt.sublabel && (
