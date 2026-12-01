@@ -42,17 +42,21 @@ export async function requireAuth(req, res, next) {
     let id = decoded.sub;
 
     if (getDBStatus() === 'connected' && email) {
-      const dbUser = await User.findOne({ email }).select('+passwordHash');
-      if (dbUser) {
-        role = resolveUserRole(dbUser.email, dbUser.role);
-        if (dbUser.role !== role) {
-          dbUser.role = role;
-          await dbUser.save();
+      try {
+        const dbUser = await User.findOne({ email }).select('+passwordHash');
+        if (dbUser) {
+          role = resolveUserRole(dbUser.email, dbUser.role);
+          if (dbUser.role !== role) {
+            dbUser.role = role;
+            await dbUser.save();
+          }
+          id = dbUser._id.toString();
+          name = dbUser.name;
+          picture = dbUser.picture || '';
+          hasPassword = Boolean(dbUser.passwordHash);
         }
-        id = dbUser._id.toString();
-        name = dbUser.name;
-        picture = dbUser.picture || '';
-        hasPassword = Boolean(dbUser.passwordHash);
+      } catch (dbErr) {
+        console.warn(`[Qualiflow Auth] Non-fatal user sync error: ${dbErr.message}`);
       }
     }
 

@@ -49,9 +49,25 @@ app.use((err, req, res, next) => {
     const details = Object.values(err.errors).map((e) => e.message);
     return res.status(400).json({ error: 'Validation failed', details });
   }
+  if (err.name === 'CastError') {
+    return res.status(400).json({ error: `Invalid ${err.path || 'field'} value.` });
+  }
   if (err.code === 11000) {
     const fields = Object.keys(err.keyPattern || {});
     return res.status(409).json({ error: `Duplicate value for ${fields.join(', ')}` });
+  }
+  if (
+    err.name === 'MongoNetworkError' ||
+    err.name === 'MongoServerSelectionError' ||
+    err.name === 'MongoTopologyClosedError' ||
+    /buffering timed out|topology was destroyed|client must be connected/i.test(err.message || '')
+  ) {
+    return res.status(503).json({
+      error: err.message || 'Database connection interrupted. Please try again.',
+    });
+  }
+  if (err.message?.includes('not allowed by CORS')) {
+    return res.status(403).json({ error: err.message });
   }
   console.error(err);
   return res.status(err.status || 500).json({ error: err.message || 'Internal server error' });

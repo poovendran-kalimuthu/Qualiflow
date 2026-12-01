@@ -9,24 +9,6 @@ import {
 import { User } from '../models/User.js';
 import { normalizeEmail, resolveUserRole } from '../config/rbac.js';
 
-const IIR_SUBCATEGORY_CODES = {
-  'Mechanical components Inward': 'MECH',
-  'Electrical & Electronics components Inward': 'ELEC',
-  'Bought - out (Consumables)': 'CONS',
-  'Sub - Assembly QC': 'SUBA',
-  'Intermediate QC': 'INTQ',
-  'Final QC': 'FQC',
-  'Final Visual Inspection': 'FVI',
-  'Vendor Visit Inspection': 'VEND',
-  'CAPA Visit': 'CAPA',
-};
-
-const IIR_CATEGORY_CODES = {
-  'Inward Inspection': 'INW',
-  'Device Inspection': 'DEV',
-  'Vendor-line Inspection': 'VEND',
-};
-
 function getFinancialYearCode(date = new Date()) {
   const month = date.getMonth();
   const fullYear = date.getFullYear();
@@ -35,13 +17,9 @@ function getFinancialYearCode(date = new Date()) {
   return `${String(startYear).padStart(2, '0')}-${String(endYear).padStart(2, '0')}`;
 }
 
-async function generateNextIirNumber(task, date = new Date()) {
-  const code =
-    IIR_SUBCATEGORY_CODES[task?.subCategory] ||
-    IIR_CATEGORY_CODES[task?.category] ||
-    'GEN';
+async function generateNextIirNumber(date = new Date()) {
   const fy = getFinancialYearCode(date);
-  const prefix = `IIR/${code}/${fy}`;
+  const prefix = `IIR/${fy}`;
 
   const existingCounter = await IirCounter.findById(prefix);
   if (!existingCounter) {
@@ -59,7 +37,9 @@ async function generateNextIirNumber(task, date = new Date()) {
       { _id: prefix },
       { $setOnInsert: { seq: maxExisting } },
       { upsert: true }
-    );
+    ).catch((err) => {
+      if (err?.code !== 11000) throw err;
+    });
   }
 
   const counter = await IirCounter.findByIdAndUpdate(
@@ -269,7 +249,7 @@ export async function listTasks(req, res, next) {
     if (req.query.priority) query.priority = req.query.priority;
 
     if (req.query.q) {
-      const regex = new RegExp(req.query.q.trim(), 'i');
+      const regex = new RegExp(escapeRegExp(req.query.q.trim()), 'i');
       query.$or = [
         { taskCode: regex },
         { iirNumber: regex },
@@ -353,6 +333,14 @@ export async function createTask(req, res, next) {
     const actorEmail = normalizeEmail(req.user?.email || '');
     const actorName = String(req.user?.name || actorEmail).trim();
 
+    let parsedDueDate;
+    if (dueDate) {
+      parsedDueDate = new Date(dueDate);
+      if (Number.isNaN(parsedDueDate.getTime())) {
+        return res.status(400).json({ error: 'Invalid due date.' });
+      }
+    }
+
     const rawCode = (req.body?.taskCode || '').trim().toUpperCase();
     const generatedCode = `TSK-${Date.now().toString().slice(-5)}`;
     const taskCode = rawCode || generatedCode;
@@ -368,7 +356,7 @@ export async function createTask(req, res, next) {
       assignedToEmail,
       assignedBy: isTaskAssigned({ assignedTo, assignedToEmail }) ? actorEmail : '',
       assignedByName: isTaskAssigned({ assignedTo, assignedToEmail }) ? actorName : '',
-      dueDate: dueDate ? new Date(dueDate) : undefined,
+      dueDate: parsedDueDate,
       description,
       details,
       createdBy: actorEmail,
@@ -450,7 +438,15 @@ export async function updateTask(req, res, next) {
       existing.description = String(req.body.description).trim();
     }
     if (req.body?.dueDate !== undefined) {
-      existing.dueDate = req.body.dueDate ? new Date(req.body.dueDate) : undefined;
+      if (req.body.dueDate) {
+        const parsedDueDate = new Date(req.body.dueDate);
+        if (Number.isNaN(parsedDueDate.getTime())) {
+          return res.status(400).json({ error: 'Invalid due date.' });
+        }
+        existing.dueDate = parsedDueDate;
+      } else {
+        existing.dueDate = undefined;
+      }
     }
     if (req.body?.details !== undefined) {
       const { details, error: detailsError } = sanitizeCategoryDetails(
@@ -503,7 +499,7 @@ export async function acceptTask(req, res, next) {
     }
 
     if (!existing.iirNumber) {
-      existing.iirNumber = await generateNextIirNumber(existing, existing.acceptedAt);
+      existing.iirNumber = await generateNextIirNumber(existing.acceptedAt);
     }
 
     if (existing.status === 'To Do') {
@@ -707,7 +703,7 @@ export async function submitTaskIir(req, res, next) {
     }
 
     if (!existing.iirNumber) {
-      existing.iirNumber = await generateNextIirNumber(existing, existing.acceptedAt || new Date());
+      existing.iirNumber = await generateNextIirNumber(existing.acceptedAt || new Date());
     }
 
     if (action === 'complete') {

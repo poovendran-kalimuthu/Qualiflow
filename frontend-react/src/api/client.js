@@ -19,8 +19,11 @@ export function setStoredToken(token) {
   }
 }
 
-async function request(path, options = {}) {
+const RETRYABLE_GET_STATUSES = new Set([500, 502, 503, 504]);
+
+async function request(path, options = {}, retryCount = 0) {
   const token = getStoredToken();
+  const method = String(options.method || 'GET').toUpperCase();
   const response = await fetch(`${API_BASE}${path}`, {
     headers: {
       'Content-Type': 'application/json',
@@ -30,7 +33,26 @@ async function request(path, options = {}) {
     ...options,
   });
 
-  const payload = await response.json().catch(() => ({}));
+  if (
+    !response.ok &&
+    method === 'GET' &&
+    retryCount < 2 &&
+    RETRYABLE_GET_STATUSES.has(response.status)
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    return request(path, options, retryCount + 1);
+  }
+
+  const rawText = await response.text().catch(() => '');
+  let payload = {};
+  if (rawText) {
+    try {
+      payload = JSON.parse(rawText);
+    } catch {
+      payload = {};
+    }
+  }
+
   if (!response.ok) {
     if (response.status === 401) {
       setStoredToken('');

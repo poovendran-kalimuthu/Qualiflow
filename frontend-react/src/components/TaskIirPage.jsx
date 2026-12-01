@@ -152,40 +152,47 @@ function getFirstMissingParamField(row, idx, isMechanical) {
   return null;
 }
 
-function getLastNonEmptySampleValue(samples = [], count = 1) {
+function getSampleUsageStats(samples = [], count = 1) {
   const limit = clampSampleCount(count);
-  let hasEmpty = false;
-  let lastValue = '';
-  for (let i = 0; i < limit; i += 1) {
-    const val = String(samples?.[i] ?? '').trim();
-    if (!val) {
-      hasEmpty = true;
-    } else {
-      lastValue = val;
-    }
-  }
-  return hasEmpty && lastValue ? lastValue : '';
-}
-
-function getRepeatedSampleSuggestion(samples = [], count = 1) {
-  const limit = clampSampleCount(count);
-  let repeatedValue = '';
+  const stats = new Map();
   let emptyCount = 0;
 
   for (let i = 0; i < limit; i += 1) {
-    const curr = String(samples?.[i] ?? '').trim();
-    if (!curr) {
+    const val = String(samples?.[i] ?? '').trim();
+    if (!val) {
       emptyCount += 1;
-    } else if (i > 0) {
-      const prev = String(samples?.[i - 1] ?? '').trim();
-      if (prev && prev === curr) {
-        repeatedValue = curr;
-      }
+      continue;
+    }
+    const prev = stats.get(val);
+    stats.set(val, { count: (prev?.count || 0) + 1, lastIdx: i });
+  }
+
+  let mostUsedValue = '';
+  let mostUsedCount = 0;
+  let bestLastIdx = -1;
+  for (const [val, info] of stats.entries()) {
+    if (
+      info.count > mostUsedCount ||
+      (info.count === mostUsedCount && info.lastIdx > bestLastIdx)
+    ) {
+      mostUsedValue = val;
+      mostUsedCount = info.count;
+      bestLastIdx = info.lastIdx;
     }
   }
 
-  if (!repeatedValue || emptyCount === 0) return null;
-  return { value: repeatedValue, emptyCount };
+  return { mostUsedValue, mostUsedCount, emptyCount };
+}
+
+function getMostUsedSampleValue(samples = [], count = 1) {
+  const { mostUsedValue, emptyCount } = getSampleUsageStats(samples, count);
+  return emptyCount > 0 && mostUsedValue ? mostUsedValue : '';
+}
+
+function getRepeatedSampleSuggestion(samples = [], count = 1) {
+  const { mostUsedValue, mostUsedCount, emptyCount } = getSampleUsageStats(samples, count);
+  if (mostUsedCount < 2 || emptyCount === 0 || !mostUsedValue) return null;
+  return { value: mostUsedValue, emptyCount };
 }
 
 function parseStrictNumber(raw) {
@@ -626,11 +633,13 @@ export default function TaskIirPage({
   function fillRemainingSamples(rowIndex, fillValue) {
     const cleanVal = String(fillValue ?? '').trim();
     if (!cleanVal) return;
+    const targetRow = checks[rowIndex];
+    const rowCount = clampSampleCount(targetRow?.sampleCount || sampleCount);
     setChecks((prev) =>
       prev.map((row, idx) => {
         if (idx !== rowIndex) return row;
-        const rowCount = clampSampleCount(row.sampleCount || sampleCount);
-        const nextSamples = Array.from({ length: rowCount }, (_, i) => {
+        const count = clampSampleCount(row.sampleCount || sampleCount);
+        const nextSamples = Array.from({ length: count }, (_, i) => {
           const existing = String(row.samples?.[i] ?? '').trim();
           return existing || cleanVal;
         });
@@ -638,6 +647,15 @@ export default function TaskIirPage({
       })
     );
     setDismissedFillKey('');
+    if (sampleModalIdx === rowIndex) {
+      clearSampleResizeTimer();
+      setModalSkeletonCount(null);
+      requestAnimationFrame(() => {
+        const lastInput = document.getElementById(`modal-sample-${Math.max(0, rowCount - 1)}`);
+        lastInput?.focus({ preventScroll: true });
+        lastInput?.select?.();
+      });
+    }
   }
 
   function updateCheckField(index, field, value) {
@@ -867,11 +885,17 @@ export default function TaskIirPage({
         const modalRow = checks[sampleModalIdx];
         if (!modalRow || !canWork) return;
         const modalCount = clampSampleCount(modalRow.sampleCount || sampleCount);
-        const suggestion = getRepeatedSampleSuggestion(modalRow.samples, modalCount);
-        const fillValue =
-          suggestion?.value || getLastNonEmptySampleValue(modalRow.samples, modalCount);
+        const fillValue = getMostUsedSampleValue(modalRow.samples, modalCount);
         if (fillValue) {
           fillRemainingSamples(sampleModalIdx, fillValue);
+        } else {
+          requestAnimationFrame(() => {
+            const lastInput = document.getElementById(
+              `modal-sample-${Math.max(0, modalCount - 1)}`
+            );
+            lastInput?.focus({ preventScroll: true });
+            lastInput?.select?.();
+          });
         }
       }
       return;
@@ -1599,6 +1623,7 @@ export default function TaskIirPage({
               <input
                 id="iir-date"
                 type="date"
+                autoComplete="off"
                 disabled={!canWork}
                 value={inspectionDate}
                 onChange={(e) => setInspectionDate(e.target.value)}
@@ -1962,15 +1987,6 @@ export default function TaskIirPage({
             </div>
 
             <div className="iir-sample-modal-footer">
-              <span className="iir-footer-kbd-hint">
-                <kbd>Enter</kbd> next · <kbd>Enter</kbd> on last sample closes ·{' '}
-                {showFillPrompt ? (
-                  <>
-                    <kbd>Alt+F</kbd> fill balance ·{' '}
-                  </>
-                ) : null}
-                <kbd>Esc</kbd> close
-              </span>
               <div className="iir-footer-right">
                 {canAddNextParam && (
                   <button

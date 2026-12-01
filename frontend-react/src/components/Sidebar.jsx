@@ -162,11 +162,15 @@ export default function Sidebar({
             <span className="sidebar-item-icon">
               <Icon name="tasks" />
             </span>
-            <span className="sidebar-item-label">Task Manager</span>
-            {loading && tasksCount === 0 ? (
-              <span className="skeleton-block skeleton-count" aria-hidden="true" />
-            ) : (
-              <span className="sidebar-item-count">{tasksCount}</span>
+            {!collapsed && (
+              <>
+                <span className="sidebar-item-label">Task Manager</span>
+                {loading && tasksCount === 0 ? (
+                  <span className="skeleton-block skeleton-count" aria-hidden="true" />
+                ) : (
+                  <span className="sidebar-item-count">{tasksCount}</span>
+                )}
+              </>
             )}
           </button>
         </div>
@@ -203,13 +207,17 @@ export default function Sidebar({
                   <span className="sidebar-item-icon">
                     <Icon name="users" />
                   </span>
-                  <span className="sidebar-item-label">Users</span>
-                  {loading && usersCount === 0 ? (
-                    <span className="skeleton-block skeleton-count" aria-hidden="true" />
-                  ) : (
-                    <span className="sidebar-item-count">{usersCount}</span>
+                  {!collapsed && (
+                    <>
+                      <span className="sidebar-item-label">Users</span>
+                      {loading && usersCount === 0 ? (
+                        <span className="skeleton-block skeleton-count" aria-hidden="true" />
+                      ) : (
+                        <span className="sidebar-item-count">{usersCount}</span>
+                      )}
+                      <span className="sidebar-plusminus">{usersExpanded ? '−' : '+'}</span>
+                    </>
                   )}
-                  <span className="sidebar-plusminus">{usersExpanded ? '−' : '+'}</span>
                 </button>
 
                 {!collapsed && usersExpanded && (
@@ -270,7 +278,7 @@ export default function Sidebar({
             <span className="sidebar-item-icon">
               <Icon name="profile" />
             </span>
-            <span className="sidebar-item-label">My Account</span>
+            {!collapsed && <span className="sidebar-item-label">My Account</span>}
           </button>
 
           <button
@@ -285,7 +293,7 @@ export default function Sidebar({
             <span className="sidebar-item-icon">
               <Icon name="settings" />
             </span>
-            <span className="sidebar-item-label">Password Settings</span>
+            {!collapsed && <span className="sidebar-item-label">Password Settings</span>}
           </button>
         </div>
       </nav>

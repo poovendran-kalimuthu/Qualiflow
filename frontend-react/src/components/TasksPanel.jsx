@@ -391,6 +391,57 @@ function formatDetailsSummary(task) {
   return '';
 }
 
+function getCardDetailPairs(task) {
+  const d = task?.details || {};
+  if (task.category === 'Inward Inspection') {
+    if (d.assemblyName || d.deviceName) {
+      return [
+        { label: 'Vendor', value: d.vendorName || d.supplierName || '—' },
+        { label: 'Device / Assy', value: d.deviceName || d.assemblyName || '—' },
+        { label: 'GRN / PO', value: d.grnNumber || d.poOrGrnNumber || '—' },
+        {
+          label: 'Quantity',
+          value: d.receivedQty
+            ? `${d.receivedQty} pcs`
+            : d.sampleQty
+              ? `${d.sampleQty} pcs`
+              : '—',
+        },
+      ];
+    }
+    return [
+      { label: 'Vendor', value: d.vendorName || d.supplierName || '—' },
+      { label: 'Part / Lot', value: d.partNumber || d.lotNumber || d.partName || '—' },
+      { label: 'GRN / PO', value: d.grnNumber || d.poOrGrnNumber || '—' },
+      {
+        label: 'Quantity',
+        value: d.receivedQty
+          ? `${d.receivedQty} pcs`
+          : d.sampleQty
+            ? `${d.sampleQty} pcs`
+            : '—',
+      },
+    ];
+  }
+  if (task.category === 'Device Inspection') {
+    return [
+      { label: 'Device Model', value: d.deviceModel || '—' },
+      { label: 'Serial / Unit', value: d.serialNumber || '—' },
+      { label: 'Test Rig', value: d.testRigId || '—' },
+      { label: 'Stage / FW', value: d.inspectionStage || d.firmwareVersion || '—' },
+    ];
+  }
+  if (task.category === 'Vendor-line Inspection') {
+    return [
+      { label: 'Vendor', value: d.vendorName || '—' },
+      { label: 'Line / Plant', value: d.productionLine || '—' },
+      { label: 'Batch / WO', value: d.batchOrWorkOrder || '—' },
+      { label: 'Audit Type', value: d.auditType || '—' },
+    ];
+  }
+  return [];
+}
+
 function getInitials(name = 'U') {
   return String(name)
     .split(' ')
@@ -646,7 +697,9 @@ export default function TasksPanel({
     const stageIdx = TASK_STAGES.indexOf(task.status);
     const nextStage =
       stageIdx >= 0 && stageIdx < TASK_STAGES.length - 1 ? TASK_STAGES[stageIdx + 1] : null;
-    const detailSummary = formatDetailsSummary(task);
+    const detailPairs = getCardDetailPairs(task);
+    const iirChecksCount = task.iirReport?.checks?.length || 0;
+    const dueDateLabel = task.dueDate ? String(task.dueDate).slice(0, 10) : '';
     const menuOpen = openCardMenuId === task._id;
     const hasWorkAccess = canUserWorkOnTask(task, currentUser);
     const isAssigner = isTaskAssigner(task, currentUser);
@@ -760,9 +813,9 @@ export default function TasksPanel({
         {(task.subCategory || task.iirNumber) && (
           <div className={`kb-card-subcat-row tone-${getCategoryTone(task.category)}`}>
             {task.subCategory && (
-              <span className="kb-subcat-label">
+              <span className="kb-subcat-label" title={task.subCategory}>
                 <span className="kb-subcat-dot" aria-hidden="true" />
-                <span>{task.subCategory}</span>
+                <span className="kb-subcat-text">{task.subCategory}</span>
               </span>
             )}
             {task.iirNumber && (
@@ -773,28 +826,55 @@ export default function TasksPanel({
           </div>
         )}
 
-        <h3 className="kb-card-title">{task.title}</h3>
-        <p className="kb-card-desc">
-          {task.description || detailSummary || 'Quality inspection workflow task.'}
-        </p>
-        {task.description && detailSummary && (
-          <div className="kb-card-meta-line">{detailSummary}</div>
+        <h3 className="kb-card-title" title={task.title}>
+          {task.title}
+        </h3>
+
+        {task.description && <p className="kb-card-desc">{task.description}</p>}
+
+        {detailPairs.length > 0 && (
+          <div className="kb-details-box">
+            <div className="kb-details-grid">
+              {detailPairs.map((pair) => (
+                <div key={pair.label} className="kb-detail-item">
+                  <span className="kb-detail-label">{pair.label}</span>
+                  <span className="kb-detail-value" title={pair.value}>
+                    {pair.value}
+                  </span>
+                </div>
+              ))}
+            </div>
+            {(assignerLabel || dueDateLabel || iirChecksCount > 0) && (
+              <div className="kb-card-meta-bar">
+                <span>{assignerLabel ? `By ${assignerLabel}` : 'Quality Inspection'}</span>
+                {(iirChecksCount > 0 || dueDateLabel) && (
+                  <span>
+                    {iirChecksCount > 0
+                      ? `${iirChecksCount} param${iirChecksCount === 1 ? '' : 's'}${task.iirReport?.disposition ? ` · ${task.iirReport.disposition}` : ''
+                      }`
+                      : `Due ${dueDateLabel}`}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
         )}
 
         <div className="kb-progress-block">
           <div className="kb-progress-header">
-            <span>Progress</span>
-            <strong>{progressCount}/4</strong>
+            <span>
+              Progress <strong>{progressCount}/4</strong>
+            </span>
+            <span className="kb-code-pill">{task.taskCode}</span>
           </div>
           <div className="kb-progress-segments">
             {[1, 2, 3, 4].map((step) => (
               <span
                 key={step}
-                className={`kb-progress-bar ${
-                  step <= progressCount
-                    ? `is-filled stage-${colMeta.id.toLowerCase().replace(/\s+/g, '-')}`
-                    : ''
-                }`}
+                className={`kb-progress-bar ${step <= progressCount
+                  ? `is-filled stage-${colMeta.id.toLowerCase().replace(/\s+/g, '-')}`
+                  : ''
+                  }`}
               />
             ))}
           </div>
@@ -814,7 +894,6 @@ export default function TasksPanel({
           </div>
 
           <div className="kb-footer-right">
-            <span className="kb-code-pill">{task.taskCode}</span>
             {task.status === 'Complete' ? (
               <button
                 type="button"
@@ -856,9 +935,8 @@ export default function TasksPanel({
               isRestricted && (
                 <span
                   className="kb-locked-pill"
-                  title={`Only ${task.assignedTo || 'the assigned person'} and ${
-                    assignerLabel || 'the task assigner'
-                  } can work on this task`}
+                  title={`Only ${task.assignedTo || 'the assigned person'} and ${assignerLabel || 'the task assigner'
+                    } can work on this task`}
                 >
                   <Lock size={11} strokeWidth={1.85} aria-hidden="true" />
                   <span>Assigned only</span>
@@ -890,6 +968,7 @@ export default function TasksPanel({
             </span>
             <input
               type="search"
+              autoComplete="off"
               aria-label="Search tasks"
               placeholder="Search..."
               value={search}
@@ -1121,9 +1200,8 @@ export default function TasksPanel({
                 </p>
 
                 <div
-                  className={`tm-subcat-grid ${
-                    activeCategoryConfig.subCategories.length === 3 ? 'is-cols-3' : 'is-cols-2'
-                  }`}
+                  className={`tm-subcat-grid ${activeCategoryConfig.subCategories.length === 3 ? 'is-cols-3' : 'is-cols-2'
+                    }`}
                   role="radiogroup"
                   aria-label="Select sub-category"
                 >
@@ -1192,7 +1270,7 @@ export default function TasksPanel({
           {modalStep === 'form' && (() => {
             const ActiveCatIcon = CATEGORY_ICON_MAP[activeCategoryConfig.id] || PackageCheck;
             return (
-              <form className="modal-form-grid" onSubmit={handleSubmit}>
+              <form className="modal-form-grid" autoComplete="off" onSubmit={handleSubmit}>
                 <div className="tm-selected-path-banner">
                   <span className="tm-path-crumb">
                     <ActiveCatIcon size={15} strokeWidth={1.75} aria-hidden="true" />
@@ -1220,6 +1298,7 @@ export default function TasksPanel({
                     <input
                       id="modal-task-title"
                       type="text"
+                      autoComplete="off"
                       placeholder={`e.g. ${form.subCategory} Check`}
                       value={form.title}
                       onChange={(e) => setForm({ ...form, title: e.target.value })}
@@ -1247,6 +1326,7 @@ export default function TasksPanel({
                         id={`detail-${field.key}`}
                         type={field.type}
                         min={field.min}
+                        autoComplete="off"
                         placeholder={field.placeholder}
                         value={form.details?.[field.key] ?? ''}
                         onChange={(e) => updateDetailField(field.key, e.target.value)}
@@ -1285,6 +1365,7 @@ export default function TasksPanel({
                     <input
                       id="modal-task-assignee"
                       type="text"
+                      autoComplete="off"
                       placeholder="Inspector or Engineer name"
                       value={form.assignedTo}
                       onChange={(e) =>
@@ -1300,6 +1381,7 @@ export default function TasksPanel({
                     <input
                       id="modal-task-due"
                       type="date"
+                      autoComplete="off"
                       value={form.dueDate}
                       onChange={(e) => setForm({ ...form, dueDate: e.target.value })}
                     />
@@ -1312,6 +1394,7 @@ export default function TasksPanel({
                     <input
                       id="modal-task-code"
                       type="text"
+                      autoComplete="off"
                       placeholder="Auto-generated (TSK-...)"
                       value={form.taskCode}
                       onChange={(e) => setForm({ ...form, taskCode: e.target.value })}
@@ -1346,6 +1429,7 @@ export default function TasksPanel({
                   <input
                     id="modal-task-notes"
                     type="text"
+                    autoComplete="off"
                     placeholder="Acceptance criteria or remarks..."
                     value={form.description}
                     onChange={(e) => setForm({ ...form, description: e.target.value })}

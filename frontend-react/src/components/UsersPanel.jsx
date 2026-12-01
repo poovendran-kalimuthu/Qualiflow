@@ -232,6 +232,7 @@ export default function UsersPanel({
           <div className="um-search-wrap">
             <input
               type="search"
+              autoComplete="off"
               aria-label="Search User"
               placeholder="Search User"
               value={search}
@@ -564,12 +565,13 @@ export default function UsersPanel({
               </div>
             )}
 
-            <form className="modal-form-grid" onSubmit={handleSubmit}>
+            <form className="modal-form-grid" autoComplete="off" onSubmit={handleSubmit}>
               <div className="auth-field">
                 <label htmlFor="user-modal-name">User name</label>
                 <input
                   id="user-modal-name"
                   type="text"
+                  autoComplete="off"
                   placeholder="e.g. Arun Kumar"
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
@@ -582,6 +584,7 @@ export default function UsersPanel({
                 <input
                   id="user-modal-email"
                   type="email"
+                  autoComplete="off"
                   placeholder="name@sectorqube.com"
                   value={form.email}
                   disabled={editingPrimaryAdmin}
@@ -598,6 +601,7 @@ export default function UsersPanel({
                   <input
                     id="user-modal-password"
                     type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
                     minLength={editingUser && !form.password ? undefined : 6}
                     placeholder={
                       editingUser
@@ -624,6 +628,7 @@ export default function UsersPanel({
                 <input
                   id="user-modal-doj"
                   type="date"
+                  autoComplete="off"
                   value={form.dateOfJoining}
                   onChange={(e) => setForm({ ...form, dateOfJoining: e.target.value })}
                   required
@@ -647,6 +652,7 @@ export default function UsersPanel({
                 <input
                   id="user-modal-designation"
                   type="text"
+                  autoComplete="off"
                   placeholder="e.g. Senior QC Engineer"
                   value={form.designation}
                   onChange={(e) => setForm({ ...form, designation: e.target.value })}
