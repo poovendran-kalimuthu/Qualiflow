@@ -213,7 +213,14 @@ export function QualityRecordCard({
             {record.subCategory || record.partName || 'Quality Inspection'}
           </span>
         </span>
+        {record.taskCode && <span className="kb-code-pill">{record.taskCode}</span>}
+      </div>
 
+      <h3 className="kb-card-title" title={cardTitle}>
+        {cardTitle}
+      </h3>
+
+      <div className="kb-card-refs-row">
         {isDrnMode ? (
           <>
             <span className="tm-drn-badge" title="Issued DRN Number">
@@ -245,13 +252,11 @@ export function QualityRecordCard({
         )}
       </div>
 
-      <h3 className="kb-card-title" title={cardTitle}>
-        {cardTitle}
-      </h3>
-
-      <p className="kb-card-desc" title={rejectionSummary}>
-        {rejectionSummary}
-      </p>
+      {rejectionSummary && (
+        <p className="kb-card-desc" title={rejectionSummary}>
+          {rejectionSummary}
+        </p>
+      )}
 
       <div className="kb-details-box">
         <div className="kb-details-grid">
@@ -268,99 +273,92 @@ export function QualityRecordCard({
             </span>
           </div>
           <div className="kb-detail-item">
-            <span className="kb-detail-label">Accepted (IIR)</span>
+            <span className="kb-detail-label">Accepted</span>
             <span className="kb-detail-value">
               {record.acceptedQty ?? 0} / {record.receivedQty ?? 0} pcs
             </span>
           </div>
           <div className="kb-detail-item">
-            <span className="kb-detail-label">{isDrnMode ? 'Rejected (DRN)' : 'Rejected (NCR)'}</span>
+            <span className="kb-detail-label">{isDrnMode ? 'Rejected (DRN)' : 'Rejected'}</span>
             <span className="kb-detail-value">
-              {record.rejectedQty ?? 0} pcs (Sampled {record.sampledQty ?? 0})
+              {record.rejectedQty ?? 0} pcs
             </span>
           </div>
         </div>
-
-        <div className="kb-card-meta-bar">
-          <span>
-            {record.deviationRef
-              ? `Deviation: ${record.deviationRef}`
-              : hasCapa
-                ? 'CAPA Recorded'
-                : 'CAPA Pending'}
-          </span>
-          <span>
-            {Array.isArray(record.rejections) && record.rejections.length > 0
-              ? `${record.rejections.length} defect reason${record.rejections.length === 1 ? '' : 's'}`
-              : 'Lot Disposition'}
-          </span>
-        </div>
       </div>
 
-      <div className="kb-progress-block">
-        <div className="kb-progress-header">
-          <span>
-            Closure <strong>{statusMeta.progress}/4</strong>
-          </span>
-          <span className="kb-code-pill">{record.taskCode || record.iirNumber || '-'}</span>
-        </div>
-        <div className="kb-progress-segments">
-          {[1, 2, 3, 4].map((step) => (
-            <span
-              key={step}
-              className={`kb-progress-bar ${
-                step <= statusMeta.progress ? `is-filled ${statusMeta.stageClass}` : ''
-              }`}
-            />
-          ))}
-        </div>
-      </div>
-
-      <div className="kb-card-footer">
-        <div
-          className="kb-assignee"
-          title={
-            record.reviewedByName
-              ? `Reviewed by ${record.reviewedByName}`
-              : `Raised by ${record.createdByName || 'QC Inspector'}`
-          }
-        >
-          <span className="kb-assignee-avatar">{getInitials(ownerName)}</span>
-          <span className="kb-assignee-name">{ownerName}</span>
+      <div className="kb-card-bottom">
+        <div className="kb-progress-block">
+          <div className="kb-progress-header">
+            <span>
+              Closure <strong>{statusMeta.progress}/4</strong>
+            </span>
+            <span>
+              {record.deviationRef
+                ? `Dev: ${record.deviationRef}`
+                : hasCapa
+                  ? 'CAPA Saved'
+                  : 'CAPA Pending'}
+            </span>
+          </div>
+          <div className="kb-progress-segments">
+            {[1, 2, 3, 4].map((step) => (
+              <span
+                key={step}
+                className={`kb-progress-bar ${
+                  step <= statusMeta.progress ? `is-filled ${statusMeta.stageClass}` : ''
+                }`}
+              />
+            ))}
+          </div>
         </div>
 
-        <div className="kb-footer-right">
-          <button
-            type="button"
-            className="kb-advance-btn"
-            onClick={() => onDownloadPrimaryPdf?.(record)}
-            title={isDrnMode ? 'Download DRN PDF Report' : 'Download NCR PDF Report'}
+        <div className="kb-card-footer">
+          <div
+            className="kb-assignee"
+            title={
+              record.reviewedByName
+                ? `Reviewed by ${record.reviewedByName}`
+                : `Raised by ${record.createdByName || 'QC Inspector'}`
+            }
           >
-            <FileDown size={12} strokeWidth={1.85} aria-hidden="true" />
-            <span>PDF</span>
-          </button>
+            <span className="kb-assignee-avatar">{getInitials(ownerName)}</span>
+            <span className="kb-assignee-name">{ownerName}</span>
+          </div>
 
-          {canReviewNcr ? (
+          <div className="kb-footer-right">
             <button
               type="button"
-              className="kb-advance-btn is-accept"
-              onClick={() => onOpenDetail?.(record)}
-              title="Review NCR, add CAPA, and close GRN"
+              className="kb-advance-btn"
+              onClick={() => onDownloadPrimaryPdf?.(record)}
+              title={isDrnMode ? 'Download DRN PDF Report' : 'Download NCR PDF Report'}
             >
-              <ShieldCheck size={12} strokeWidth={2} aria-hidden="true" />
-              <span>Review &amp; CAPA</span>
+              <FileDown size={12} strokeWidth={1.85} aria-hidden="true" />
+              <span>PDF</span>
             </button>
-          ) : (
-            <button
-              type="button"
-              className="kb-advance-btn is-view-iir"
-              onClick={() => onOpenDetail?.(record)}
-              title={isDrnMode ? 'Open DRN details & CAPA' : 'Open NCR details & CAPA'}
-            >
-              <FileCheck2 size={12} strokeWidth={1.85} aria-hidden="true" />
-              <span>{isDrnMode ? 'View DRN' : 'View NCR'}</span>
-            </button>
-          )}
+
+            {canReviewNcr ? (
+              <button
+                type="button"
+                className="kb-advance-btn is-accept"
+                onClick={() => onOpenDetail?.(record)}
+                title="Review NCR, add CAPA, and close GRN"
+              >
+                <ShieldCheck size={12} strokeWidth={2} aria-hidden="true" />
+                <span>Review &amp; CAPA</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="kb-advance-btn is-view-iir"
+                onClick={() => onOpenDetail?.(record)}
+                title={isDrnMode ? 'Open DRN details & CAPA' : 'Open NCR details & CAPA'}
+              >
+                <FileCheck2 size={12} strokeWidth={1.85} aria-hidden="true" />
+                <span>{isDrnMode ? 'View DRN' : 'View NCR'}</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </article>
@@ -601,10 +599,20 @@ export function QualityRecordDetailModal({
                     type="button"
                     className="btn btn-primary tm-btn-icon"
                     disabled={busy}
+                    onClick={() => onNcrAction?.('approve_to_iir')}
+                  >
+                    <ClipboardCheck size={14} strokeWidth={1.85} aria-hidden="true" />
+                    <span>{busy ? 'Processing...' : 'Move NCR to IIR & Close GRN'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="btn btn-ghost tm-btn-icon"
+                    disabled={busy}
                     onClick={() => onNcrAction?.('accept_with_deviation')}
                   >
                     <CheckCircle2 size={14} strokeWidth={1.85} aria-hidden="true" />
-                    <span>{busy ? 'Closing...' : 'Accept with Deviation & Close GRN'}</span>
+                    <span>{busy ? 'Closing...' : 'Accept with Deviation'}</span>
                   </button>
                 </div>
               </div>

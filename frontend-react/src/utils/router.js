@@ -1,6 +1,8 @@
 export const ROUTE_PATHS = {
   login: '/login',
   tasks: '/tasks',
+  approvals: '/approvals',
+  traceability: '/traceability',
   ncrs: '/ncrs',
   drns: '/drns',
   users: '/users',
@@ -37,6 +39,8 @@ export function parseAppRoute(
     section = 'task-iir';
     taskId = decodeURIComponent(iirMatch[1]);
   } else if (cleanPath === '/tasks') section = 'tasks';
+  else if (cleanPath === '/approvals') section = 'approvals';
+  else if (cleanPath === '/traceability') section = 'traceability';
   else if (cleanPath === '/ncrs') section = 'ncrs';
   else if (cleanPath === '/drns') section = 'drns';
   else if (cleanPath === '/users') section = 'users';
@@ -94,24 +98,28 @@ export function buildAppUrl({
 export function getPageTitle(section, taskCategory = '') {
   switch (section) {
     case 'login':
-      return 'Log in — Qualiflow QMS';
+      return 'Log in — ikin QMS';
     case 'tasks':
       return taskCategory
-        ? `${taskCategory} · Task Manager — Qualiflow QMS`
-        : 'Task Manager — Qualiflow QMS';
+        ? `${taskCategory} · Task Manager — ikin QMS`
+        : 'Task Manager — ikin QMS';
     case 'task-iir':
-      return 'Inspection Report (IIR) — Qualiflow QMS';
+      return 'Inspection Report (IIR) — ikin QMS';
+    case 'approvals':
+      return 'QC Manager Approvals — ikin QMS';
+    case 'traceability':
+      return 'Traceability — ikin QMS';
     case 'ncrs':
-      return 'NCR Register — Qualiflow QMS';
+      return 'NCR Register — ikin QMS';
     case 'drns':
-      return 'DRN Register — Qualiflow QMS';
+      return 'DRN Register — ikin QMS';
     case 'users':
-      return 'User Management — Qualiflow QMS';
+      return 'User Management — ikin QMS';
     case 'rbac':
-      return 'Role Permissions — Qualiflow QMS';
+      return 'Role Permissions — ikin QMS';
     case 'profile':
-      return 'My Account — Qualiflow QMS';
+      return 'My Account — ikin QMS';
     default:
-      return 'Qualiflow QMS';
+      return 'ikin QMS';
   }
 }

@@ -24,6 +24,12 @@ export const TASK_SUBCATEGORIES_BY_CATEGORY = {
   ],
 };
 
+export const CHECKPOINT_SUBCATEGORIES = [
+  'Electrical & Electronics components Inward',
+  'Bought - out (Consumables)',
+  'Sub - Assembly QC',
+];
+
 export const TASK_SUBCATEGORIES = Object.values(TASK_SUBCATEGORIES_BY_CATEGORY).flat();
 
 export const TASK_PRIORITIES = ['Low', 'Medium', 'High', 'Critical'];
@@ -121,6 +127,12 @@ const taskSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.Mixed,
       default: {},
     },
+    splitGroup: {
+      batchId: { type: String, default: '' },
+      part: { type: Number, default: 0 },
+      total: { type: Number, default: 0 },
+      totalLotQty: { type: Number, default: 0 },
+    },
     createdBy: {
       type: String,
       default: '',
@@ -168,6 +180,9 @@ const taskSchema = new mongoose.Schema(
               uom: { type: String, default: '', trim: true },
               sampleCount: { type: Number, default: 0 },
               samples: [{ type: String, default: '', trim: true }],
+              testedQty: { type: Number, default: 0 },
+              passedQty: { type: Number, default: 0 },
+              rejectedQty: { type: Number, default: 0 },
               observed: { type: String, default: '', trim: true },
               result: { type: String, enum: ['Pass', 'Fail', 'N/A'], default: 'Pass' },
             },

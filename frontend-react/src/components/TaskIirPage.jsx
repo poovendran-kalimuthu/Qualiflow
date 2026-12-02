@@ -31,6 +31,30 @@ const DISPOSITION_OPTIONS = [
   'Rejected / Hold',
 ];
 
+const CHECKPOINT_SUBCATEGORIES = [
+  'Sub - Assembly QC',
+  'Electrical & Electronics components Inward',
+  'Bought - out (Consumables)',
+];
+
+const CHECKPOINT_RESULT_OPTIONS = ['Pass', 'Fail', 'N/A'];
+
+const PREDEFINED_CHECKPOINTS = [
+  'Visual Inspection / Physical Condition',
+  'Continuity / Polarity Check',
+  'Insulation Resistance / Hi-Pot',
+  'Voltage / Current Output Test',
+  'Functional / Operational Test',
+  'Solder Joint / Termination Quality',
+  'Component Value / Rating Verification',
+  'Mechanical Fitment / Fastening',
+  'Torque / Assembly Alignment',
+  'Dimensions / Mounting Check',
+  'CoA / Test Certificate Verification',
+  'Marking / Labeling / Packaging',
+  'Quantity & Batch Verification',
+];
+
 const MAX_SAMPLE_COLUMNS = 20;
 
 const PREDEFINED_PARAMETERS = [
@@ -147,7 +171,24 @@ function parsePositiveSampleCount(val) {
   return Math.min(MAX_SAMPLE_COLUMNS, Math.floor(num));
 }
 
-function getFirstMissingParamField(row, idx, isMechanical) {
+function getFirstMissingParamField(row, idx, isMechanical, isCheckpointsMode = false) {
+  if (isCheckpointsMode) {
+    if (!String(row?.parameter || '').trim()) {
+      return { id: `check-param-${idx}`, label: 'Check point' };
+    }
+    if (row?.result !== 'N/A') {
+      const tested = Number(row?.testedQty);
+      if (!String(row?.testedQty ?? '').trim() || !Number.isFinite(tested) || tested <= 0) {
+        return { id: `check-tested-${idx}`, label: 'Tested QTY' };
+      }
+      const passedRaw = String(row?.passedQty ?? '').trim();
+      const passed = Number(row?.passedQty);
+      if (passedRaw === '' || !Number.isFinite(passed) || passed < 0 || passed > tested) {
+        return { id: `check-passed-${idx}`, label: 'Passed QTY' };
+      }
+    }
+    return null;
+  }
   if (!String(row?.parameter || '').trim()) {
     return { id: `check-param-${idx}`, label: 'Parameter' };
   }
@@ -336,6 +377,8 @@ function getSavedChecks(task) {
       const rowCount = clampSampleCount(
         c.sampleCount > 0 ? c.sampleCount : savedSamples.length || reportCount
       );
+      const hasQty =
+        c.testedQty > 0 || c.passedQty > 0 || c.rejectedQty > 0;
       return {
         parameter: c.parameter || '',
         specification: c.specification || '',
@@ -346,6 +389,9 @@ function getSavedChecks(task) {
         sampleCount: rowCount,
         hasCustomSampleCount: c.sampleCount > 0 && c.sampleCount !== reportCount,
         samples: savedSamples,
+        testedQty: c.testedQty > 0 ? String(c.testedQty) : '',
+        passedQty: hasQty ? String(c.passedQty ?? 0) : '',
+        rejectedQty: hasQty ? String(c.rejectedQty ?? 0) : '',
         result: c.result || 'Pass',
       };
     });
@@ -366,6 +412,7 @@ function getTaskSpecEntries(task) {
   if (d.grnNumber || d.poOrGrnNumber) entries.push(['GRN / PO', d.grnNumber || d.poOrGrnNumber]);
   if (d.lotNumber) entries.push(['Lot Number', d.lotNumber]);
   if (d.receivedQty) entries.push(['Received Qty', d.receivedQty]);
+  if (d.lotTotalQty) entries.push(['Lot Total Qty', d.lotTotalQty]);
   if (d.sampleQty && !d.receivedQty) entries.push(['Sample Qty', d.sampleQty]);
   if (d.testRigId) entries.push(['Test Rig ID', d.testRigId]);
   if (d.firmwareVersion) entries.push(['Firmware', d.firmwareVersion]);
@@ -502,6 +549,7 @@ export default function TaskIirPage({
     canUserWorkOnTask(task, currentUser);
   const isLocked = Boolean(task) && isTaskAssigned(task) && !canUserWorkOnTask(task, currentUser);
   const isMechanical = task?.subCategory === 'Mechanical components Inward';
+  const isCheckpointsMode = CHECKPOINT_SUBCATEGORIES.includes(task?.subCategory);
 
   const rawReceivedLot = Number(task?.details?.receivedQty || task?.details?.sampleQty || 0);
   const hasReceivedLot = Number.isFinite(rawReceivedLot) && rawReceivedLot > 0;
@@ -538,12 +586,18 @@ export default function TaskIirPage({
       acceptedNum <= sampledNum;
   const rowAnalyses = checks.map((row) => analyzeParameterRow(row, sampleCount));
   const incompleteRowIdx = checks.findIndex(
-    (row, idx) => getFirstMissingParamField(row, idx, isMechanical) !== null
+    (row, idx) => getFirstMissingParamField(row, idx, isMechanical, isCheckpointsMode) !== null
   );
   const canAddNextParam = canWork && incompleteRowIdx === -1;
   const configuredChecks = checks
     .map((row, idx) => ({ row, idx, analysis: rowAnalyses[idx] }))
-    .filter(({ row, analysis }) => row.parameter.trim().length > 0 && analysis.hasSampleCount);
+    .filter(({ row, analysis }) => {
+      if (!row.parameter.trim()) return false;
+      if (isCheckpointsMode) {
+        return row.result === 'N/A' || Number(row.testedQty) > 0;
+      }
+      return analysis.hasSampleCount;
+    });
 
   const overallCalc = configuredChecks.reduce(
     (acc, { row, analysis }) => {
@@ -551,9 +605,18 @@ export default function TaskIirPage({
       else if (row.result === 'N/A') acc.naParams += 1;
       else acc.passParams += 1;
 
-      acc.evaluatedSamples += analysis.evaluatedCount;
-      acc.inSpecSamples += analysis.inSpecCount;
-      acc.outOfSpecSamples += analysis.outOfSpecCount;
+      if (isCheckpointsMode) {
+        const t = Number(row.testedQty || 0);
+        const p = Number(row.passedQty || 0);
+        const r = Number(row.rejectedQty || 0);
+        if (Number.isFinite(t) && t > 0) acc.totalTestedQty += t;
+        if (Number.isFinite(p) && p > 0) acc.totalPassedQty += p;
+        if (Number.isFinite(r) && r > 0) acc.totalRejectedQty += r;
+      } else {
+        acc.evaluatedSamples += analysis.evaluatedCount;
+        acc.inSpecSamples += analysis.inSpecCount;
+        acc.outOfSpecSamples += analysis.outOfSpecCount;
+      }
       return acc;
     },
     {
@@ -563,6 +626,9 @@ export default function TaskIirPage({
       evaluatedSamples: 0,
       inSpecSamples: 0,
       outOfSpecSamples: 0,
+      totalTestedQty: 0,
+      totalPassedQty: 0,
+      totalRejectedQty: 0,
     }
   );
 
@@ -657,7 +723,12 @@ export default function TaskIirPage({
       setEditingParamIdx(null);
       return;
     }
-    const missing = getFirstMissingParamField(row, rowIndex, isMechanical);
+    const missing = getFirstMissingParamField(
+      row,
+      rowIndex,
+      isMechanical,
+      isCheckpointsMode
+    );
     if (missing) {
       const missingEl = document.getElementById(missing.id);
       missingEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -754,6 +825,110 @@ export default function TaskIirPage({
     );
   }
 
+  function updateCheckpointField(index, field, value) {
+    setChecks((prev) =>
+      prev.map((row, idx) => {
+        if (idx !== index) return row;
+
+        if (field === 'testedQty') {
+          const tNum = Number(value);
+          if (value === '') {
+            return { ...row, testedQty: '', passedQty: '', rejectedQty: '' };
+          }
+          if (!Number.isFinite(tNum) || tNum < 0) {
+            return { ...row, testedQty: value };
+          }
+          if (row.result === 'N/A') {
+            return { ...row, testedQty: value, passedQty: '0', rejectedQty: '0' };
+          }
+          const prevTested = Number(row.testedQty || 0);
+          const prevPassed = Number(row.passedQty || 0);
+          const wasFullPass =
+            String(row.passedQty ?? '').trim() === '' ||
+            (row.result === 'Pass' && prevPassed === prevTested);
+          if (wasFullPass || prevPassed > tNum) {
+            return {
+              ...row,
+              testedQty: value,
+              passedQty: String(tNum),
+              rejectedQty: '0',
+              result: 'Pass',
+            };
+          }
+          const nextRejected = Math.max(0, tNum - prevPassed);
+          return {
+            ...row,
+            testedQty: value,
+            rejectedQty: String(nextRejected),
+            result: nextRejected > 0 ? 'Fail' : 'Pass',
+          };
+        }
+
+        if (field === 'result') {
+          const tNum = Number(row.testedQty);
+          const hasTested = String(row.testedQty ?? '').trim() !== '' && Number.isFinite(tNum) && tNum > 0;
+          if (value === 'N/A') {
+            return { ...row, result: 'N/A', passedQty: '0', rejectedQty: '0' };
+          }
+          if (value === 'Pass') {
+            return {
+              ...row,
+              result: 'Pass',
+              ...(hasTested ? { passedQty: String(tNum), rejectedQty: '0' } : {}),
+            };
+          }
+          // Switching to Fail: keep split if already > 0 rejected, else prompt passedQty entry
+          const curRej = Number(row.rejectedQty || 0);
+          if (curRej > 0) {
+            return { ...row, result: 'Fail' };
+          }
+          return { ...row, result: 'Fail' };
+        }
+
+        if (field === 'passedQty') {
+          if (value === '') {
+            return { ...row, passedQty: '', rejectedQty: '' };
+          }
+          const pNum = Number(value);
+          const tNum = Number(row.testedQty);
+          if (!Number.isFinite(pNum) || !Number.isFinite(tNum) || tNum <= 0) {
+            return { ...row, passedQty: value };
+          }
+          if (pNum >= 0 && pNum <= tNum) {
+            const rej = Math.max(0, tNum - pNum);
+            return {
+              ...row,
+              passedQty: value,
+              rejectedQty: String(rej),
+              result: rej > 0 ? 'Fail' : 'Pass',
+            };
+          }
+          return { ...row, passedQty: value };
+        }
+
+        if (field === 'rejectedQty') {
+          if (value === '') {
+            return { ...row, rejectedQty: '' };
+          }
+          const rNum = Number(value);
+          const tNum = Number(row.testedQty);
+          if (Number.isFinite(rNum) && Number.isFinite(tNum) && tNum > 0 && rNum >= 0 && rNum <= tNum) {
+            const pass = Math.max(0, tNum - rNum);
+            return {
+              ...row,
+              rejectedQty: value,
+              passedQty: String(pass),
+              result: rNum > 0 ? 'Fail' : 'Pass',
+            };
+          }
+          return { ...row, rejectedQty: value };
+        }
+
+        return { ...row, [field]: value };
+      })
+    );
+  }
+
   function updateSampleReading(rowIndex, sampleIdx, value) {
     setChecks((prev) =>
       prev.map((row, idx) => {
@@ -775,7 +950,8 @@ export default function TaskIirPage({
       const missing = getFirstMissingParamField(
         checks[incompleteRowIdx],
         incompleteRowIdx,
-        isMechanical
+        isMechanical,
+        isCheckpointsMode
       );
       if (missing) {
         const missingEl = document.getElementById(missing.id);
@@ -798,6 +974,9 @@ export default function TaskIirPage({
         hasCustomSampleCount: true,
         modalAutoOpened: false,
         samples: [],
+        testedQty: '',
+        passedQty: '',
+        rejectedQty: '',
         result: 'Pass',
       },
     ]);
@@ -906,6 +1085,9 @@ export default function TaskIirPage({
         const slicedSamples = Array.from({ length: rowCount }, (_, idx) =>
           String(c.samples?.[idx] ?? '').trim()
         );
+        const testedQty = isCheckpointsMode ? Number(c.testedQty || 0) : 0;
+        const passedQty = isCheckpointsMode ? Number(c.passedQty || 0) : 0;
+        const rejectedQty = isCheckpointsMode ? Number(c.rejectedQty || 0) : 0;
         return {
           parameter: c.parameter.trim(),
           specification: c.specification.trim(),
@@ -915,7 +1097,12 @@ export default function TaskIirPage({
           uom: (c.uom || '').trim(),
           sampleCount: rowCount,
           samples: slicedSamples,
-          observed: slicedSamples.filter(Boolean).join(', '),
+          testedQty,
+          passedQty,
+          rejectedQty,
+          observed: isCheckpointsMode
+            ? `${passedQty}/${testedQty} pass (${rejectedQty} rej)`
+            : slicedSamples.filter(Boolean).join(', '),
           result: c.result || 'Pass',
         };
       })
@@ -927,6 +1114,9 @@ export default function TaskIirPage({
           c.toleranceMinus ||
           c.instrument ||
           c.uom ||
+          c.testedQty > 0 ||
+          c.passedQty > 0 ||
+          c.rejectedQty > 0 ||
           c.samples.some(Boolean)
       );
 
@@ -986,24 +1176,52 @@ export default function TaskIirPage({
           return;
         }
       }
-      const incompleteRow = cleanChecks.find((c) => {
-        const rowCount = clampSampleCount(c.sampleCount || sampleCount);
-        const allSamplesFilled =
-          c.samples.length === rowCount && c.samples.every((val) => val.length > 0);
-        if (isMechanical) {
-          return !c.parameter || !c.specification || !c.instrument || !c.uom || !allSamplesFilled;
+      if (isCheckpointsMode) {
+        if (cleanChecks.length === 0) {
+          setFormError(
+            'Add at least one check point with Tested QTY, Result, and Passed/Rejected QTY.'
+          );
+          return;
         }
-        return !c.parameter || !allSamplesFilled;
-      });
-      if (incompleteRow) {
-        const rowCount = clampSampleCount(incompleteRow.sampleCount || sampleCount);
-        const paramLabel = incompleteRow.parameter || 'this parameter';
-        setFormError(
-          isMechanical
-            ? `Fill Parameter, Required Specification, Instrument, UOM, and all ${rowCount} sample reading(s) for ${paramLabel}.`
-            : `Fill Parameter name and all ${rowCount} sample reading(s) for ${paramLabel}.`
-        );
-        return;
+        const invalidCheckpoint = cleanChecks.find((c) => {
+          if (!c.parameter) return true;
+          if (c.result === 'N/A') return false;
+          if (!Number.isFinite(c.testedQty) || c.testedQty <= 0) return true;
+          if (hasReceivedLot && c.testedQty > rawReceivedLot) return true;
+          return (
+            c.passedQty < 0 ||
+            c.rejectedQty < 0 ||
+            c.passedQty + c.rejectedQty !== c.testedQty
+          );
+        });
+        if (invalidCheckpoint) {
+          setFormError(
+            hasReceivedLot && invalidCheckpoint.testedQty > rawReceivedLot
+              ? `Tested QTY (${invalidCheckpoint.testedQty}) cannot exceed Received Qty (${rawReceivedLot}) on ${invalidCheckpoint.parameter || 'check point'}.`
+              : `Enter Check point name, Tested QTY (> 0), Result, and ensure Passed QTY + Rejected QTY = Tested QTY for ${invalidCheckpoint.parameter || 'every row'}.`
+          );
+          return;
+        }
+      } else {
+        const incompleteRow = cleanChecks.find((c) => {
+          const rowCount = clampSampleCount(c.sampleCount || sampleCount);
+          const allSamplesFilled =
+            c.samples.length === rowCount && c.samples.every((val) => val.length > 0);
+          if (isMechanical) {
+            return !c.parameter || !c.specification || !c.instrument || !c.uom || !allSamplesFilled;
+          }
+          return !c.parameter || !allSamplesFilled;
+        });
+        if (incompleteRow) {
+          const rowCount = clampSampleCount(incompleteRow.sampleCount || sampleCount);
+          const paramLabel = incompleteRow.parameter || 'this parameter';
+          setFormError(
+            isMechanical
+              ? `Fill Parameter, Required Specification, Instrument, UOM, and all ${rowCount} sample reading(s) for ${paramLabel}.`
+              : `Fill Parameter name and all ${rowCount} sample reading(s) for ${paramLabel}.`
+          );
+          return;
+        }
       }
     }
 
@@ -1448,11 +1666,11 @@ export default function TaskIirPage({
           ))}
         </div>
 
-        {/* Band 1: Parameter Configuration */}
-        <section className="iir-band" aria-label="Parameters">
+        {/* Band 1: Parameter / Check Points Configuration */}
+        <section className="iir-band" aria-label={isCheckpointsMode ? 'Check Points' : 'Parameters'}>
           <div className="iir-band-head">
             <div className="iir-band-title">
-              <h2>Parameters</h2>
+              <h2>{isCheckpointsMode ? 'Check Points' : 'Parameters'}</h2>
               <span className="iir-count-tag">{checks.length}</span>
             </div>
 
@@ -1465,13 +1683,13 @@ export default function TaskIirPage({
                   disabled={!canAddNextParam}
                   title={
                     canAddNextParam
-                      ? 'Add Parameter (Alt+A)'
+                      ? `${isCheckpointsMode ? 'Add Check Point' : 'Add Parameter'} (Alt+A)`
                       : `Complete row ${String(incompleteRowIdx + 1).padStart(2, '0')} details first`
                   }
                   onClick={addCheckRow}
                 >
                   <Plus size={15} strokeWidth={2} aria-hidden="true" />
-                  <span>Add Parameter</span>
+                  <span>{isCheckpointsMode ? 'Add Check Point' : 'Add Parameter'}</span>
                 </button>
               )}
             </div>
@@ -1480,9 +1698,205 @@ export default function TaskIirPage({
           {checks.length === 0 ? (
             <div className="iir-empty-rule">
               {canWork
-                ? 'No inspection parameters added. Select Add Parameter to begin.'
-                : 'No inspection parameters recorded.'}
+                ? isCheckpointsMode
+                  ? 'No check points added. Select Add Check Point to begin.'
+                  : 'No inspection parameters added. Select Add Parameter to begin.'
+                : isCheckpointsMode
+                  ? 'No check points recorded.'
+                  : 'No inspection parameters recorded.'}
             </div>
+          ) : isCheckpointsMode ? (
+            <>
+              <div
+                className={`iir-param-table is-checkpoints ${
+                  canWork ? '' : 'is-readonly'
+                }`.trim()}
+              >
+                <div className="iir-param-table-head" aria-hidden="true">
+                  <span>#</span>
+                  <span>Check points *</span>
+                  <span className="iir-head-center">Tested QTY *</span>
+                  <span>Result *</span>
+                  <span className="iir-head-center">Passed QTY *</span>
+                  <span className="iir-head-center">Rejected QTY</span>
+                  {canWork && <span />}
+                </div>
+
+                {checks.map((row, idx) => {
+                  const isRowComplete =
+                    getFirstMissingParamField(row, idx, false, true) === null;
+                  const isRowEditing = canWork && (editingParamIdx === idx || !isRowComplete);
+                  const isNa = row.result === 'N/A';
+                  const rejVal = isNa ? 0 : Number(row.rejectedQty || 0);
+                  return (
+                    <div
+                      key={idx}
+                      className={`iir-param-row-wrap ${isRowEditing ? 'is-editing' : ''}`}
+                    >
+                      <div className="iir-param-table-row">
+                        <span className="iir-row-num">{String(idx + 1).padStart(2, '0')}</span>
+
+                        <div className="iir-cell-field">
+                          <label htmlFor={`check-param-${idx}`} className="iir-mobile-label">
+                            Check points *
+                          </label>
+                          <CustomSelect
+                            id={`check-param-${idx}`}
+                            ariaLabel={`Check point ${idx + 1}`}
+                            disabled={!isRowEditing}
+                            value={row.parameter || ''}
+                            placeholder="Select or type check point"
+                            options={PREDEFINED_CHECKPOINTS}
+                            allowCustom
+                            inlineSearch
+                            advanceOnEnter
+                            onChange={(val) => updateCheckpointField(idx, 'parameter', val)}
+                          />
+                        </div>
+
+                        <div className="iir-cell-field">
+                          <label htmlFor={`check-tested-${idx}`} className="iir-mobile-label">
+                            Tested QTY *
+                          </label>
+                          <input
+                            id={`check-tested-${idx}`}
+                            type="number"
+                            min="1"
+                            max={hasReceivedLot ? rawReceivedLot : undefined}
+                            autoComplete="off"
+                            className="iir-param-samples-input"
+                            disabled={!isRowEditing}
+                            placeholder={isRowEditing ? (hasReceivedLot ? String(rawReceivedLot) : 'Qty') : '—'}
+                            value={row.testedQty ?? ''}
+                            onFocus={(e) => e.currentTarget.select()}
+                            onChange={(e) => updateCheckpointField(idx, 'testedQty', e.target.value)}
+                            onKeyDown={handleEnterAdvance}
+                          />
+                        </div>
+
+                        <div className="iir-cell-field">
+                          <label htmlFor={`check-result-${idx}`} className="iir-mobile-label">
+                            Result *
+                          </label>
+                          <CustomSelect
+                            id={`check-result-${idx}`}
+                            ariaLabel={`Result for check point ${idx + 1}`}
+                            disabled={!isRowEditing}
+                            value={row.result || 'Pass'}
+                            placeholder="Result"
+                            options={CHECKPOINT_RESULT_OPTIONS}
+                            advanceOnEnter
+                            onChange={(val) => {
+                              updateCheckpointField(idx, 'result', val);
+                              if (val === 'Fail') {
+                                requestAnimationFrame(() => {
+                                  const passedEl = document.getElementById(`check-passed-${idx}`);
+                                  passedEl?.focus({ preventScroll: true });
+                                  passedEl?.select?.();
+                                });
+                              }
+                            }}
+                          />
+                        </div>
+
+                        <div className="iir-cell-field">
+                          <label htmlFor={`check-passed-${idx}`} className="iir-mobile-label">
+                            Passed QTY *
+                          </label>
+                          <input
+                            id={`check-passed-${idx}`}
+                            type="number"
+                            min="0"
+                            max={Number(row.testedQty) > 0 ? Number(row.testedQty) : undefined}
+                            autoComplete="off"
+                            className="iir-param-samples-input"
+                            disabled={!isRowEditing || isNa}
+                            placeholder={isRowEditing && !isNa ? 'Qty' : '—'}
+                            value={isNa ? '0' : row.passedQty ?? ''}
+                            onFocus={(e) => e.currentTarget.select()}
+                            onChange={(e) => updateCheckpointField(idx, 'passedQty', e.target.value)}
+                            onKeyDown={handleEnterAdvance}
+                          />
+                        </div>
+
+                        <div className="iir-cell-field">
+                          <label htmlFor={`check-rejected-${idx}`} className="iir-mobile-label">
+                            Rejected QTY
+                          </label>
+                          <input
+                            id={`check-rejected-${idx}`}
+                            type="number"
+                            min="0"
+                            max={Number(row.testedQty) > 0 ? Number(row.testedQty) : undefined}
+                            autoComplete="off"
+                            className={`iir-param-samples-input ${rejVal > 0 ? 'is-rej-fail' : ''}`}
+                            disabled={!isRowEditing || isNa}
+                            placeholder={isRowEditing && !isNa ? '0' : '—'}
+                            value={isNa ? '0' : row.rejectedQty ?? ''}
+                            onFocus={(e) => e.currentTarget.select()}
+                            onChange={(e) => updateCheckpointField(idx, 'rejectedQty', e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.altKey) return;
+                              e.preventDefault();
+                              if (e.shiftKey) {
+                                focusAdjacentField(e.currentTarget, -1);
+                                return;
+                              }
+                              if (isRowComplete) {
+                                finishEditingParam(idx);
+                              }
+                            }}
+                          />
+                        </div>
+
+                        {canWork && (
+                          <div className="iir-param-actions">
+                            {isRowEditing ? (
+                              <button
+                                type="button"
+                                className="iir-param-edit-btn is-done"
+                                title="Save check point row"
+                                onClick={() => finishEditingParam(idx)}
+                              >
+                                <Check size={13} strokeWidth={2.2} aria-hidden="true" />
+                                <span>Done</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="iir-param-edit-btn"
+                                title={`Edit check point ${idx + 1}`}
+                                onClick={() => startEditingParam(idx)}
+                              >
+                                <Pencil size={13} strokeWidth={1.85} aria-hidden="true" />
+                                <span>Edit</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="iir-row-remove"
+                              aria-label={`Remove check point ${idx + 1}`}
+                              onClick={() => removeCheckRow(idx)}
+                            >
+                              <Trash2 size={14} strokeWidth={1.75} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {canWork && incompleteRowIdx !== -1 && (
+                <p className="iir-param-helper-note">
+                  Complete{' '}
+                  {getFirstMissingParamField(checks[incompleteRowIdx], incompleteRowIdx, false, true)?.label ||
+                    'required details'}{' '}
+                  on row {String(incompleteRowIdx + 1).padStart(2, '0')} before adding another check point.
+                </p>
+              )}
+            </>
           ) : (
             <>
               <div
@@ -1715,8 +2129,8 @@ export default function TaskIirPage({
           )}
         </section>
 
-        {/* Band 2: Sample Measurements */}
-        {configuredChecks.length > 0 && (
+        {/* Band 2: Sample Measurements (Dimensional / Variable IIR) */}
+        {!isCheckpointsMode && configuredChecks.length > 0 && (
           <section className="iir-band" aria-label="Sample Measurements">
             <div className="iir-band-head">
               <div className="iir-band-title">
@@ -1864,15 +2278,19 @@ export default function TaskIirPage({
                     overallCalc.failParams > 0 ? 'is-fail' : 'is-valid'
                   }`}
                 >
-                  {overallCalc.failParams > 0
-                    ? `${overallCalc.failParams} parameter${overallCalc.failParams === 1 ? '' : 's'} failed${
-                        overallCalc.outOfSpecSamples > 0
-                          ? ` · ${overallCalc.outOfSpecSamples} out of spec`
-                          : ''
-                      }`
-                    : overallCalc.evaluatedSamples > 0
-                      ? `${overallCalc.passParams}/${configuredChecks.length} parameters pass · ${overallCalc.inSpecSamples}/${overallCalc.evaluatedSamples} in spec`
-                      : `${overallCalc.passParams}/${configuredChecks.length} parameters pass`}
+                  {isCheckpointsMode
+                    ? overallCalc.failParams > 0
+                      ? `${overallCalc.failParams} check point${overallCalc.failParams === 1 ? '' : 's'} failed · ${overallCalc.totalRejectedQty} rejected`
+                      : `${overallCalc.passParams}/${configuredChecks.length} check points pass`
+                    : overallCalc.failParams > 0
+                      ? `${overallCalc.failParams} parameter${overallCalc.failParams === 1 ? '' : 's'} failed${
+                          overallCalc.outOfSpecSamples > 0
+                            ? ` · ${overallCalc.outOfSpecSamples} out of spec`
+                            : ''
+                        }`
+                      : overallCalc.evaluatedSamples > 0
+                        ? `${overallCalc.passParams}/${configuredChecks.length} parameters pass · ${overallCalc.inSpecSamples}/${overallCalc.evaluatedSamples} in spec`
+                        : `${overallCalc.passParams}/${configuredChecks.length} parameters pass`}
                 </span>
               )}
               <span className={`iir-balance-pill ${qtyMatched ? 'is-valid' : 'is-warn'}`}>

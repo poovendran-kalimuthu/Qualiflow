@@ -1,17 +1,8 @@
 import { useState } from 'react';
+import ikinLogo from '../assets/ikin-logo.png';
 
 function BrandMark() {
-  return (
-    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <rect x="2" y="3" width="13" height="4" rx="1.5" fill="#252b59" />
-      <rect x="2" y="9.5" width="9.5" height="4" rx="1.5" fill="#0891b2" />
-      <path
-        d="M15.5 9.5H19C20.6569 9.5 22 10.8431 22 12.5V21H18V13.5H15.5V9.5Z"
-        fill="#252b59"
-      />
-      <rect x="9.5" y="15.5" width="5" height="5.5" rx="1.2" fill="#0891b2" />
-    </svg>
-  );
+  return <img src={ikinLogo} alt="ikin" className="sidebar-brand-logo" />;
 }
 
 function Icon({ name }) {
@@ -43,6 +34,22 @@ function Icon({ name }) {
           <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
           <line x1="12" y1="9" x2="12" y2="13" />
           <line x1="12" y1="17" x2="12.01" y2="17" />
+        </svg>
+      );
+    case 'approvals':
+      return (
+        <svg {...common}>
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          <path d="m9 12 2 2 4-4" />
+        </svg>
+      );
+    case 'traceability':
+      return (
+        <svg {...common}>
+          <circle cx="18" cy="18" r="3" />
+          <circle cx="6" cy="6" r="3" />
+          <path d="M13 6h3a2 2 0 0 1 2 2v7" />
+          <path d="M6 9v12" />
         </svg>
       );
     case 'tasks':
@@ -115,12 +122,14 @@ export default function Sidebar({
   tasksCount = 0,
   ncrReviewCount = 0,
   drnCount = 0,
+  approvalsCount = 0,
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [usersExpanded, setUsersExpanded] = useState(true);
   const [openFlyout, setOpenFlyout] = useState('');
 
   const canManageUsers = Boolean(user?.permissions?.users?.view);
+  const canApprove = ['QC Manager', 'Administration'].includes(user?.role);
   const initials = (user?.name || 'Q')
     .split(' ')
     .map((part) => part[0])
@@ -145,7 +154,7 @@ export default function Sidebar({
           </div>
           {!collapsed && (
             <div className="sidebar-brand-text">
-              <div className="sidebar-brand-title">Qualiflow QMS</div>
+              <div className="sidebar-brand-title">IKIN - QMS</div>
               <div className="sidebar-brand-sub">{user?.role || 'Quality Workspace'}</div>
             </div>
           )}
@@ -228,6 +237,43 @@ export default function Sidebar({
               </>
             )}
           </button>
+
+          {canApprove && (
+            <>
+              <button
+                type="button"
+                className={`sidebar-item ${activeSection === 'approvals' ? 'active' : ''}`}
+                onClick={() => handleNavClick('approvals')}
+                title={collapsed ? 'Approvals' : undefined}
+              >
+                <span className="sidebar-item-icon">
+                  <Icon name="approvals" />
+                </span>
+                {!collapsed && (
+                  <>
+                    <span className="sidebar-item-label">Approvals</span>
+                    {approvalsCount > 0 && (
+                      <span className="sidebar-item-count is-alert">{approvalsCount}</span>
+                    )}
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                className={`sidebar-item ${activeSection === 'traceability' ? 'active' : ''}`}
+                onClick={() => handleNavClick('traceability')}
+                title={collapsed ? 'Traceability' : undefined}
+              >
+                <span className="sidebar-item-icon">
+                  <Icon name="traceability" />
+                </span>
+                {!collapsed && (
+                  <span className="sidebar-item-label">Traceability</span>
+                )}
+              </button>
+            </>
+          )}
         </div>
 
         <hr className="sidebar-divider" />

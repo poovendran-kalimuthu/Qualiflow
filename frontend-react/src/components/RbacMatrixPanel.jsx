@@ -38,7 +38,7 @@ export default function RbacMatrixPanel({ loading = false }) {
         <div>
           <h2>Role Permissions (RBAC)</h2>
           <p className="panel-subtitle">
-            Active access control roles configured for Qualiflow.
+            Active access control roles configured for ikin.
           </p>
         </div>
         {loading && <SyncStatusBadge label="Syncing permissions..." />}

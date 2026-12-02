@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { IKIN_LOGO_DATA_URI } from './brandLogo.js';
 
 const PAGE_W = 210;
 const PAGE_H = 297;
@@ -29,6 +30,12 @@ const COLORS = {
 };
 
 const FONT = 'helvetica';
+
+const CHECKPOINT_SUBCATEGORIES = [
+  'Sub - Assembly QC',
+  'Electrical & Electronics components Inward',
+  'Bought - out (Consumables)',
+];
 
 function pdfText(raw = '') {
   return String(raw ?? '')
@@ -198,30 +205,40 @@ function drawDocumentHeader(
 
   const boxW = 62;
   const gap = 6;
-  const leftW = CONTENT_W - boxW - gap;
+  const logoSize = 14.5;
+  const logoGap = 4;
+  const textX = MARGIN + logoSize + logoGap;
+  const leftW = CONTENT_W - boxW - gap - logoSize - logoGap;
   const boxX = MARGIN + CONTENT_W - boxW;
   const headerTop = topY + 4.5;
+
+  // Brand logo
+  try {
+    doc.addImage(IKIN_LOGO_DATA_URI, 'PNG', MARGIN, headerTop + 1.5, logoSize, logoSize);
+  } catch {
+    // Non-fatal fallback if image decode fails
+  }
 
   // Left: Kicker + Title + Subtitle
   doc.setFont(FONT, 'bold');
   doc.setFontSize(7.8);
   doc.setTextColor(...COLORS.teal);
-  doc.text(pdfText(kicker).toUpperCase(), MARGIN, headerTop + 2.8);
+  doc.text(pdfText(kicker).toUpperCase(), textX, headerTop + 2.8);
 
   doc.setFont(FONT, 'bold');
-  doc.setFontSize(14.5);
+  doc.setFontSize(14);
   doc.setTextColor(...COLORS.ink);
   const titleLines = doc.splitTextToSize(pdfText(title), leftW);
-  doc.text(titleLines, MARGIN, headerTop + 8.8);
+  doc.text(titleLines, textX, headerTop + 8.6);
 
-  const subY = headerTop + 8.8 + titleLines.length * 5.6;
+  const subY = headerTop + 8.6 + titleLines.length * 5.4;
   doc.setFont(FONT, 'normal');
-  doc.setFontSize(8.4);
+  doc.setFontSize(8.3);
   doc.setTextColor(...COLORS.slate500);
   const subLines = doc.splitTextToSize(pdfText(subtitle), leftW);
-  doc.text(subLines, MARGIN, subY);
+  doc.text(subLines, textX, subY);
 
-  const leftBottom = subY + Math.max(0, subLines.length - 1) * 4.1 + 1.5;
+  const leftBottom = Math.max(headerTop + 1.5 + logoSize, subY + Math.max(0, subLines.length - 1) * 4 + 1.5);
 
   // Right: Reference Card with top accent line
   const tonePalette = getTonePalette(statusTone);
@@ -441,7 +458,7 @@ function addPageFooters(doc, recordLabel) {
     doc.setFontSize(7.5);
     doc.setTextColor(...COLORS.slate500);
     doc.text(
-      `Qualiflow QMS  |  ${pdfText(recordLabel)}  |  Generated ${stamp}`,
+      `ikin QMS  |  ${pdfText(recordLabel)}  |  Generated ${stamp}`,
       MARGIN,
       footY
     );
@@ -580,7 +597,7 @@ export function downloadIirPdfReport(task, overrides = null) {
   const doc = createReportDoc();
 
   let y = drawDocumentHeader(doc, {
-    kicker: 'Qualiflow QMS  |  Incoming Inspection Report',
+    kicker: 'ikin QMS  |  Incoming Inspection Report',
     title: task.title || 'Incoming Inspection Report',
     subtitle: `Task Code: ${task.taskCode || '-'}  |  Accepted Lot Inspection Record`,
     refLabel: 'IIR Reference',
@@ -614,16 +631,85 @@ export function downloadIirPdfReport(task, overrides = null) {
     },
   ]);
 
+  const validChecks = checks.filter((c) => String(c?.parameter || '').trim());
+  const isCheckpointsMode =
+    CHECKPOINT_SUBCATEGORIES.includes(task.subCategory) ||
+    (validChecks.length > 0 &&
+      validChecks.some((c) => Number(c?.testedQty) > 0) &&
+      !validChecks.some((c) => Array.isArray(c?.samples) && c.samples.some((s) => String(s || '').trim())));
+
   y = drawSectionHeading(
     doc,
     y,
     '03.',
-    `Inspection Parameters & Measurements (${disposition})`
+    isCheckpointsMode
+      ? `Check Points & Quantity Verification (${disposition})`
+      : `Inspection Parameters & Measurements (${disposition})`
   );
 
-  const paramRows = checks
-    .filter((c) => String(c?.parameter || '').trim())
-    .map((row, idx) => {
+  if (isCheckpointsMode) {
+    const checkpointRows = validChecks.map((row, idx) => {
+      const isNa = (row.result || 'Pass') === 'N/A';
+      return [
+        String(idx + 1).padStart(2, '0'),
+        pdfText(row.parameter),
+        isNa ? '-' : String(Number(row.testedQty || 0)),
+        pdfText(row.result || 'Pass').toUpperCase(),
+        isNa ? '-' : String(Number(row.passedQty || 0)),
+        isNa ? '-' : String(Number(row.rejectedQty || 0)),
+      ];
+    });
+
+    autoTable(doc, {
+      startY: y,
+      margin: { left: MARGIN, right: MARGIN, bottom: 19 },
+      tableWidth: CONTENT_W,
+      theme: 'grid',
+      showHead: 'everyPage',
+      head: [['#', 'Check Points', 'Tested QTY', 'Result', 'Passed QTY', 'Rejected QTY']],
+      body:
+        checkpointRows.length > 0
+          ? checkpointRows
+          : [['-', 'No check points recorded.', '-', '-', '-', '-']],
+      headStyles: CLEAN_HEAD_STYLE,
+      styles: {
+        ...CLEAN_BODY_STYLE,
+        fontSize: 8,
+      },
+      alternateRowStyles: {
+        fillColor: COLORS.surface,
+      },
+      columnStyles: {
+        0: { cellWidth: 8, halign: 'center', textColor: COLORS.slate500 },
+        1: { cellWidth: 84, fontStyle: 'bold' },
+        2: { cellWidth: 24, halign: 'right' },
+        3: { cellWidth: 18, halign: 'center', fontStyle: 'bold', valign: 'middle' },
+        4: { cellWidth: 24, halign: 'right' },
+        5: { cellWidth: 24, halign: 'right' },
+      },
+      didParseCell(data) {
+        if (data.section !== 'body') return;
+        if (data.column.index === 3) {
+          const res = String(data.cell.raw || '').toLowerCase();
+          if (res === 'pass') {
+            data.cell.styles.fillColor = COLORS.passBg;
+            data.cell.styles.textColor = COLORS.passText;
+          } else if (res === 'fail') {
+            data.cell.styles.fillColor = COLORS.failBg;
+            data.cell.styles.textColor = COLORS.failText;
+          }
+        }
+        if (data.column.index === 5) {
+          const rejVal = Number(data.cell.raw || 0);
+          if (Number.isFinite(rejVal) && rejVal > 0) {
+            data.cell.styles.fontStyle = 'bold';
+            data.cell.styles.textColor = COLORS.failText;
+          }
+        }
+      },
+    });
+  } else {
+    const paramRows = validChecks.map((row, idx) => {
       const calc = computeRowSummary(row, savedReport.sampleCount || 1);
       return [
         String(idx + 1).padStart(2, '0'),
@@ -636,49 +722,50 @@ export function downloadIirPdfReport(task, overrides = null) {
       ];
     });
 
-  autoTable(doc, {
-    startY: y,
-    margin: { left: MARGIN, right: MARGIN, bottom: 19 },
-    tableWidth: CONTENT_W,
-    theme: 'grid',
-    showHead: 'everyPage',
-    head: [
-      ['#', 'Parameter', 'Specification & Limits', 'Instrument', 'Sample Readings', 'Avg', 'Result'],
-    ],
-    body:
-      paramRows.length > 0
-        ? paramRows
-        : [['-', 'No parameter measurements recorded.', '-', '-', '-', '-', '-']],
-    headStyles: CLEAN_HEAD_STYLE,
-    styles: {
-      ...CLEAN_BODY_STYLE,
-      fontSize: 7.7,
-    },
-    alternateRowStyles: {
-      fillColor: COLORS.surface,
-    },
-    columnStyles: {
-      0: { cellWidth: 8, halign: 'center', textColor: COLORS.slate500 },
-      1: { cellWidth: 32, fontStyle: 'bold' },
-      2: { cellWidth: 34 },
-      3: { cellWidth: 23 },
-      4: { cellWidth: 53 },
-      5: { cellWidth: 17, halign: 'right' },
-      6: { cellWidth: 15, halign: 'center', fontStyle: 'bold', valign: 'middle' },
-    },
-    didParseCell(data) {
-      if (data.section === 'body' && data.column.index === 6) {
-        const res = String(data.cell.raw || '').toLowerCase();
-        if (res === 'pass') {
-          data.cell.styles.fillColor = COLORS.passBg;
-          data.cell.styles.textColor = COLORS.passText;
-        } else if (res === 'fail') {
-          data.cell.styles.fillColor = COLORS.failBg;
-          data.cell.styles.textColor = COLORS.failText;
+    autoTable(doc, {
+      startY: y,
+      margin: { left: MARGIN, right: MARGIN, bottom: 19 },
+      tableWidth: CONTENT_W,
+      theme: 'grid',
+      showHead: 'everyPage',
+      head: [
+        ['#', 'Parameter', 'Specification & Limits', 'Instrument', 'Sample Readings', 'Avg', 'Result'],
+      ],
+      body:
+        paramRows.length > 0
+          ? paramRows
+          : [['-', 'No parameter measurements recorded.', '-', '-', '-', '-', '-']],
+      headStyles: CLEAN_HEAD_STYLE,
+      styles: {
+        ...CLEAN_BODY_STYLE,
+        fontSize: 7.7,
+      },
+      alternateRowStyles: {
+        fillColor: COLORS.surface,
+      },
+      columnStyles: {
+        0: { cellWidth: 8, halign: 'center', textColor: COLORS.slate500 },
+        1: { cellWidth: 32, fontStyle: 'bold' },
+        2: { cellWidth: 34 },
+        3: { cellWidth: 23 },
+        4: { cellWidth: 53 },
+        5: { cellWidth: 17, halign: 'right' },
+        6: { cellWidth: 15, halign: 'center', fontStyle: 'bold', valign: 'middle' },
+      },
+      didParseCell(data) {
+        if (data.section === 'body' && data.column.index === 6) {
+          const res = String(data.cell.raw || '').toLowerCase();
+          if (res === 'pass') {
+            data.cell.styles.fillColor = COLORS.passBg;
+            data.cell.styles.textColor = COLORS.passText;
+          } else if (res === 'fail') {
+            data.cell.styles.fillColor = COLORS.failBg;
+            data.cell.styles.textColor = COLORS.failText;
+          }
         }
-      }
-    },
-  });
+      },
+    });
+  }
 
   y = (doc.lastAutoTable?.finalY || y) + 4.5;
 
@@ -752,7 +839,7 @@ export function downloadNcrPdfReport(ncr) {
   const doc = createReportDoc();
 
   let y = drawDocumentHeader(doc, {
-    kicker: 'Qualiflow QMS  |  Non-Conformance Report',
+    kicker: 'ikin QMS  |  Non-Conformance Report',
     title: ncr.title || 'Non-Conformance Report',
     subtitle: `Linked IIR: ${ncr.iirNumber || '-'}  |  Task: ${ncr.taskCode || '-'}`,
     refLabel: 'NCR Reference',
@@ -832,7 +919,7 @@ export function downloadDrnPdfReport(drn) {
   const doc = createReportDoc();
 
   let y = drawDocumentHeader(doc, {
-    kicker: 'Qualiflow QMS  |  Discrepant / Rejection Note',
+    kicker: 'ikin QMS  |  Discrepant / Rejection Note',
     title: (drn.title || 'Material Rejection Note').replace(/^NCR\s*[—-]\s*/i, 'DRN - '),
     subtitle: `Linked NCR: ${drn.ncrNumber || '-'}  |  Linked IIR: ${drn.iirNumber || '-'}  |  Task: ${drn.taskCode || '-'}`,
     refLabel: 'DRN Reference',

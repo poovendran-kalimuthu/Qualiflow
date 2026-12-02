@@ -24,6 +24,8 @@ import {
   Search,
   ShieldAlert,
   SlidersHorizontal,
+  Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import Modal from './Modal.jsx';
@@ -404,9 +406,13 @@ function getCardDetailPairs(task) {
         {
           label: 'Quantity',
           value: d.receivedQty
-            ? `${d.receivedQty} pcs`
+            ? d.lotTotalQty
+              ? `${d.receivedQty} / ${d.lotTotalQty} pcs`
+              : `${d.receivedQty} pcs`
             : d.sampleQty
-              ? `${d.sampleQty} pcs`
+              ? d.lotTotalQty
+                ? `${d.sampleQty} / ${d.lotTotalQty} pcs`
+                : `${d.sampleQty} pcs`
               : '—',
         },
       ];
@@ -418,9 +424,13 @@ function getCardDetailPairs(task) {
       {
         label: 'Quantity',
         value: d.receivedQty
-          ? `${d.receivedQty} pcs`
+          ? d.lotTotalQty
+            ? `${d.receivedQty} / ${d.lotTotalQty} pcs`
+            : `${d.receivedQty} pcs`
           : d.sampleQty
-            ? `${d.sampleQty} pcs`
+            ? d.lotTotalQty
+              ? `${d.sampleQty} / ${d.lotTotalQty} pcs`
+              : `${d.sampleQty} pcs`
             : '—',
       },
     ];
@@ -451,6 +461,34 @@ function getInitials(name = 'U') {
     .join('')
     .slice(0, 2)
     .toUpperCase();
+}
+
+function createEmptySplitRows() {
+  return [
+    { assignedTo: '', assignedToEmail: '', qty: '' },
+    { assignedTo: '', assignedToEmail: '', qty: '' },
+  ];
+}
+
+function distributeQuantityEvenly(total, count) {
+  const n = Math.max(1, count);
+  if (!Number.isFinite(total) || total <= 0) {
+    return Array.from({ length: n }, () => '');
+  }
+  if (Number.isInteger(total)) {
+    const base = Math.floor(total / n);
+    const rem = total % n;
+    return Array.from({ length: n }, (_, idx) => String(base + (idx < rem ? 1 : 0)));
+  }
+  const each = Math.round((total / n) * 100) / 100;
+  let running = 0;
+  return Array.from({ length: n }, (_, idx) => {
+    if (idx === n - 1) {
+      return String(Math.round((total - running) * 100) / 100);
+    }
+    running += each;
+    return String(each);
+  });
 }
 
 export default function TasksPanel({
@@ -487,6 +525,17 @@ export default function TasksPanel({
   const [search, setSearch] = useState('');
   const [openCardMenuId, setOpenCardMenuId] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [splitEnabled, setSplitEnabled] = useState(false);
+  const [splitRows, setSplitRows] = useState(createEmptySplitRows);
+
+  const inspectorSortedUsers = useMemo(() => {
+    return [...users].sort((a, b) => {
+      const aQc = a.role === 'QC Inspector' ? 0 : 1;
+      const bQc = b.role === 'QC Inspector' ? 0 : 1;
+      if (aQc !== bQc) return aQc - bQc;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+  }, [users]);
 
   useEffect(() => {
     if (initialCategory) {
@@ -549,6 +598,8 @@ export default function TasksPanel({
     setSelectedCategory(resolvedCategory);
     setSelectedSubCategory(defaultSub);
     setForm(createEmptyForm(resolvedCategory, defaultSub));
+    setSplitEnabled(false);
+    setSplitRows(createEmptySplitRows());
     setModalError('');
     setModalStep('confirm');
     setModalOpen(true);
@@ -563,6 +614,8 @@ export default function TasksPanel({
         (task.assignedTo && u.name === task.assignedTo)
     );
     setEditingTask(task);
+    setSplitEnabled(false);
+    setSplitRows(createEmptySplitRows());
     setSelectedCategory(resolvedCategory);
     setSelectedSubCategory(resolvedSub);
     setForm({
@@ -608,7 +661,93 @@ export default function TasksPanel({
     }
     setModalError('');
     setForm(createEmptyForm(activeCategoryConfig.id, activeSubCategory));
+    setSplitEnabled(false);
+    setSplitRows(createEmptySplitRows());
     setModalStep('form');
+  }
+
+  const qtyField = activeFormConfig.fields.find(
+    (f) => f.key === 'receivedQty' || f.key === 'sampleQty'
+  );
+  const canSplitQty = !editingTask && Boolean(qtyField);
+  const totalLotQtyNum = qtyField ? Number(form.details?.[qtyField.key] || 0) : 0;
+  const hasValidTotalQty = Number.isFinite(totalLotQtyNum) && totalLotQtyNum > 0;
+  const allocatedSplitQty = splitRows.reduce((sum, row) => {
+    const n = Number(row?.qty || 0);
+    return Number.isFinite(n) && n > 0 ? sum + n : sum;
+  }, 0);
+  const remainingSplitQty = hasValidTotalQty ? totalLotQtyNum - allocatedSplitQty : 0;
+
+  function handleToggleSplitMode(enable) {
+    setModalError('');
+    if (!enable) {
+      setSplitEnabled(false);
+      return;
+    }
+    setSplitEnabled(true);
+    setSplitRows((prev) => {
+      const baseRows = prev.length >= 2 ? prev : createEmptySplitRows();
+      const firstEmail = form.assignedToEmail || baseRows[0]?.assignedToEmail || '';
+      const firstName = form.assignedTo || baseRows[0]?.assignedTo || '';
+      const qtys = hasValidTotalQty
+        ? distributeQuantityEvenly(totalLotQtyNum, baseRows.length)
+        : baseRows.map((r) => r.qty || '');
+      return baseRows.map((row, idx) => ({
+        assignedTo: idx === 0 && !row.assignedTo ? firstName : row.assignedTo,
+        assignedToEmail: idx === 0 && !row.assignedToEmail ? firstEmail : row.assignedToEmail,
+        qty: qtys[idx],
+      }));
+    });
+  }
+
+  function handleEvenSplit() {
+    setModalError('');
+    if (!hasValidTotalQty) {
+      setModalError(`Enter ${qtyField?.label || 'Quantity'} (> 0) above first.`);
+      return;
+    }
+    setSplitRows((prev) => {
+      const qtys = distributeQuantityEvenly(totalLotQtyNum, prev.length);
+      return prev.map((row, idx) => ({ ...row, qty: qtys[idx] }));
+    });
+  }
+
+  function addSplitRow() {
+    setModalError('');
+    setSplitRows((prev) => [
+      ...prev,
+      {
+        assignedTo: '',
+        assignedToEmail: '',
+        qty: remainingSplitQty > 0 ? String(remainingSplitQty) : '',
+      },
+    ]);
+  }
+
+  function removeSplitRow(idx) {
+    setModalError('');
+    setSplitRows((prev) => (prev.length <= 2 ? prev : prev.filter((_, i) => i !== idx)));
+  }
+
+  function updateSplitRowAssignee(idx, nextEmail) {
+    setModalError('');
+    const matched = inspectorSortedUsers.find((u) => u.email === nextEmail);
+    setSplitRows((prev) =>
+      prev.map((row, i) =>
+        i === idx
+          ? {
+              ...row,
+              assignedTo: matched ? matched.name : '',
+              assignedToEmail: matched ? matched.email : '',
+            }
+          : row
+      )
+    );
+  }
+
+  function updateSplitRowQty(idx, value) {
+    setModalError('');
+    setSplitRows((prev) => prev.map((row, i) => (i === idx ? { ...row, qty: value } : row)));
   }
 
   function updateDetailField(key, value) {
@@ -661,6 +800,54 @@ export default function TasksPanel({
             : form.details.partName.trim()
           : form.subCategory;
 
+    let splitPayload = null;
+    if (canSplitQty && splitEnabled) {
+      if (!hasValidTotalQty) {
+        setModalError(`Enter a valid ${qtyField.label} (> 0) before splitting quantities.`);
+        return;
+      }
+      if (splitRows.length < 2) {
+        setModalError('Add at least 2 QC inspectors to split quantities.');
+        return;
+      }
+      const seenAssignees = new Set();
+      let splitSum = 0;
+      const cleanedRows = [];
+      for (let i = 0; i < splitRows.length; i += 1) {
+        const entry = splitRows[i];
+        const cleanEmail = String(entry?.assignedToEmail || '').trim().toLowerCase();
+        const cleanName = String(entry?.assignedTo || '').trim();
+        if (!cleanEmail && !cleanName) {
+          setModalError(`Select a QC inspector for split row #${i + 1}.`);
+          return;
+        }
+        const uniqueKey = cleanEmail || cleanName.toLowerCase();
+        if (seenAssignees.has(uniqueKey)) {
+          setModalError(`Inspector "${cleanName || cleanEmail}" can only appear once.`);
+          return;
+        }
+        seenAssignees.add(uniqueKey);
+        const qtyNum = Number(entry?.qty);
+        if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+          setModalError(`Enter a valid quantity (> 0) for ${cleanName || `row #${i + 1}`}.`);
+          return;
+        }
+        splitSum += qtyNum;
+        cleanedRows.push({
+          assignedTo: cleanName,
+          assignedToEmail: cleanEmail,
+          qty: qtyNum,
+        });
+      }
+      if (Math.abs(splitSum - totalLotQtyNum) > 1e-6) {
+        setModalError(
+          `Split quantities total (${splitSum}) must equal ${qtyField.label} (${totalLotQtyNum}).`
+        );
+        return;
+      }
+      splitPayload = cleanedRows;
+    }
+
     setSubmitting(true);
     try {
       if (editingTask) {
@@ -682,6 +869,7 @@ export default function TasksPanel({
           taskCode: activeFormConfig.showTaskCode ? form.taskCode : '',
           category: activeCategoryConfig.id,
           subCategory: form.subCategory,
+          ...(splitPayload ? { splitAssignments: splitPayload } : {}),
         });
       }
       setEditingTask(null);
@@ -831,12 +1019,35 @@ export default function TasksPanel({
           )}
         </div>
 
-        {(task.subCategory || task.iirNumber) && (
+        {(task.subCategory || task.taskCode) && (
           <div className={`kb-card-subcat-row tone-${getCategoryTone(task.category)}`}>
-            {task.subCategory && (
+            {task.subCategory ? (
               <span className="kb-subcat-label" title={task.subCategory}>
                 <span className="kb-subcat-dot" aria-hidden="true" />
                 <span className="kb-subcat-text">{task.subCategory}</span>
+              </span>
+            ) : (
+              <span />
+            )}
+            {task.taskCode && <span className="kb-code-pill">{task.taskCode}</span>}
+          </div>
+        )}
+
+        <h3 className="kb-card-title" title={task.title}>
+          {task.title}
+        </h3>
+
+        {(task.iirNumber ||
+          task.iirReport?.ncrNumber ||
+          task.iirReport?.drnNumber ||
+          task.splitGroup?.total > 1) && (
+          <div className="kb-card-refs-row">
+            {task.splitGroup?.total > 1 && (
+              <span
+                className="tm-split-badge"
+                title={`Split lot ${task.splitGroup.part} of ${task.splitGroup.total} (${task.splitGroup.totalLotQty} pcs total)`}
+              >
+                Split {task.splitGroup.part}/{task.splitGroup.total}
               </span>
             )}
             {task.iirNumber && (
@@ -850,18 +1061,12 @@ export default function TasksPanel({
               </span>
             )}
             {task.iirReport?.drnNumber && (
-              <span className="tm-drn-badge" title="Deviation / Rejection Note">
+              <span className="tm-drn-badge" title="Discrepant / Rejection Note">
                 {task.iirReport.drnNumber}
               </span>
             )}
           </div>
         )}
-
-        <h3 className="kb-card-title" title={task.title}>
-          {task.title}
-        </h3>
-
-        {task.description && <p className="kb-card-desc">{task.description}</p>}
 
         {detailPairs.length > 0 && (
           <div className="kb-details-box">
@@ -875,43 +1080,36 @@ export default function TasksPanel({
                 </div>
               ))}
             </div>
-            {(assignerLabel || dueDateLabel || iirChecksCount > 0) && (
-              <div className="kb-card-meta-bar">
-                <span>{assignerLabel ? `By ${assignerLabel}` : 'Quality Inspection'}</span>
-                {(iirChecksCount > 0 || dueDateLabel) && (
-                  <span>
-                    {iirChecksCount > 0
-                      ? `${iirChecksCount} param${iirChecksCount === 1 ? '' : 's'}${task.iirReport?.disposition ? ` · ${task.iirReport.disposition}` : ''
-                      }`
-                      : `Due ${dueDateLabel}`}
-                  </span>
-                )}
-              </div>
-            )}
           </div>
         )}
 
-        <div className="kb-progress-block">
-          <div className="kb-progress-header">
-            <span>
-              Progress <strong>{progressCount}/4</strong>
-            </span>
-            <span className="kb-code-pill">{task.taskCode}</span>
-          </div>
-          <div className="kb-progress-segments">
-            {[1, 2, 3, 4].map((step) => (
-              <span
-                key={step}
-                className={`kb-progress-bar ${step <= progressCount
-                  ? `is-filled stage-${colMeta.id.toLowerCase().replace(/\s+/g, '-')}`
-                  : ''
+        <div className="kb-card-bottom">
+          <div className="kb-progress-block">
+            <div className="kb-progress-header">
+              <span>
+                Progress <strong>{progressCount}/4</strong>
+              </span>
+              {(task.iirReport?.disposition || dueDateLabel) && (
+                <span>
+                  {task.iirReport?.disposition || `Due ${dueDateLabel}`}
+                </span>
+              )}
+            </div>
+            <div className="kb-progress-segments">
+              {[1, 2, 3, 4].map((step) => (
+                <span
+                  key={step}
+                  className={`kb-progress-bar ${
+                    step <= progressCount
+                      ? `is-filled stage-${colMeta.id.toLowerCase().replace(/\s+/g, '-')}`
+                      : ''
                   }`}
-              />
-            ))}
+                />
+              ))}
+            </div>
           </div>
-        </div>
 
-        <div className="kb-card-footer">
+          <div className="kb-card-footer">
           <div
             className="kb-assignee"
             title={
@@ -988,6 +1186,7 @@ export default function TasksPanel({
               )
             )}
           </div>
+        </div>
         </div>
       </article>
     );
@@ -1380,44 +1579,226 @@ export default function TasksPanel({
                   </div>
                 ))}
 
-                <div className="auth-field">
-                  <label htmlFor="modal-task-assignee">Assigned To</label>
-                  {users.length > 0 ? (
-                    <CustomSelect
-                      id="modal-task-assignee"
-                      ariaLabel="Assigned To"
-                      value={form.assignedToEmail}
-                      placeholder="Select inspector or engineer"
-                      options={[
-                        { value: '', label: 'Unassigned' },
-                        ...users.map((u) => ({
-                          value: u.email,
-                          label: u.name,
-                          sublabel: u.role,
-                        })),
-                      ]}
-                      onChange={(nextEmail) => {
-                        const matched = users.find((u) => u.email === nextEmail);
-                        setForm({
-                          ...form,
-                          assignedTo: matched ? matched.name : '',
-                          assignedToEmail: matched ? matched.email : '',
-                        });
-                      }}
-                    />
-                  ) : (
-                    <input
-                      id="modal-task-assignee"
-                      type="text"
-                      autoComplete="off"
-                      placeholder="Inspector or Engineer name"
-                      value={form.assignedTo}
-                      onChange={(e) =>
-                        setForm({ ...form, assignedTo: e.target.value, assignedToEmail: '' })
-                      }
-                    />
-                  )}
-                </div>
+                {canSplitQty ? (
+                  <div className="auth-field tm-col-span-2">
+                    <div className="tm-assign-header">
+                      <label htmlFor="modal-task-assignee">
+                        {splitEnabled ? 'Split Quantity Across QC Inspectors' : 'Assigned To'}
+                      </label>
+                      <div className="tm-assign-mode-tabs" role="group" aria-label="Assignment mode">
+                        <button
+                          type="button"
+                          className={`tm-assign-mode-btn ${!splitEnabled ? 'is-active' : ''}`}
+                          onClick={() => handleToggleSplitMode(false)}
+                        >
+                          Single Inspector
+                        </button>
+                        <button
+                          type="button"
+                          className={`tm-assign-mode-btn ${splitEnabled ? 'is-active' : ''}`}
+                          onClick={() => handleToggleSplitMode(true)}
+                        >
+                          <Users size={12} strokeWidth={2} aria-hidden="true" />
+                          <span>Split Qty</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {!splitEnabled ? (
+                      users.length > 0 ? (
+                        <CustomSelect
+                          id="modal-task-assignee"
+                          ariaLabel="Assigned To"
+                          value={form.assignedToEmail}
+                          placeholder="Select inspector or engineer"
+                          options={[
+                            { value: '', label: 'Unassigned' },
+                            ...inspectorSortedUsers.map((u) => ({
+                              value: u.email,
+                              label: u.name,
+                              sublabel: u.role,
+                            })),
+                          ]}
+                          onChange={(nextEmail) => {
+                            const matched = inspectorSortedUsers.find((u) => u.email === nextEmail);
+                            setForm({
+                              ...form,
+                              assignedTo: matched ? matched.name : '',
+                              assignedToEmail: matched ? matched.email : '',
+                            });
+                          }}
+                        />
+                      ) : (
+                        <input
+                          id="modal-task-assignee"
+                          type="text"
+                          autoComplete="off"
+                          placeholder="Inspector or Engineer name"
+                          value={form.assignedTo}
+                          onChange={(e) =>
+                            setForm({ ...form, assignedTo: e.target.value, assignedToEmail: '' })
+                          }
+                        />
+                      )
+                    ) : (
+                      <div className="tm-split-panel">
+                        <div className="tm-split-toolbar">
+                          <span
+                            className={`iir-balance-pill ${
+                              !hasValidTotalQty
+                                ? 'is-warn'
+                                : Math.abs(remainingSplitQty) <= 1e-6
+                                  ? 'is-valid'
+                                  : remainingSplitQty > 0
+                                    ? 'is-warn'
+                                    : 'is-fail'
+                            }`}
+                          >
+                            {!hasValidTotalQty
+                              ? `Enter ${qtyField?.label || 'Quantity'} above first`
+                              : Math.abs(remainingSplitQty) <= 1e-6
+                                ? `Balanced: ${allocatedSplitQty} / ${totalLotQtyNum} pcs`
+                                : remainingSplitQty > 0
+                                  ? `${remainingSplitQty} pcs remaining (Total ${totalLotQtyNum})`
+                                  : `Exceeds total by ${Math.abs(remainingSplitQty)} pcs`}
+                          </span>
+
+                          <div className="tm-split-toolbar-actions">
+                            <button
+                              type="button"
+                              className="btn btn-ghost tm-split-mini-btn"
+                              disabled={!hasValidTotalQty}
+                              onClick={handleEvenSplit}
+                            >
+                              Even Split
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost tm-split-mini-btn"
+                              onClick={addSplitRow}
+                            >
+                              <Plus size={13} strokeWidth={2} aria-hidden="true" />
+                              <span>Add Inspector</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="tm-split-rows">
+                          {splitRows.map((row, idx) => {
+                            const selectedElsewhere = new Set(
+                              splitRows
+                                .filter((_, i) => i !== idx)
+                                .map((r) => r.assignedToEmail)
+                                .filter(Boolean)
+                            );
+                            const rowQtyNum = Number(row.qty || 0);
+                            const sharePct =
+                              hasValidTotalQty && rowQtyNum > 0
+                                ? Math.round((rowQtyNum / totalLotQtyNum) * 100)
+                                : 0;
+
+                            return (
+                              <div key={idx} className="tm-split-row">
+                                <span className="tm-split-index">
+                                  #{String(idx + 1).padStart(2, '0')}
+                                </span>
+
+                                <div className="tm-split-inspector">
+                                  <CustomSelect
+                                    id={`split-assignee-${idx}`}
+                                    ariaLabel={`QC Inspector ${idx + 1}`}
+                                    value={row.assignedToEmail}
+                                    placeholder="Select QC Inspector"
+                                    options={inspectorSortedUsers
+                                      .filter((u) => !selectedElsewhere.has(u.email))
+                                      .map((u) => ({
+                                        value: u.email,
+                                        label: u.name,
+                                        sublabel: u.role,
+                                      }))}
+                                    onChange={(nextEmail) => updateSplitRowAssignee(idx, nextEmail)}
+                                  />
+                                </div>
+
+                                <div className="tm-split-qty-wrap">
+                                  <input
+                                    id={`split-qty-${idx}`}
+                                    type="number"
+                                    min="1"
+                                    max={hasValidTotalQty ? totalLotQtyNum : undefined}
+                                    autoComplete="off"
+                                    aria-label={`Quantity for inspector ${idx + 1}`}
+                                    placeholder="Qty"
+                                    value={row.qty}
+                                    onFocus={(e) => e.currentTarget.select()}
+                                    onChange={(e) => updateSplitRowQty(idx, e.target.value)}
+                                  />
+                                  {sharePct > 0 && (
+                                    <span className="tm-split-pct">{sharePct}%</span>
+                                  )}
+                                </div>
+
+                                <button
+                                  type="button"
+                                  className="iir-row-remove"
+                                  disabled={splitRows.length <= 2}
+                                  aria-label={`Remove split row ${idx + 1}`}
+                                  title={
+                                    splitRows.length <= 2
+                                      ? 'Minimum 2 inspectors required for split'
+                                      : 'Remove inspector'
+                                  }
+                                  onClick={() => removeSplitRow(idx)}
+                                >
+                                  <Trash2 size={14} strokeWidth={1.75} />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="auth-field">
+                    <label htmlFor="modal-task-assignee">Assigned To</label>
+                    {users.length > 0 ? (
+                      <CustomSelect
+                        id="modal-task-assignee"
+                        ariaLabel="Assigned To"
+                        value={form.assignedToEmail}
+                        placeholder="Select inspector or engineer"
+                        options={[
+                          { value: '', label: 'Unassigned' },
+                          ...inspectorSortedUsers.map((u) => ({
+                            value: u.email,
+                            label: u.name,
+                            sublabel: u.role,
+                          })),
+                        ]}
+                        onChange={(nextEmail) => {
+                          const matched = inspectorSortedUsers.find((u) => u.email === nextEmail);
+                          setForm({
+                            ...form,
+                            assignedTo: matched ? matched.name : '',
+                            assignedToEmail: matched ? matched.email : '',
+                          });
+                        }}
+                      />
+                    ) : (
+                      <input
+                        id="modal-task-assignee"
+                        type="text"
+                        autoComplete="off"
+                        placeholder="Inspector or Engineer name"
+                        value={form.assignedTo}
+                        onChange={(e) =>
+                          setForm({ ...form, assignedTo: e.target.value, assignedToEmail: '' })
+                        }
+                      />
+                    )}
+                  </div>
+                )}
 
                 {activeFormConfig.showDueDate && (
                   <div className="auth-field">
@@ -1511,10 +1892,14 @@ export default function TasksPanel({
                       {submitting
                         ? editingTask
                           ? 'Saving Changes...'
-                          : 'Creating Task...'
+                          : canSplitQty && splitEnabled
+                            ? `Creating ${splitRows.length} Split Tasks...`
+                            : 'Creating Task...'
                         : editingTask
                           ? 'Save Changes'
-                          : `Create ${activeCategoryConfig.label} Task`}
+                          : canSplitQty && splitEnabled
+                            ? `Create ${splitRows.length} Split QC Tasks`
+                            : `Create ${activeCategoryConfig.label} Task`}
                     </span>
                   </button>
                 </div>

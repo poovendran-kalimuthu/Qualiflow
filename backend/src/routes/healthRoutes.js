@@ -14,7 +14,7 @@ router.get('/', async (req, res) => {
   const dbStatus = getDBStatus();
   const dbError = getLastDBError();
   res.json({
-    service: 'Qualiflow QMS API',
+    service: 'ikin QMS API',
     status: 'ok',
     database: dbStatus,
     ...(dbError ? { dbError } : {}),

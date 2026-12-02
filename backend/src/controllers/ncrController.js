@@ -273,6 +273,53 @@ export async function reviewNcr(req, res, next) {
       return res.json({ data: ncr });
     }
 
+    if (action === 'approve_to_iir') {
+      if (!hasCapaDetails) {
+        return res.status(400).json({
+          error: 'Please enter CAPA details before moving this NCR to IIR.',
+        });
+      }
+      const clearedLotQty =
+        Number(ncr.receivedQty || 0) > 0
+          ? Number(ncr.receivedQty)
+          : Number(ncr.acceptedQty || 0) + Number(ncr.rejectedQty || 0);
+      ncr.status = 'Approved';
+      ncr.dispositionPath = 'Approved';
+      ncr.managerDecision = 'Approved to IIR & GRN Closed';
+      ncr.grnClosed = true;
+      ncr.grnClosedAt = new Date();
+      ncr.reviewedAt = new Date();
+      ncr.reviewedBy = actorEmail;
+      ncr.reviewedByName = actorName;
+
+      await ncr.save();
+
+      await Task.updateOne(
+        { _id: ncr.taskId },
+        {
+          $set: {
+            status: 'Complete',
+            'iirReport.acceptedQty': clearedLotQty,
+            'iirReport.rejectedQty': 0,
+            'iirReport.disposition': 'Accepted',
+            'iirReport.grnClosed': true,
+            'iirReport.grnClosedAt': ncr.grnClosedAt,
+            'iirReport.reviewedAt': ncr.reviewedAt,
+            'iirReport.reviewedBy': actorEmail,
+            'iirReport.reviewedByName': actorName,
+            ...(ncr.managerNotes
+              ? { 'iirReport.managerReviewNotes': ncr.managerNotes }
+              : { 'iirReport.managerReviewNotes': ncr.managerDecision }),
+            'iirReport.completedAt': ncr.reviewedAt,
+            'iirReport.completedBy': actorEmail,
+            'iirReport.completedByName': actorName,
+          },
+        }
+      );
+
+      return res.json({ data: ncr });
+    }
+
     const nextStatus = NCR_STATUSES.includes(req.body?.status) ? req.body.status : 'Approved';
     const managerDecision = String(req.body?.managerDecision || '').trim();
 

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import ikinNavbarLogo from '../assets/ikin-navbar-logo.png';
 
 function ChevronIcon({ open }) {
   return (
@@ -105,6 +106,7 @@ export default function Navbar({
   activeSection,
   ncrReviewCount = 0,
   drnCount = 0,
+  approvalsCount = 0,
   onSelectSection,
   onSelectTaskCategory,
   onRefresh,
@@ -115,6 +117,7 @@ export default function Navbar({
   const navRef = useRef(null);
 
   const canManageUsers = Boolean(user?.permissions?.users?.view);
+  const canApprove = ['QC Manager', 'Administration'].includes(user?.role);
   const dbConnected = health?.database === 'connected';
 
   useEffect(() => {
@@ -203,14 +206,13 @@ export default function Navbar({
           <button
             type="button"
             className="top-navbar-brand"
+            aria-label="ikin QMS Home"
             onClick={() => {
               setOpenMenu('');
               onSelectSection(canManageUsers ? 'users' : 'tasks');
             }}
           >
-            <span className="top-navbar-wordmark">
-              Qualiflow<span className="top-navbar-dot">.</span>
-            </span>
+            <img src={ikinNavbarLogo} alt="ikin" className="top-navbar-logo" />
           </button>
 
           <span className="top-navbar-vdivider" aria-hidden="true" />
@@ -258,6 +260,60 @@ export default function Navbar({
               <span>DRN Register</span>
               {drnCount > 0 && <span className="sidebar-item-count">{drnCount}</span>}
             </button>
+
+            {canApprove && (
+              <>
+                <button
+                  type="button"
+                  className={`top-nav-link ${activeSection === 'approvals' && !openMenu ? 'is-active' : ''}`}
+                  onClick={() => {
+                    setOpenMenu('');
+                    onSelectSection('approvals');
+                  }}
+                >
+                  <span>Approvals</span>
+                  {approvalsCount > 0 && <span className="nav-badge-count">{approvalsCount}</span>}
+                </button>
+
+                <button
+                  type="button"
+                  className={`top-nav-link ${activeSection === 'traceability' && !openMenu ? 'is-active' : ''}`}
+                  onClick={() => {
+                    setOpenMenu('');
+                    onSelectSection('traceability');
+                  }}
+                >
+                  <span>Traceability</span>
+                </button>
+              </>
+            )}
+
+            {canApprove && (
+              <>
+                <button
+                  type="button"
+                  className={`top-nav-link ${activeSection === 'approvals' && !openMenu ? 'is-active' : ''}`}
+                  onClick={() => {
+                    setOpenMenu('');
+                    onSelectSection('approvals');
+                  }}
+                >
+                  <span>Approvals</span>
+                  {approvalsCount > 0 && <span className="nav-badge-count">{approvalsCount}</span>}
+                </button>
+
+                <button
+                  type="button"
+                  className={`top-nav-link ${activeSection === 'traceability' && !openMenu ? 'is-active' : ''}`}
+                  onClick={() => {
+                    setOpenMenu('');
+                    onSelectSection('traceability');
+                  }}
+                >
+                  <span>Traceability</span>
+                </button>
+              </>
+            )}
 
             {canManageUsers && (
               <>
@@ -368,7 +424,7 @@ export default function Navbar({
               <p className="mega-spotlight-text">
                 {openMenu === 'tasks'
                   ? 'Create Inward, Device, and Vendor-line inspection tasks.'
-                  : 'Manage users, designations, and RBAC roles across Qualiflow.'}
+                  : 'Manage users, designations, and RBAC roles across ikin.'}
               </p>
               <button
                 type="button"

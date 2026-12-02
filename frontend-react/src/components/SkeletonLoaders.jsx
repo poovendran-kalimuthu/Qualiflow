@@ -1,5 +1,5 @@
 export function DefaultLoader({
-  label = 'Loading Qualiflow Workspace...',
+  label = 'Loading ikin Workspace...',
   sublabel = 'Checking session and syncing realtime QMS data',
 }) {
   return (

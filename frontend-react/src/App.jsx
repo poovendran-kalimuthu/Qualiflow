@@ -9,6 +9,8 @@ import Navbar from './components/Navbar.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import TasksPanel from './components/TasksPanel.jsx';
 import TaskIirPage from './components/TaskIirPage.jsx';
+import ApprovalsPanel from './components/ApprovalsPanel.jsx';
+import TraceabilityPanel from './components/TraceabilityPanel.jsx';
 import NcrPanel from './components/NcrPanel.jsx';
 import DrnPanel from './components/DrnPanel.jsx';
 import UsersPanel from './components/UsersPanel.jsx';
@@ -493,7 +495,7 @@ export default function App() {
     pushToast({
       type: 'info',
       title: 'Signed out',
-      message: 'You have logged out of Qualiflow.',
+      message: 'You have logged out of ikin.',
     });
   }
 
@@ -535,7 +537,7 @@ export default function App() {
   if (authChecking) {
     return (
       <DefaultLoader
-        label="Loading Qualiflow QMS..."
+        label="Loading ikin QMS..."
         sublabel="Checking session and syncing workspace configuration"
       />
     );
@@ -557,12 +559,48 @@ export default function App() {
   }
 
   const dbConnected = health.database === 'connected';
+  const canApprove = ['QC Manager', 'Administration'].includes(user?.role);
   const ncrReviewCount = ncrs.filter((item) => item.status === 'Review').length;
   const drnCount = ncrs.filter(
     (item) => Boolean(item.drnNumber) || item.status === 'DRN Issued'
   ).length;
+  const taskReviewCount = tasks.filter((item) => item.status === 'Review').length;
+  const iirToGrnPending = canApprove
+    ? tasks.filter(
+        (item) =>
+          Boolean(item.iirNumber || item.iirReport) &&
+          (item.status === 'Review' || item.status === 'Complete') &&
+          !item.iirReport?.grnClosed
+      ).length
+    : 0;
+  const openGrnNcrs = canApprove ? ncrs.filter((item) => !item.grnClosed).length : 0;
+  const approvalsCount = canApprove ? taskReviewCount + iirToGrnPending + openGrnNcrs : 0;
+
+  function handleReviewNcrMutation(ncrId, body) {
+    return runMutation(
+      () => qmsApi.reviewNcr(ncrId, body),
+      (res) => ({
+        title: `${res?.data?.ncrNumber || 'NCR'} · ${
+          body.action === 'save_capa' ? 'CAPA Saved' : res?.data?.status || 'Updated'
+        }`,
+        message:
+          body.action === 'save_capa'
+            ? 'Saved CAPA details on NCR.'
+            : body.action === 'move_to_drn'
+              ? `Issued ${res?.data?.drnNumber || 'DRN'} and closed GRN.`
+              : body.action === 'approve_to_iir'
+                ? 'Approved NCR back to IIR and closed GRN.'
+                : body.action === 'accept_with_deviation'
+                  ? 'Accepted with Deviation and closed GRN.'
+                  : 'NCR updated and linked GRN closed.',
+      }),
+      true
+    );
+  }
+
   const currentSection =
-    !canManageUsers && (activeSection === 'users' || activeSection === 'rbac')
+    (!canManageUsers && (activeSection === 'users' || activeSection === 'rbac')) ||
+    (!canApprove && (activeSection === 'approvals' || activeSection === 'traceability'))
       ? 'tasks'
       : activeSection;
 
@@ -579,6 +617,7 @@ export default function App() {
         activeSection={navActiveSection}
         ncrReviewCount={ncrReviewCount}
         drnCount={drnCount}
+        approvalsCount={approvalsCount}
         onSelectSection={(sec) => syncRouteState({ section: sec })}
         onSelectTaskCategory={(cat) =>
           syncRouteState({ section: 'tasks', taskCategory: cat })
@@ -600,6 +639,7 @@ export default function App() {
           tasksCount={tasks.length}
           ncrReviewCount={ncrReviewCount}
           drnCount={drnCount}
+          approvalsCount={approvalsCount}
         />
 
         <main className="workspace-main">
@@ -660,10 +700,16 @@ export default function App() {
                 onCreate={(body) =>
                   runMutation(
                     () => qmsApi.createTask(body),
-                    {
-                      title: 'Task created',
-                      message: `Created "${body.title}" under ${body.category}${body.subCategory ? ` · ${body.subCategory}` : ''}.`,
-                    },
+                    (res) =>
+                      res?.isSplitBatch
+                        ? {
+                            title: `Split into ${res.count} QC tasks`,
+                            message: `Created ${res.count} tasks for "${body.title}" across assigned inspectors.`,
+                          }
+                        : {
+                            title: 'Task created',
+                            message: `Created "${body.title}" under ${body.category}${body.subCategory ? ` · ${body.subCategory}` : ''}.`,
+                          },
                     true
                   )
                 }
@@ -787,27 +833,7 @@ export default function App() {
                     taskCategory: selectedTaskCategory,
                   })
                 }
-                onReviewNcr={(ncrId, body) =>
-                  runMutation(
-                    () => qmsApi.reviewNcr(ncrId, body),
-                    (res) => ({
-                      title: `${res?.data?.ncrNumber || 'NCR'} · ${
-                        body.action === 'save_capa'
-                          ? 'CAPA Saved'
-                          : res?.data?.status || 'Updated'
-                      }`,
-                      message:
-                        body.action === 'save_capa'
-                          ? 'Saved CAPA details on NCR.'
-                          : body.action === 'move_to_drn'
-                            ? `Issued ${res?.data?.drnNumber || 'DRN'} and closed GRN.`
-                            : body.action === 'accept_with_deviation'
-                              ? 'Accepted with Deviation and closed GRN.'
-                              : 'NCR updated and linked GRN closed.',
-                    }),
-                    true
-                  )
-                }
+                onReviewNcr={handleReviewNcrMutation}
                 onOpenDrns={() => syncRouteState({ section: 'drns' })}
               />
             </div>
@@ -826,6 +852,123 @@ export default function App() {
                   })
                 }
                 onOpenNcrRegister={() => syncRouteState({ section: 'ncrs' })}
+              />
+            </div>
+          )}
+
+          {currentSection === 'approvals' && canApprove && (
+            <div key="approvals" className="section-transition">
+              <ApprovalsPanel
+                tasks={tasks}
+                ncrs={ncrs}
+                currentUser={user}
+                loading={loading}
+                onOpenIir={(taskItem) =>
+                  syncRouteState({
+                    section: 'task-iir',
+                    taskId: taskItem._id,
+                    taskCategory: selectedTaskCategory,
+                  })
+                }
+                onOpenNcrs={() => syncRouteState({ section: 'ncrs' })}
+                onOpenDrns={() => syncRouteState({ section: 'drns' })}
+                onApproveTask={(taskItem, managerReviewNotes) => {
+                  const hasIirData = Boolean(
+                    taskItem.iirReport &&
+                      (taskItem.iirReport.sampledQty > 0 ||
+                        taskItem.iirReport.checks?.length > 0)
+                  );
+                  if (hasIirData) {
+                    const rpt = taskItem.iirReport;
+                    return runMutation(
+                      () =>
+                        qmsApi.saveTaskIir(taskItem._id, {
+                          action: 'complete',
+                          inspectionDate:
+                            rpt.inspectionDate || new Date().toISOString().slice(0, 10),
+                          sampleCount: rpt.sampleCount || 1,
+                          sampledQty: rpt.sampledQty || 0,
+                          acceptedQty: rpt.acceptedQty || 0,
+                          rejectedQty: rpt.rejectedQty || 0,
+                          disposition: rpt.disposition || 'Accepted',
+                          ncrNumber: rpt.ncrNumber || '',
+                          rejections: rpt.rejections || [],
+                          checks: rpt.checks || [],
+                          remarks: rpt.remarks || '',
+                          managerReviewNotes: managerReviewNotes || '',
+                        }),
+                      {
+                        title: `${taskItem.taskCode} Approved`,
+                        message: `Approved ${taskItem.iirNumber || taskItem.taskCode} and marked Complete.`,
+                      }
+                    );
+                  }
+                  return runMutation(
+                    () => qmsApi.updateTask(taskItem._id, { status: 'Complete' }),
+                    {
+                      title: `${taskItem.taskCode} Approved`,
+                      message: `Marked "${taskItem.title}" Complete.`,
+                    }
+                  );
+                }}
+                onReturnTask={(taskItem, managerReviewNotes) => {
+                  const rpt = taskItem.iirReport || {};
+                  return runMutation(
+                    () =>
+                      qmsApi.saveTaskIir(taskItem._id, {
+                        action: 'return',
+                        inspectionDate:
+                          rpt.inspectionDate || new Date().toISOString().slice(0, 10),
+                        sampleCount: rpt.sampleCount || 1,
+                        sampledQty: rpt.sampledQty || 0,
+                        acceptedQty: rpt.acceptedQty || 0,
+                        rejectedQty: rpt.rejectedQty || 0,
+                        disposition: rpt.disposition || 'Accepted',
+                        ncrNumber: rpt.ncrNumber || '',
+                        rejections: rpt.rejections || [],
+                        checks: rpt.checks || [],
+                        remarks: rpt.remarks || '',
+                        managerReviewNotes: managerReviewNotes || '',
+                      }),
+                    {
+                      title: `${taskItem.taskCode} Returned`,
+                      message: 'Returned task to QC Inspector (In Progress).',
+                    }
+                  );
+                }}
+                onReleaseGrn={(taskItem, managerReviewNotes) =>
+                  runMutation(
+                    () =>
+                      qmsApi.saveTaskIir(taskItem._id, {
+                        action: 'close_grn',
+                        managerReviewNotes: managerReviewNotes || '',
+                      }),
+                    {
+                      title: `${taskItem.iirNumber || taskItem.taskCode} · GRN Closed`,
+                      message: 'Approved IIR and closed GRN successfully.',
+                    }
+                  )
+                }
+                onReviewNcr={handleReviewNcrMutation}
+              />
+            </div>
+          )}
+
+          {currentSection === 'traceability' && canApprove && (
+            <div key="traceability" className="section-transition">
+              <TraceabilityPanel
+                tasks={tasks}
+                ncrs={ncrs}
+                loading={loading}
+                onOpenIir={(taskItem) =>
+                  syncRouteState({
+                    section: 'task-iir',
+                    taskId: taskItem._id,
+                    taskCategory: selectedTaskCategory,
+                  })
+                }
+                onOpenNcrs={() => syncRouteState({ section: 'ncrs' })}
+                onOpenDrns={() => syncRouteState({ section: 'drns' })}
               />
             </div>
           )}

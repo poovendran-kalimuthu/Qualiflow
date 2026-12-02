@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import ikinLogo from '../assets/ikin-logo.png';
 
 const GSI_SCRIPT_SRC = 'https://accounts.google.com/gsi/client';
 
@@ -25,17 +26,9 @@ function GoogleLogo() {
   );
 }
 
-function QualiflowMark() {
+function IkinBrandLogo() {
   return (
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <rect x="2" y="3" width="13" height="4" rx="1.5" fill="#171d4b" />
-      <rect x="2" y="9.5" width="9.5" height="4" rx="1.5" fill="#171d4b" />
-      <path
-        d="M15.5 9.5H19C20.6569 9.5 22 10.8431 22 12.5V21H18V13.5H15.5V9.5Z"
-        fill="#171d4b"
-      />
-      <rect x="9.5" y="15.5" width="5" height="5.5" rx="1.2" fill="#171d4b" />
-    </svg>
+    <img src={ikinLogo} alt="ikin logo" className="auth-brand-logo" />
   );
 }
 
@@ -132,13 +125,13 @@ export default function LoginScreen({
 
   return (
     <main className="auth-screen">
-      <section className="auth-card" aria-label="Log in to Qualiflow">
+      <section className="auth-card" aria-label="Log in to ikin">
         <div className="auth-brand">
-          <QualiflowMark />
-          <span className="auth-brand-name">Qualiflow</span>
+          <IkinBrandLogo />
+          <span className="auth-brand-qms">QMS</span>
         </div>
 
-        <h1 className="auth-title">Log in to Qualiflow</h1>
+        <h1 className="auth-title">Log in to ikin</h1>
         <p className="auth-subtitle">Please log in to access your account.</p>
 
         {error && <div className="auth-error" role="alert">{error}</div>}

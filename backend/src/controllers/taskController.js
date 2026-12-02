@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import {
+  CHECKPOINT_SUBCATEGORIES,
   IirCounter,
   Task,
   TASK_CATEGORIES,
@@ -331,13 +332,6 @@ export async function createTask(req, res, next) {
       return res.status(400).json({ error: 'Task title is required.' });
     }
 
-    const { assignedTo, assignedToEmail } = await resolveAssignee(
-      rawAssignedTo,
-      rawAssignedToEmail
-    );
-    const actorEmail = normalizeEmail(req.user?.email || '');
-    const actorName = String(req.user?.name || actorEmail).trim();
-
     let parsedDueDate;
     if (dueDate) {
       parsedDueDate = new Date(dueDate);
@@ -347,11 +341,120 @@ export async function createTask(req, res, next) {
     }
 
     const rawCode = (req.body?.taskCode || '').trim().toUpperCase();
-    const generatedCode = `TSK-${Date.now().toString().slice(-5)}`;
-    const taskCode = rawCode || generatedCode;
+    const baseCode = rawCode || `TSK-${Date.now().toString().slice(-5)}`;
+    const rawSplits = Array.isArray(req.body?.splitAssignments) ? req.body.splitAssignments : [];
+
+    if (rawSplits.length > 0) {
+      if (rawSplits.length < 2) {
+        return res.status(400).json({
+          error: 'Splitting quantities requires at least 2 inspector allocations.',
+        });
+      }
+
+      const qtyFieldKey = details.receivedQty
+        ? 'receivedQty'
+        : details.sampleQty
+          ? 'sampleQty'
+          : '';
+      const totalLotQty = qtyFieldKey ? Number(details[qtyFieldKey]) : 0;
+      if (!qtyFieldKey || !Number.isFinite(totalLotQty) || totalLotQty <= 0) {
+        return res.status(400).json({
+          error: 'Enter a valid lot quantity (> 0) before splitting across QC inspectors.',
+        });
+      }
+
+      const resolvedSplits = [];
+      const seenKeys = new Set();
+      let splitSum = 0;
+
+      for (let i = 0; i < rawSplits.length; i += 1) {
+        const row = rawSplits[i] || {};
+        const splitAssignee = await resolveAssignee(row.assignedTo || '', row.assignedToEmail || '');
+        if (!isTaskAssigned(splitAssignee)) {
+          return res.status(400).json({
+            error: `Select a QC inspector for split row ${i + 1}.`,
+          });
+        }
+        const uniqueKey = splitAssignee.assignedToEmail || splitAssignee.assignedTo.toLowerCase();
+        if (seenKeys.has(uniqueKey)) {
+          return res.status(400).json({
+            error: `Inspector "${splitAssignee.assignedTo}" cannot be selected more than once in a quantity split.`,
+          });
+        }
+        seenKeys.add(uniqueKey);
+
+        const splitQty = Number(row.qty);
+        if (!Number.isFinite(splitQty) || splitQty <= 0) {
+          return res.status(400).json({
+            error: `Enter a valid quantity (> 0) for ${splitAssignee.assignedTo}.`,
+          });
+        }
+        splitSum += splitQty;
+        resolvedSplits.push({
+          ...splitAssignee,
+          qty: splitQty,
+        });
+      }
+
+      if (Math.abs(splitSum - totalLotQty) > 1e-6) {
+        return res.status(400).json({
+          error: `Split quantities total (${splitSum}) must equal total quantity (${totalLotQty}).`,
+        });
+      }
+
+      const createdTasks = [];
+      for (let i = 0; i < resolvedSplits.length; i += 1) {
+        const entry = resolvedSplits[i];
+        const partNum = i + 1;
+        let candidateCode = `${baseCode}-${partNum}`;
+        const existingCode = await Task.exists({ taskCode: candidateCode });
+        if (existingCode) {
+          candidateCode = `TSK-${Date.now().toString().slice(-5)}-${partNum}`;
+        }
+
+        const created = await Task.create({
+          taskCode: candidateCode,
+          title: derivedTitle,
+          category,
+          subCategory,
+          priority,
+          status: 'To Do',
+          assignedTo: entry.assignedTo,
+          assignedToEmail: entry.assignedToEmail,
+          assignedBy: actorEmail,
+          assignedByName: actorName,
+          dueDate: parsedDueDate,
+          description,
+          details: {
+            ...details,
+            [qtyFieldKey]: String(entry.qty),
+            lotTotalQty: String(totalLotQty),
+          },
+          splitGroup: {
+            batchId: baseCode,
+            part: partNum,
+            total: resolvedSplits.length,
+            totalLotQty,
+          },
+          createdBy: actorEmail,
+        });
+        createdTasks.push(created);
+      }
+
+      return res.status(201).json({
+        data: createdTasks,
+        isSplitBatch: true,
+        count: createdTasks.length,
+      });
+    }
+
+    const { assignedTo, assignedToEmail } = await resolveAssignee(
+      rawAssignedTo,
+      rawAssignedToEmail
+    );
 
     const created = await Task.create({
-      taskCode,
+      taskCode: baseCode,
       title: derivedTitle,
       category,
       subCategory,
@@ -462,7 +565,12 @@ export async function updateTask(req, res, next) {
       if (detailsError) {
         return res.status(400).json({ error: detailsError });
       }
-      existing.details = details;
+      existing.details = {
+        ...details,
+        ...(existing.details?.lotTotalQty
+          ? { lotTotalQty: existing.details.lotTotalQty }
+          : {}),
+      };
     }
 
     await existing.save();
@@ -568,6 +676,45 @@ export async function submitTaskIir(req, res, next) {
       });
     }
 
+    if (req.body?.action === 'close_grn') {
+      if (!['QC Manager', 'Administration'].includes(req.user?.role)) {
+        return res.status(403).json({
+          error: 'Only a QC Manager or Administrator can close GRN for an IIR.',
+        });
+      }
+      const openNcr = await Ncr.findOne({ taskId: existing._id, grnClosed: { $ne: true } });
+      if (openNcr) {
+        return res.status(400).json({
+          error: `Linked ${openNcr.ncrNumber} is still open. Close it via NCR to DRN or Pending NCR to IIR first.`,
+        });
+      }
+      const actorEmail = normalizeEmail(req.user?.email || '');
+      const actorName = String(req.user?.name || actorEmail).trim();
+      if (!existing.iirNumber) {
+        existing.iirNumber = await generateNextIirNumber(existing.acceptedAt || new Date());
+      }
+      const now = new Date();
+      const prevReport = existing.iirReport?.toObject ? existing.iirReport.toObject() : existing.iirReport || {};
+      existing.status = 'Complete';
+      existing.iirReport = {
+        ...prevReport,
+        grnClosed: true,
+        grnClosedAt: now,
+        reviewedAt: prevReport.reviewedAt || now,
+        reviewedBy: prevReport.reviewedBy || actorEmail,
+        reviewedByName: prevReport.reviewedByName || actorName,
+        completedAt: prevReport.completedAt || now,
+        completedBy: prevReport.completedBy || actorEmail,
+        completedByName: prevReport.completedByName || actorName,
+        ...(req.body?.managerReviewNotes
+          ? { managerReviewNotes: String(req.body.managerReviewNotes).trim() }
+          : {}),
+        updatedAt: now,
+      };
+      await existing.save();
+      return res.json({ data: existing });
+    }
+
     if (existing.status === 'Complete') {
       return res.status(400).json({ error: 'This IIR has already been completed.' });
     }
@@ -668,6 +815,12 @@ export async function submitTaskIir(req, res, next) {
         while (rawSamples.length < rowSampleCount) {
           rawSamples.push('');
         }
+        const rawTested = Number(item?.testedQty ?? 0);
+        const rawPassed = Number(item?.passedQty ?? 0);
+        const rawRejected = Number(item?.rejectedQty ?? 0);
+        const testedQty = Number.isFinite(rawTested) && rawTested >= 0 ? rawTested : 0;
+        const passedQty = Number.isFinite(rawPassed) && rawPassed >= 0 ? rawPassed : 0;
+        const rejectedQty = Number.isFinite(rawRejected) && rawRejected >= 0 ? rawRejected : 0;
         const observedSummary =
           rawSamples.filter(Boolean).join(', ') || String(item?.observed || '').trim();
         return {
@@ -679,6 +832,9 @@ export async function submitTaskIir(req, res, next) {
           uom: String(item?.uom || '').trim(),
           sampleCount: rowSampleCount,
           samples: rawSamples,
+          testedQty,
+          passedQty,
+          rejectedQty,
           observed: observedSummary,
           result: VALID_CHECK_RESULTS.includes(item?.result) ? item.result : 'Pass',
         };
@@ -691,6 +847,9 @@ export async function submitTaskIir(req, res, next) {
           item.toleranceMinus ||
           item.instrument ||
           item.uom ||
+          item.testedQty > 0 ||
+          item.passedQty > 0 ||
+          item.rejectedQty > 0 ||
           item.observed ||
           item.samples.some(Boolean)
       );
@@ -752,23 +911,48 @@ export async function submitTaskIir(req, res, next) {
         }
       }
       const isMechanical = existing.subCategory === 'Mechanical components Inward';
-      const invalidCheck = checks.find((c) => {
-        const expectedCount = c.sampleCount || sampleCount;
-        const allSamplesFilled =
-          c.samples.length >= expectedCount &&
-          c.samples.slice(0, expectedCount).every((val) => val.length > 0);
-        if (isMechanical) {
-          return !c.parameter || !c.specification || !c.instrument || !c.uom || !allSamplesFilled;
+      const isCheckpointsMode = CHECKPOINT_SUBCATEGORIES.includes(existing.subCategory);
+
+      if (isCheckpointsMode) {
+        if (checks.length === 0) {
+          return res.status(400).json({
+            error: 'Add at least one check point with Tested QTY, Result, and Passed/Rejected QTY.',
+          });
         }
-        return !c.parameter || !allSamplesFilled;
-      });
-      if (invalidCheck) {
-        const expectedCount = invalidCheck.sampleCount || sampleCount;
-        return res.status(400).json({
-          error: isMechanical
-            ? `For Mechanical IIR, fill Parameter, Required Specification, Instrument, UOM, and all ${expectedCount} sample reading(s).`
-            : `Fill Parameter name and all ${expectedCount} sample reading(s) for every parameter row.`,
+        const invalidCheckpoint = checks.find((c) => {
+          if (!c.parameter) return true;
+          if (c.result === 'N/A') return false;
+          if (!Number.isFinite(c.testedQty) || c.testedQty <= 0) return true;
+          if (hasReceivedLot && c.testedQty > rawReceived) return true;
+          return c.passedQty < 0 || c.rejectedQty < 0 || c.passedQty + c.rejectedQty !== c.testedQty;
         });
+        if (invalidCheckpoint) {
+          return res.status(400).json({
+            error:
+              hasReceivedLot && invalidCheckpoint.testedQty > rawReceived
+                ? `Tested QTY (${invalidCheckpoint.testedQty}) cannot exceed Received Qty (${rawReceived}) on "${invalidCheckpoint.parameter || 'check point'}".`
+                : 'For each check point, enter Check point name, Tested QTY (> 0), Result, and ensure Passed QTY + Rejected QTY equals Tested QTY.',
+          });
+        }
+      } else {
+        const invalidCheck = checks.find((c) => {
+          const expectedCount = c.sampleCount || sampleCount;
+          const allSamplesFilled =
+            c.samples.length >= expectedCount &&
+            c.samples.slice(0, expectedCount).every((val) => val.length > 0);
+          if (isMechanical) {
+            return !c.parameter || !c.specification || !c.instrument || !c.uom || !allSamplesFilled;
+          }
+          return !c.parameter || !allSamplesFilled;
+        });
+        if (invalidCheck) {
+          const expectedCount = invalidCheck.sampleCount || sampleCount;
+          return res.status(400).json({
+            error: isMechanical
+              ? `For Mechanical IIR, fill Parameter, Required Specification, Instrument, UOM, and all ${expectedCount} sample reading(s).`
+              : `Fill Parameter name and all ${expectedCount} sample reading(s) for every parameter row.`,
+          });
+        }
       }
     }
 
@@ -819,6 +1003,9 @@ export async function submitTaskIir(req, res, next) {
       disposition,
       ncrNumber: resolvedNcrNumber,
       ncrId: resolvedNcrId,
+      drnNumber: prevReport.drnNumber || '',
+      grnClosed: Boolean(prevReport.grnClosed),
+      grnClosedAt: prevReport.grnClosedAt || undefined,
       reviewAssignedRole:
         targetAction === 'review' ? 'QC Manager' : prevReport.reviewAssignedRole || '',
       submittedForReviewAt:
