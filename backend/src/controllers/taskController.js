@@ -333,6 +333,9 @@ export async function createTask(req, res, next) {
       return res.status(400).json({ error: 'Task title is required.' });
     }
 
+    const actorEmail = normalizeEmail(req.user?.email || '');
+    const actorName = String(req.user?.name || actorEmail).trim();
+
     let parsedDueDate;
     if (dueDate) {
       parsedDueDate = new Date(dueDate);
