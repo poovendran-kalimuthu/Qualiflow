@@ -12,6 +12,7 @@ import {
   Eye,
   Factory,
   FileCheck2,
+  FileDown,
   Flag,
   Layers,
   Lock,
@@ -28,6 +29,7 @@ import {
 import Modal from './Modal.jsx';
 import CustomSelect from './CustomSelect.jsx';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
+import { downloadIirPdfReport } from '../utils/iirPdfReport.js';
 import {
   canAssignerDeleteTask,
   canUserWorkOnTask,
@@ -709,9 +711,15 @@ export default function TasksPanel({
     const canWork = canUpdate && hasWorkAccess;
     const canEdit = canUpdate && isAssigner;
     const canDelete = canAssignerDeleteTask(task, currentUser);
+    const canDownloadReport = Boolean(task.iirNumber || task.iirReport);
     const isRestricted = isTaskAssigned(task) && !hasWorkAccess;
     const hasMenuActions =
-      canAccept || (canWork && accepted && task.status !== 'Complete') || canEdit || canDelete || (canWork && accepted && Boolean(nextStage));
+      canAccept ||
+      (canWork && accepted && task.status !== 'Complete') ||
+      canDownloadReport ||
+      canEdit ||
+      canDelete ||
+      (canWork && accepted && Boolean(nextStage));
     const assignerLabel = task.assignedByName || task.assignedBy || task.createdBy || '';
 
     return (
@@ -765,7 +773,20 @@ export default function TasksPanel({
                       }}
                     >
                       <ClipboardCheck size={13} strokeWidth={1.75} aria-hidden="true" />
-                      <span>Work / Complete IIR</span>
+                      <span>{task.status === 'Review' ? 'Review IIR' : 'Work / Complete IIR'}</span>
+                    </button>
+                  )}
+                  {canDownloadReport && (
+                    <button
+                      type="button"
+                      className="kb-menu-action-item"
+                      onClick={() => {
+                        setOpenCardMenuId('');
+                        downloadIirPdfReport(task);
+                      }}
+                    >
+                      <FileDown size={13} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Download IIR (PDF)</span>
                     </button>
                   )}
                   {canEdit && (
@@ -821,6 +842,16 @@ export default function TasksPanel({
             {task.iirNumber && (
               <span className="tm-iir-badge" title="Assigned IIR Number">
                 {task.iirNumber}
+              </span>
+            )}
+            {task.iirReport?.ncrNumber && (
+              <span className="tm-ncr-badge" title="Linked Non-Conformance Report">
+                {task.iirReport.ncrNumber}
+              </span>
+            )}
+            {task.iirReport?.drnNumber && (
+              <span className="tm-drn-badge" title="Deviation / Rejection Note">
+                {task.iirReport.drnNumber}
               </span>
             )}
           </div>
@@ -926,10 +957,23 @@ export default function TasksPanel({
                 type="button"
                 className="kb-advance-btn"
                 onClick={() => onOpenIir?.(task)}
-                title="Open QC Workspace to Complete IIR"
+                title={
+                  task.status === 'Review'
+                    ? 'Open QC Manager Review for IIR & NCR'
+                    : 'Open QC Workspace to Complete IIR'
+                }
               >
                 <ClipboardCheck size={12} strokeWidth={1.85} aria-hidden="true" />
-                <span>Complete IIR →</span>
+                <span>{task.status === 'Review' ? 'Review IIR →' : 'Complete IIR →'}</span>
+              </button>
+            ) : task.status === 'Review' ? (
+              <button
+                type="button"
+                className="kb-locked-pill is-pending kb-review-view-btn"
+                onClick={() => onOpenIir?.(task)}
+                title="Submitted for QC Manager review — click to view IIR"
+              >
+                <span>QC Review · View</span>
               </button>
             ) : (
               isRestricted && (

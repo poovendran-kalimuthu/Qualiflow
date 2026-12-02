@@ -28,6 +28,23 @@ function Icon({ name }) {
   };
 
   switch (name) {
+    case 'drns':
+      return (
+        <svg {...common}>
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <path d="M14 2v6h6" />
+          <path d="m10 13 4 4" />
+          <path d="m14 13-4 4" />
+        </svg>
+      );
+    case 'ncrs':
+      return (
+        <svg {...common}>
+          <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+          <line x1="12" y1="9" x2="12" y2="13" />
+          <line x1="12" y1="17" x2="12.01" y2="17" />
+        </svg>
+      );
     case 'tasks':
       return (
         <svg {...common}>
@@ -96,6 +113,8 @@ export default function Sidebar({
   onSignOut,
   usersCount = 0,
   tasksCount = 0,
+  ncrReviewCount = 0,
+  drnCount = 0,
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [usersExpanded, setUsersExpanded] = useState(true);
@@ -170,6 +189,42 @@ export default function Sidebar({
                 ) : (
                   <span className="sidebar-item-count">{tasksCount}</span>
                 )}
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className={`sidebar-item ${activeSection === 'ncrs' ? 'active' : ''}`}
+            onClick={() => handleNavClick('ncrs')}
+            title={collapsed ? 'NCR Register' : undefined}
+          >
+            <span className="sidebar-item-icon">
+              <Icon name="ncrs" />
+            </span>
+            {!collapsed && (
+              <>
+                <span className="sidebar-item-label">NCR Register</span>
+                {ncrReviewCount > 0 && (
+                  <span className="sidebar-item-count is-alert">{ncrReviewCount}</span>
+                )}
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className={`sidebar-item ${activeSection === 'drns' ? 'active' : ''}`}
+            onClick={() => handleNavClick('drns')}
+            title={collapsed ? 'DRN Register' : undefined}
+          >
+            <span className="sidebar-item-icon">
+              <Icon name="drns" />
+            </span>
+            {!collapsed && (
+              <>
+                <span className="sidebar-item-label">DRN Register</span>
+                {drnCount > 0 && <span className="sidebar-item-count">{drnCount}</span>}
               </>
             )}
           </button>

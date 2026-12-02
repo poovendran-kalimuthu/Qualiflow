@@ -9,6 +9,8 @@ import Navbar from './components/Navbar.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import TasksPanel from './components/TasksPanel.jsx';
 import TaskIirPage from './components/TaskIirPage.jsx';
+import NcrPanel from './components/NcrPanel.jsx';
+import DrnPanel from './components/DrnPanel.jsx';
 import UsersPanel from './components/UsersPanel.jsx';
 import RbacMatrixPanel from './components/RbacMatrixPanel.jsx';
 import {
@@ -58,6 +60,7 @@ export default function App() {
 
   const [health, setHealth] = useState({ status: 'checking', database: 'unknown' });
   const [tasks, setTasks] = useState([]);
+  const [ncrs, setNcrs] = useState([]);
   const [users, setUsers] = useState([]);
   const [assignees, setAssignees] = useState([]);
   const [error, setError] = useState('');
@@ -146,17 +149,20 @@ export default function App() {
         setHealth(healthRes);
 
         let tasksRes = null;
+        let ncrsRes = null;
         let usersRes = null;
         let assigneesRes = null;
         if (healthRes.database === 'connected') {
           const taskReq = qmsApi.listTasks();
+          const ncrReq = qmsApi.listNcrs().catch(() => ({ data: [] }));
           const peopleReq = canManageUsers
             ? qmsApi.listUsers()
             : canCreateTasks
               ? qmsApi.listAssignees()
               : Promise.resolve(null);
-          const [tRes, pRes] = await Promise.all([taskReq, peopleReq]);
+          const [tRes, nRes, pRes] = await Promise.all([taskReq, ncrReq, peopleReq]);
           tasksRes = tRes;
+          ncrsRes = nRes;
           if (canManageUsers) {
             usersRes = pRes;
           } else if (canCreateTasks) {
@@ -172,6 +178,9 @@ export default function App() {
 
         if (tasksRes) {
           setTasks(tasksRes.data || []);
+        }
+        if (ncrsRes) {
+          setNcrs(ncrsRes.data || []);
         }
         if (usersRes) {
           setUsers(usersRes.data || []);
@@ -198,10 +207,10 @@ export default function App() {
           if (workspaceLoadIdRef.current !== loadId) return;
         }
         setError(err.message);
-        if (err.status === 503) {
+        if (!err.status || err.apiOffline) {
+          setHealth({ status: 'offline', database: 'unreachable', dbError: err.message });
+        } else if (err.status === 503) {
           setHealth({ status: 'degraded', database: 'disconnected', dbError: err.message });
-        } else if (!err.status) {
-          setHealth({ status: 'offline', database: 'unreachable' });
         }
         if (showRefreshToast) {
           pushToast({
@@ -548,6 +557,10 @@ export default function App() {
   }
 
   const dbConnected = health.database === 'connected';
+  const ncrReviewCount = ncrs.filter((item) => item.status === 'Review').length;
+  const drnCount = ncrs.filter(
+    (item) => Boolean(item.drnNumber) || item.status === 'DRN Issued'
+  ).length;
   const currentSection =
     !canManageUsers && (activeSection === 'users' || activeSection === 'rbac')
       ? 'tasks'
@@ -564,6 +577,8 @@ export default function App() {
         health={health}
         loading={loading}
         activeSection={navActiveSection}
+        ncrReviewCount={ncrReviewCount}
+        drnCount={drnCount}
         onSelectSection={(sec) => syncRouteState({ section: sec })}
         onSelectTaskCategory={(cat) =>
           syncRouteState({ section: 'tasks', taskCategory: cat })
@@ -583,6 +598,8 @@ export default function App() {
           onSignOut={handleSignOut}
           usersCount={users.length}
           tasksCount={tasks.length}
+          ncrReviewCount={ncrReviewCount}
+          drnCount={drnCount}
         />
 
         <main className="workspace-main">
@@ -611,7 +628,10 @@ export default function App() {
           {!loading && !dbConnected && (
             <div className="alert" role="status">
               {health.status === 'offline' || health.database === 'unreachable' ? (
-                <span>API server is temporarily unreachable. Retrying connection automatically…</span>
+                <span>
+                  API server is not responding on <code>http://localhost:5000</code>. Start both API
+                  and frontend with <code>npm run dev</code>. Retrying automatically…
+                </span>
               ) : (
                 <>
                   MongoDB is currently <strong>{health.database}</strong>.{' '}
@@ -712,26 +732,100 @@ export default function App() {
                       : `Accepted ${taskItem.taskCode}. You can now complete the IIR.`,
                   }))
                 }
+                onOpenNcrs={() => syncRouteState({ section: 'ncrs' })}
                 onSaveIir={(taskId, body) =>
                   runMutation(
                     () => qmsApi.saveTaskIir(taskId, body),
-                    {
-                      title:
-                        body.action === 'complete'
-                          ? 'IIR Completed'
-                          : body.action === 'review'
-                            ? 'Sent to Review'
-                            : 'IIR Draft Saved',
-                      message:
-                        body.action === 'complete'
-                          ? 'Inspection report completed and task marked Complete.'
-                          : body.action === 'review'
-                            ? 'Inspection report submitted for review.'
-                            : 'Saved inspection progress to task.',
+                    (res) => {
+                      const createdNcrNum = res?.ncr?.ncrNumber;
+                      if (res?.data?.status === 'Complete') {
+                        return {
+                          title: 'IIR Approved & Completed',
+                          message: createdNcrNum
+                            ? `Completed IIR and approved ${createdNcrNum}.`
+                            : 'Inspection report approved and marked Complete.',
+                        };
+                      }
+                      if (res?.data?.status === 'Review') {
+                        return {
+                          title: createdNcrNum
+                            ? `NCR ${createdNcrNum} Created · Sent to Review`
+                            : 'Sent to QC Manager Review',
+                          message: createdNcrNum
+                            ? `Created ${createdNcrNum} for rejected qty and routed IIR + NCR to QC Manager review.`
+                            : 'Inspection report submitted for QC Manager review.',
+                        };
+                      }
+                      if (body.action === 'return') {
+                        return {
+                          title: 'Returned to Inspector',
+                          message: 'Inspection report returned to In Progress for revision.',
+                        };
+                      }
+                      return {
+                        title: 'IIR Draft Saved',
+                        message: 'Saved inspection progress to task.',
+                      };
                     },
                     true
                   )
                 }
+              />
+            </div>
+          )}
+
+          {currentSection === 'ncrs' && (
+            <div key="ncrs" className="section-transition">
+              <NcrPanel
+                items={ncrs}
+                currentUser={user}
+                loading={loading}
+                onOpenLinkedIir={(linkedTaskId) =>
+                  syncRouteState({
+                    section: 'task-iir',
+                    taskId: linkedTaskId,
+                    taskCategory: selectedTaskCategory,
+                  })
+                }
+                onReviewNcr={(ncrId, body) =>
+                  runMutation(
+                    () => qmsApi.reviewNcr(ncrId, body),
+                    (res) => ({
+                      title: `${res?.data?.ncrNumber || 'NCR'} · ${
+                        body.action === 'save_capa'
+                          ? 'CAPA Saved'
+                          : res?.data?.status || 'Updated'
+                      }`,
+                      message:
+                        body.action === 'save_capa'
+                          ? 'Saved CAPA details on NCR.'
+                          : body.action === 'move_to_drn'
+                            ? `Issued ${res?.data?.drnNumber || 'DRN'} and closed GRN.`
+                            : body.action === 'accept_with_deviation'
+                              ? 'Accepted with Deviation and closed GRN.'
+                              : 'NCR updated and linked GRN closed.',
+                    }),
+                    true
+                  )
+                }
+                onOpenDrns={() => syncRouteState({ section: 'drns' })}
+              />
+            </div>
+          )}
+
+          {currentSection === 'drns' && (
+            <div key="drns" className="section-transition">
+              <DrnPanel
+                items={ncrs}
+                loading={loading}
+                onOpenLinkedIir={(linkedTaskId) =>
+                  syncRouteState({
+                    section: 'task-iir',
+                    taskId: linkedTaskId,
+                    taskCategory: selectedTaskCategory,
+                  })
+                }
+                onOpenNcrRegister={() => syncRouteState({ section: 'ncrs' })}
               />
             </div>
           )}

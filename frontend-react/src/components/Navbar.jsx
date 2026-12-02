@@ -103,6 +103,8 @@ export default function Navbar({
   health,
   loading,
   activeSection,
+  ncrReviewCount = 0,
+  drnCount = 0,
   onSelectSection,
   onSelectTaskCategory,
   onRefresh,
@@ -231,6 +233,30 @@ export default function Navbar({
             >
               <span>Task Manager</span>
               <ChevronIcon open={openMenu === 'tasks'} />
+            </button>
+
+            <button
+              type="button"
+              className={`top-nav-link ${activeSection === 'ncrs' && !openMenu ? 'is-active' : ''}`}
+              onClick={() => {
+                setOpenMenu('');
+                onSelectSection('ncrs');
+              }}
+            >
+              <span>NCR Register</span>
+              {ncrReviewCount > 0 && <span className="nav-badge-count">{ncrReviewCount}</span>}
+            </button>
+
+            <button
+              type="button"
+              className={`top-nav-link ${activeSection === 'drns' && !openMenu ? 'is-active' : ''}`}
+              onClick={() => {
+                setOpenMenu('');
+                onSelectSection('drns');
+              }}
+            >
+              <span>DRN Register</span>
+              {drnCount > 0 && <span className="sidebar-item-count">{drnCount}</span>}
             </button>
 
             {canManageUsers && (

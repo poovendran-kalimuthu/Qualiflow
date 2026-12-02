@@ -24,22 +24,31 @@ const RETRYABLE_GET_STATUSES = new Set([500, 502, 503, 504]);
 async function request(path, options = {}, retryCount = 0) {
   const token = getStoredToken();
   const method = String(options.method || 'GET').toUpperCase();
-  const response = await fetch(`${API_BASE}${path}`, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(options.headers || {}),
-    },
-    ...options,
-  });
+  let response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(options.headers || {}),
+      },
+      ...options,
+    });
+  } catch (networkErr) {
+    if (method === 'GET' && retryCount < 1) {
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      return request(path, options, retryCount + 1);
+    }
+    throw networkErr;
+  }
 
   if (
     !response.ok &&
     method === 'GET' &&
-    retryCount < 2 &&
+    retryCount < 1 &&
     RETRYABLE_GET_STATUSES.has(response.status)
   ) {
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await new Promise((resolve) => setTimeout(resolve, 900));
     return request(path, options, retryCount + 1);
   }
 
@@ -60,6 +69,7 @@ async function request(path, options = {}, retryCount = 0) {
     const detail = Array.isArray(payload.details) ? ` (${payload.details.join(', ')})` : '';
     const err = new Error((payload.error || `Request failed (${response.status})`) + detail);
     err.status = response.status;
+    err.apiOffline = Boolean(payload.apiOffline);
     throw err;
   }
   return payload;
@@ -104,4 +114,11 @@ export const qmsApi = {
     request(`/tasks/${id}/iir`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteTask: (id) =>
     request(`/tasks/${id}`, { method: 'DELETE' }),
+
+  listNcrs: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/ncrs${qs ? `?${qs}` : ''}`);
+  },
+  reviewNcr: (id, body) =>
+    request(`/ncrs/${id}/review`, { method: 'PATCH', body: JSON.stringify(body) }),
 };

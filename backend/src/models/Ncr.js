@@ -1,0 +1,98 @@
+import mongoose from 'mongoose';
+
+export const NCR_STATUSES = [
+  'Review',
+  'DRN Issued',
+  'Accepted with Deviation',
+  'Approved',
+  'Closed',
+];
+
+const ncrSchema = new mongoose.Schema(
+  {
+    ncrNumber: {
+      type: String,
+      required: true,
+      unique: true,
+      trim: true,
+      index: true,
+    },
+    taskId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Task',
+      required: true,
+      index: true,
+    },
+    taskCode: { type: String, default: '', trim: true },
+    iirNumber: { type: String, default: '', trim: true },
+    title: { type: String, required: true, trim: true },
+    category: { type: String, default: '', trim: true },
+    subCategory: { type: String, default: '', trim: true },
+    partName: { type: String, default: '', trim: true },
+    partNumber: { type: String, default: '', trim: true },
+    vendorName: { type: String, default: '', trim: true },
+    grnNumber: { type: String, default: '', trim: true },
+    receivedQty: { type: Number, default: 0 },
+    sampledQty: { type: Number, default: 0 },
+    acceptedQty: { type: Number, default: 0 },
+    rejectedQty: { type: Number, default: 0 },
+    rejections: [
+      {
+        qty: { type: Number, default: 0 },
+        reason: { type: String, default: '', trim: true },
+      },
+    ],
+    remarks: { type: String, default: '', trim: true },
+    status: {
+      type: String,
+      enum: NCR_STATUSES,
+      default: 'Review',
+    },
+    assignedToRole: { type: String, default: 'QC Manager', trim: true },
+    assignedToEmail: { type: String, default: '', trim: true, lowercase: true },
+    assignedToName: { type: String, default: '', trim: true },
+    createdBy: { type: String, default: '', trim: true, lowercase: true },
+    createdByName: { type: String, default: '', trim: true },
+    reviewedAt: { type: Date, default: null },
+    reviewedBy: { type: String, default: '', trim: true, lowercase: true },
+    reviewedByName: { type: String, default: '', trim: true },
+    managerDecision: { type: String, default: '', trim: true },
+    managerNotes: { type: String, default: '', trim: true },
+    capa: {
+      type: new mongoose.Schema(
+        {
+          rootCause: { type: String, default: '', trim: true },
+          correctiveAction: { type: String, default: '', trim: true },
+          preventiveAction: { type: String, default: '', trim: true },
+          addedBy: { type: String, default: '', trim: true },
+          addedByName: { type: String, default: '', trim: true },
+          addedAt: { type: Date },
+        },
+        { _id: false }
+      ),
+      default: () => ({}),
+    },
+    dispositionPath: {
+      type: String,
+      enum: ['', 'DRN', 'Accepted with Deviation', 'Approved'],
+      default: '',
+    },
+    drnNumber: { type: String, default: '', trim: true, index: true },
+    deviationRef: { type: String, default: '', trim: true },
+    grnClosed: { type: Boolean, default: false },
+    grnClosedAt: { type: Date, default: null },
+  },
+  {
+    timestamps: true,
+  }
+);
+
+export const Ncr = mongoose.model('Ncr', ncrSchema);
+
+const counterSchema = new mongoose.Schema({
+  _id: { type: String, required: true },
+  seq: { type: Number, default: 0 },
+});
+
+export const NcrCounter = mongoose.model('NcrCounter', counterSchema);
+export const DrnCounter = mongoose.model('DrnCounter', counterSchema);

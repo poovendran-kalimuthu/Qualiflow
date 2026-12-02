@@ -1,6 +1,8 @@
 export const ROUTE_PATHS = {
   login: '/login',
   tasks: '/tasks',
+  ncrs: '/ncrs',
+  drns: '/drns',
   users: '/users',
   rbac: '/users/roles',
   profile: '/account',
@@ -35,6 +37,8 @@ export function parseAppRoute(
     section = 'task-iir';
     taskId = decodeURIComponent(iirMatch[1]);
   } else if (cleanPath === '/tasks') section = 'tasks';
+  else if (cleanPath === '/ncrs') section = 'ncrs';
+  else if (cleanPath === '/drns') section = 'drns';
   else if (cleanPath === '/users') section = 'users';
   else if (cleanPath === '/users/roles' || cleanPath === '/rbac') section = 'rbac';
   else if (cleanPath === '/account' || cleanPath === '/profile') section = 'profile';
@@ -97,6 +101,10 @@ export function getPageTitle(section, taskCategory = '') {
         : 'Task Manager — Qualiflow QMS';
     case 'task-iir':
       return 'Inspection Report (IIR) — Qualiflow QMS';
+    case 'ncrs':
+      return 'NCR Register — Qualiflow QMS';
+    case 'drns':
+      return 'DRN Register — Qualiflow QMS';
     case 'users':
       return 'User Management — Qualiflow QMS';
     case 'rbac':

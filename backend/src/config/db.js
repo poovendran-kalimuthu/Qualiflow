@@ -120,8 +120,11 @@ export async function connectDB(
         socketTimeoutMS: 45000,
         heartbeatFrequencyMS: 10000,
         maxPoolSize: 10,
-        minPoolSize: 1,
+        minPoolSize: 0,
+        maxIdleTimeMS: 60000,
+        family: 4,
         retryWrites: true,
+        retryReads: true,
       });
       lastDBError = '';
       reconnectAttempt = 0;

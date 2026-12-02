@@ -131,10 +131,33 @@ const taskSchema = new mongoose.Schema(
         {
           inspectionDate: { type: String, default: '' },
           sampleCount: { type: Number, default: 1 },
+          receivedQty: { type: Number, default: 0 },
           sampledQty: { type: Number, default: 0 },
           acceptedQty: { type: Number, default: 0 },
           rejectedQty: { type: Number, default: 0 },
           disposition: { type: String, default: 'Accepted' },
+          ncrNumber: { type: String, default: '', trim: true },
+          ncrId: { type: mongoose.Schema.Types.ObjectId, ref: 'Ncr', default: null },
+          drnNumber: { type: String, default: '', trim: true },
+          grnClosed: { type: Boolean, default: false },
+          grnClosedAt: { type: Date },
+          reviewAssignedRole: { type: String, default: '', trim: true },
+          submittedForReviewAt: { type: Date },
+          submittedForReviewBy: { type: String, default: '', trim: true },
+          submittedForReviewByName: { type: String, default: '', trim: true },
+          inspectorCompletedAt: { type: Date },
+          inspectorCompletedBy: { type: String, default: '', trim: true },
+          inspectorCompletedByName: { type: String, default: '', trim: true },
+          managerReviewNotes: { type: String, default: '', trim: true },
+          reviewedAt: { type: Date },
+          reviewedBy: { type: String, default: '', trim: true },
+          reviewedByName: { type: String, default: '', trim: true },
+          rejections: [
+            {
+              qty: { type: Number, default: 0 },
+              reason: { type: String, default: '', trim: true },
+            },
+          ],
           checks: [
             {
               parameter: { type: String, default: '', trim: true },

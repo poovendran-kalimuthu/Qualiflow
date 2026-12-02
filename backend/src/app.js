@@ -5,6 +5,7 @@ import { requireAuth } from './middleware/auth.js';
 import authRoutes from './routes/authRoutes.js';
 import userRoutes from './routes/userRoutes.js';
 import taskRoutes from './routes/taskRoutes.js';
+import ncrRoutes from './routes/ncrRoutes.js';
 import healthRoutes from './routes/healthRoutes.js';
 
 const app = express();
@@ -39,6 +40,7 @@ app.use('/api/health', healthRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/users', requireAuth, userRoutes);
 app.use('/api/tasks', requireAuth, taskRoutes);
+app.use('/api/ncrs', requireAuth, ncrRoutes);
 
 app.use((req, res) => {
   res.status(404).json({ error: `Route not found: ${req.method} ${req.originalUrl}` });

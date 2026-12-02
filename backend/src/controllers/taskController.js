@@ -6,8 +6,10 @@ import {
   TASK_STATUSES,
   TASK_SUBCATEGORIES_BY_CATEGORY,
 } from '../models/Task.js';
+import { Ncr } from '../models/Ncr.js';
 import { User } from '../models/User.js';
 import { normalizeEmail, resolveUserRole } from '../config/rbac.js';
+import { createOrUpdateNcrForTask } from './ncrController.js';
 
 function getFinancialYearCode(date = new Date()) {
   const month = date.getMonth();
@@ -88,6 +90,9 @@ function isTaskAccepted(task) {
 
 function canUserWorkOnTask(task, user) {
   if (!task || !user) return false;
+  if (task.status === 'Review') {
+    return user.role === 'QC Manager' || user.role === 'Administration';
+  }
   if (!isTaskAssigned(task)) return true;
 
   return isTaskAssignee(task, user) || isTaskAssigner(task, user);
@@ -567,31 +572,79 @@ export async function submitTaskIir(req, res, next) {
       return res.status(400).json({ error: 'This IIR has already been completed.' });
     }
 
-    const action = ['draft', 'review', 'complete'].includes(req.body?.action)
+    const action = ['draft', 'review', 'complete', 'return'].includes(req.body?.action)
       ? req.body.action
-      : 'complete';
+      : 'review';
+    const isManagerOrAdmin = ['QC Manager', 'Administration'].includes(req.user?.role);
+    const targetAction = action === 'complete' && !isManagerOrAdmin ? 'review' : action;
+
+    if (targetAction === 'complete' && !isManagerOrAdmin) {
+      return res.status(403).json({
+        error: 'Only a QC Manager or Administrator can complete final IIR approval.',
+      });
+    }
 
     const inspectionDate = String(
       req.body?.inspectionDate || new Date().toISOString().slice(0, 10)
     ).trim();
-    const sampledQty = Number(req.body?.sampledQty ?? 0);
-    const acceptedQty = Number(req.body?.acceptedQty ?? 0);
-    const rejectedQty = Number(req.body?.rejectedQty ?? 0);
+    const rawSampledInput = req.body?.sampledQty;
+    const rawAcceptedInput = req.body?.acceptedQty;
+    const sampledQty =
+      rawSampledInput === '' || rawSampledInput === undefined || rawSampledInput === null
+        ? 0
+        : Number(rawSampledInput);
+    const acceptedQty =
+      rawAcceptedInput === '' || rawAcceptedInput === undefined || rawAcceptedInput === null
+        ? 0
+        : Number(rawAcceptedInput);
     const disposition = VALID_IIR_DISPOSITIONS.includes(req.body?.disposition)
       ? req.body.disposition
       : 'Accepted';
+    const ncrNumber = String(req.body?.ncrNumber || '').trim();
     const remarks = String(req.body?.remarks || '').trim();
+    const managerReviewNotes = String(req.body?.managerReviewNotes || '').trim();
 
     if (
       !Number.isFinite(sampledQty) ||
       !Number.isFinite(acceptedQty) ||
-      !Number.isFinite(rejectedQty) ||
       sampledQty < 0 ||
-      acceptedQty < 0 ||
-      rejectedQty < 0
+      acceptedQty < 0
     ) {
       return res.status(400).json({ error: 'Quantities must be valid non-negative numbers.' });
     }
+
+    const rawReceived = Number(existing.details?.receivedQty || existing.details?.sampleQty || 0);
+    const hasReceivedLot = Number.isFinite(rawReceived) && rawReceived > 0;
+    const receivedQty = hasReceivedLot ? rawReceived : Math.max(0, sampledQty);
+    const hasAcceptedEntry =
+      rawAcceptedInput !== '' && rawAcceptedInput !== undefined && rawAcceptedInput !== null;
+    const effectiveAcceptedQty = Math.max(0, acceptedQty);
+    const effectiveRejectedQty = hasReceivedLot
+      ? hasAcceptedEntry
+        ? Math.max(0, rawReceived - effectiveAcceptedQty)
+        : 0
+      : hasAcceptedEntry
+        ? Math.max(0, sampledQty - effectiveAcceptedQty)
+        : 0;
+
+    const rawRejections = Array.isArray(req.body?.rejections) ? req.body.rejections : [];
+    const rejections = [];
+    for (let i = 0; i < rawRejections.length; i += 1) {
+      const item = rawRejections[i] || {};
+      const rawQty = String(item?.qty ?? '').trim();
+      const qtyNum = rawQty === '' ? 0 : Number(rawQty);
+      const reason = String(item?.reason || '').trim();
+      if (!Number.isFinite(qtyNum) || qtyNum < 0) {
+        return res.status(400).json({
+          error: `Rejection row ${i + 1} quantity must be a valid non-negative number.`,
+        });
+      }
+      if (qtyNum > 0 || reason) {
+        rejections.push({ qty: qtyNum, reason });
+      }
+    }
+
+    const rejectionBreakdownTotal = rejections.reduce((sum, item) => sum + item.qty, 0);
 
     const rawSampleCount = Number(req.body?.sampleCount ?? 1);
     const sampleCount = Number.isFinite(rawSampleCount)
@@ -642,16 +695,61 @@ export async function submitTaskIir(req, res, next) {
           item.samples.some(Boolean)
       );
 
-    if (action === 'complete') {
-      if (sampledQty <= 0) {
+    if (targetAction === 'review' || targetAction === 'complete') {
+      if (
+        rawSampledInput === '' ||
+        rawSampledInput === undefined ||
+        rawSampledInput === null ||
+        sampledQty <= 0
+      ) {
         return res
           .status(400)
-          .json({ error: 'Sampled / Inspected quantity must be greater than 0 to complete IIR.' });
+          .json({ error: 'Enter Sampled Qty manually (> 0) before submitting IIR.' });
       }
-      if (acceptedQty + rejectedQty !== sampledQty) {
+      if (!hasAcceptedEntry) {
+        return res
+          .status(400)
+          .json({ error: 'Enter Accepted Qty manually before submitting IIR.' });
+      }
+      if (hasReceivedLot && sampledQty > rawReceived) {
         return res.status(400).json({
-          error: 'Accepted Qty + Rejected Qty must equal Sampled Quantity.',
+          error: `Sampled Qty (${sampledQty}) cannot exceed Received Qty (${rawReceived}).`,
         });
+      }
+      if (hasReceivedLot && effectiveAcceptedQty > rawReceived) {
+        return res.status(400).json({
+          error: `Accepted Qty (${effectiveAcceptedQty}) cannot exceed Received Qty (${rawReceived}).`,
+        });
+      }
+      if (!hasReceivedLot && effectiveAcceptedQty > sampledQty) {
+        return res.status(400).json({
+          error: `Accepted Qty (${effectiveAcceptedQty}) cannot exceed Sampled Qty (${sampledQty}).`,
+        });
+      }
+      for (let i = 0; i < rejections.length; i += 1) {
+        const rejRow = rejections[i];
+        if (rejRow.qty > 0 && !rejRow.reason) {
+          return res.status(400).json({
+            error: `Enter Reason for Rejection on rejection row ${i + 1} (Qty ${rejRow.qty}).`,
+          });
+        }
+        if (rejRow.reason && rejRow.qty <= 0) {
+          return res.status(400).json({
+            error: `Enter a rejected quantity greater than 0 for "${rejRow.reason}".`,
+          });
+        }
+      }
+      if (effectiveRejectedQty > 0) {
+        if (rejections.length === 0) {
+          return res.status(400).json({
+            error: `Enter the reason(s) for the ${effectiveRejectedQty} rejected quantity in the Summary before submitting.`,
+          });
+        }
+        if (rejectionBreakdownTotal !== effectiveRejectedQty) {
+          return res.status(400).json({
+            error: `Rejection breakdown total (${rejectionBreakdownTotal}) must equal Rejected Qty (${effectiveRejectedQty}).`,
+          });
+        }
       }
       const isMechanical = existing.subCategory === 'Mechanical components Inward';
       const invalidCheck = checks.find((c) => {
@@ -677,25 +775,6 @@ export async function submitTaskIir(req, res, next) {
     const actorEmail = normalizeEmail(req.user?.email || '');
     const actorName = String(req.user?.name || actorEmail).trim();
 
-    existing.iirReport = {
-      inspectionDate,
-      sampleCount,
-      sampledQty,
-      acceptedQty,
-      rejectedQty,
-      disposition,
-      checks,
-      remarks,
-      updatedAt: new Date(),
-      ...(action === 'complete'
-        ? {
-            completedAt: new Date(),
-            completedBy: actorEmail,
-            completedByName: actorName,
-          }
-        : {}),
-    };
-
     if (isTaskAssignee(existing, req.user) && !existing.acceptedAt) {
       existing.acceptedAt = new Date();
       existing.acceptedBy = actorEmail;
@@ -706,16 +785,116 @@ export async function submitTaskIir(req, res, next) {
       existing.iirNumber = await generateNextIirNumber(existing.acceptedAt || new Date());
     }
 
-    if (action === 'complete') {
+    let createdNcr = null;
+    let resolvedNcrNumber = ncrNumber || existing.iirReport?.ncrNumber || '';
+    let resolvedNcrId = existing.iirReport?.ncrId || null;
+
+    if (
+      (targetAction === 'review' || targetAction === 'complete') &&
+      effectiveRejectedQty > 0
+    ) {
+      createdNcr = await createOrUpdateNcrForTask({
+        task: existing,
+        receivedQty,
+        sampledQty,
+        acceptedQty: effectiveAcceptedQty,
+        rejectedQty: effectiveRejectedQty,
+        rejections,
+        remarks,
+        actorEmail,
+        actorName,
+      });
+      resolvedNcrNumber = createdNcr.ncrNumber;
+      resolvedNcrId = createdNcr._id;
+    }
+
+    const prevReport = existing.iirReport || {};
+    existing.iirReport = {
+      inspectionDate,
+      sampleCount,
+      receivedQty,
+      sampledQty,
+      acceptedQty: effectiveAcceptedQty,
+      rejectedQty: effectiveRejectedQty,
+      disposition,
+      ncrNumber: resolvedNcrNumber,
+      ncrId: resolvedNcrId,
+      reviewAssignedRole:
+        targetAction === 'review' ? 'QC Manager' : prevReport.reviewAssignedRole || '',
+      submittedForReviewAt:
+        targetAction === 'review' ? new Date() : prevReport.submittedForReviewAt || undefined,
+      submittedForReviewBy:
+        targetAction === 'review' ? actorEmail : prevReport.submittedForReviewBy || '',
+      submittedForReviewByName:
+        targetAction === 'review' ? actorName : prevReport.submittedForReviewByName || '',
+      inspectorCompletedAt:
+        targetAction === 'review'
+          ? new Date()
+          : prevReport.inspectorCompletedAt || (targetAction === 'complete' ? new Date() : undefined),
+      inspectorCompletedBy:
+        targetAction === 'review'
+          ? actorEmail
+          : prevReport.inspectorCompletedBy || (targetAction === 'complete' ? actorEmail : ''),
+      inspectorCompletedByName:
+        targetAction === 'review'
+          ? actorName
+          : prevReport.inspectorCompletedByName || (targetAction === 'complete' ? actorName : ''),
+      managerReviewNotes:
+        targetAction === 'complete' || targetAction === 'return'
+          ? managerReviewNotes
+          : prevReport.managerReviewNotes || '',
+      reviewedAt:
+        targetAction === 'complete' || targetAction === 'return'
+          ? new Date()
+          : prevReport.reviewedAt || undefined,
+      reviewedBy:
+        targetAction === 'complete' || targetAction === 'return'
+          ? actorEmail
+          : prevReport.reviewedBy || '',
+      reviewedByName:
+        targetAction === 'complete' || targetAction === 'return'
+          ? actorName
+          : prevReport.reviewedByName || '',
+      rejections,
+      checks,
+      remarks,
+      updatedAt: new Date(),
+      ...(targetAction === 'complete'
+        ? {
+            completedAt: new Date(),
+            completedBy: actorEmail,
+            completedByName: actorName,
+          }
+        : {}),
+    };
+
+    if (targetAction === 'complete') {
       existing.status = 'Complete';
-    } else if (action === 'review') {
+      await Ncr.updateMany(
+        { taskId: existing._id, status: 'Review' },
+        {
+          $set: {
+            status: 'Approved',
+            reviewedAt: new Date(),
+            reviewedBy: actorEmail,
+            reviewedByName: actorName,
+            ...(managerReviewNotes ? { managerNotes: managerReviewNotes } : {}),
+          },
+        }
+      );
+      if (createdNcr) {
+        createdNcr.status = 'Approved';
+      }
+    } else if (targetAction === 'review') {
       existing.status = 'Review';
+    } else if (targetAction === 'return') {
+      existing.status = 'In Progress';
     } else if (existing.status === 'To Do') {
       existing.status = 'In Progress';
     }
 
     await existing.save();
-    return res.json({ data: existing });
+    return res.json({ data: existing, ...(createdNcr ? { ncr: createdNcr } : {}) });
   } catch (error) {
     return next(error);
   }

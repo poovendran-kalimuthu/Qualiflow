@@ -31,6 +31,9 @@ export function isTaskAccepted(task) {
 
 export function canUserWorkOnTask(task, currentUser) {
   if (!task || !currentUser) return false;
+  if (task.status === 'Review') {
+    return currentUser.role === 'QC Manager' || currentUser.role === 'Administration';
+  }
   if (!isTaskAssigned(task)) return true;
 
   return isTaskAssignee(task, currentUser) || isTaskAssigner(task, currentUser);
