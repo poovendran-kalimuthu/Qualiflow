@@ -11,6 +11,7 @@ import { Ncr } from '../models/Ncr.js';
 import { User } from '../models/User.js';
 import { normalizeEmail, resolveUserRole } from '../config/rbac.js';
 import { createOrUpdateNcrForTask } from './ncrController.js';
+import { publishQmsEvent } from '../utils/realtimeBus.js';
 
 function getFinancialYearCode(date = new Date()) {
   const month = date.getMonth();
@@ -441,6 +442,7 @@ export async function createTask(req, res, next) {
         createdTasks.push(created);
       }
 
+      publishQmsEvent({ scope: 'tasks', action: 'create_split', actorEmail });
       return res.status(201).json({
         data: createdTasks,
         isSplitBatch: true,
@@ -470,6 +472,7 @@ export async function createTask(req, res, next) {
       createdBy: actorEmail,
     });
 
+    publishQmsEvent({ scope: 'tasks', action: 'create', entityId: created._id, actorEmail });
     res.status(201).json({ data: created });
   } catch (error) {
     next(error);
@@ -574,6 +577,12 @@ export async function updateTask(req, res, next) {
     }
 
     await existing.save();
+    publishQmsEvent({
+      scope: 'tasks',
+      action: 'update',
+      entityId: existing._id,
+      actorEmail: normalizeEmail(req.user?.email || ''),
+    });
     return res.json({ data: existing });
   } catch (error) {
     return next(error);
@@ -620,6 +629,12 @@ export async function acceptTask(req, res, next) {
     }
 
     await existing.save();
+    publishQmsEvent({
+      scope: 'tasks',
+      action: 'update',
+      entityId: existing._id,
+      actorEmail: normalizeEmail(req.user?.email || ''),
+    });
     return res.json({ data: existing });
   } catch (error) {
     return next(error);
@@ -650,6 +665,12 @@ export async function deleteTask(req, res, next) {
     }
 
     await Task.findByIdAndDelete(req.params.id);
+    publishQmsEvent({
+      scope: 'tasks',
+      action: 'delete',
+      entityId: existing._id,
+      actorEmail: normalizeEmail(req.user?.email || ''),
+    });
     return res.json({ data: existing, message: `Deleted task ${existing.taskCode}.` });
   } catch (error) {
     return next(error);
@@ -712,6 +733,7 @@ export async function submitTaskIir(req, res, next) {
         updatedAt: now,
       };
       await existing.save();
+      publishQmsEvent({ scope: 'tasks', action: 'close_grn', entityId: existing._id, actorEmail });
       return res.json({ data: existing });
     }
 
@@ -1081,6 +1103,12 @@ export async function submitTaskIir(req, res, next) {
     }
 
     await existing.save();
+    publishQmsEvent({
+      scope: createdNcr ? 'ncrs' : 'tasks',
+      action: `iir_${targetAction}`,
+      entityId: existing._id,
+      actorEmail,
+    });
     return res.json({ data: existing, ...(createdNcr ? { ncr: createdNcr } : {}) });
   } catch (error) {
     return next(error);

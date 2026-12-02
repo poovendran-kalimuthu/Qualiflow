@@ -3,6 +3,7 @@ import { DrnCounter, Ncr, NcrCounter, NCR_STATUSES } from '../models/Ncr.js';
 import { Task } from '../models/Task.js';
 import { User } from '../models/User.js';
 import { normalizeEmail } from '../config/rbac.js';
+import { publishQmsEvent } from '../utils/realtimeBus.js';
 
 function getFinancialYearCode(date = new Date()) {
   const month = date.getMonth();
@@ -180,6 +181,7 @@ export async function reviewNcr(req, res, next) {
         });
       }
       await ncr.save();
+      publishQmsEvent({ scope: 'ncrs', action: 'save_capa', entityId: ncr._id, actorEmail });
       return res.json({ data: ncr });
     }
 
@@ -223,6 +225,7 @@ export async function reviewNcr(req, res, next) {
         }
       );
 
+      publishQmsEvent({ scope: 'ncrs', action: 'move_to_drn', entityId: ncr._id, actorEmail });
       return res.json({ data: ncr });
     }
 
@@ -270,6 +273,7 @@ export async function reviewNcr(req, res, next) {
         }
       );
 
+      publishQmsEvent({ scope: 'ncrs', action: 'accept_with_deviation', entityId: ncr._id, actorEmail });
       return res.json({ data: ncr });
     }
 
@@ -317,6 +321,7 @@ export async function reviewNcr(req, res, next) {
         }
       );
 
+      publishQmsEvent({ scope: 'ncrs', action: 'approve_to_iir', entityId: ncr._id, actorEmail });
       return res.json({ data: ncr });
     }
 
@@ -349,6 +354,7 @@ export async function reviewNcr(req, res, next) {
       );
     }
 
+    publishQmsEvent({ scope: 'ncrs', action: 'review', entityId: ncr._id, actorEmail });
     return res.json({ data: ncr });
   } catch (error) {
     return next(error);

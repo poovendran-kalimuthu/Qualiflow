@@ -36,13 +36,13 @@ export function SyncStatusBadge({ label = 'Syncing live data...' }) {
   );
 }
 
-export function TasksSkeletonGrid({ count = 6 }) {
+export function TasksSkeletonGrid({ count = 6, label = 'Loading cards' }) {
   return (
     <div
       className="kb-cards-grid"
       role="status"
       aria-busy="true"
-      aria-label="Loading tasks"
+      aria-label={label}
     >
       {Array.from({ length: count }, (_, idx) => (
         <article key={idx} className="kb-card skeleton-card" aria-hidden="true">
@@ -55,39 +55,140 @@ export function TasksSkeletonGrid({ count = 6 }) {
             <span className="skeleton-block skeleton-dot-btn" />
           </div>
 
-          <span className="skeleton-block skeleton-line-sm is-w-140-px" style={{ marginBottom: '8px' }} />
-
-          <span className="skeleton-block skeleton-title is-w-80" />
-          <div className="skeleton-stack">
-            <span className="skeleton-block skeleton-line is-w-100" />
-            <span className="skeleton-block skeleton-line is-w-68" />
+          <div className="kb-card-subcat-row">
+            <span className="skeleton-block skeleton-line-sm is-w-140-px" />
+            <span className="skeleton-block skeleton-line-sm is-w-60-px" />
           </div>
 
-          <div className="kb-progress-block">
-            <div className="kb-progress-header">
-              <span className="skeleton-block skeleton-line-sm is-w-60-px" />
-              <span className="skeleton-block skeleton-line-sm is-w-30-px" />
-            </div>
-            <div className="kb-progress-segments">
-              {[1, 2, 3, 4].map((seg) => (
-                <span key={seg} className="skeleton-block skeleton-segment" />
+          <span className="skeleton-block skeleton-title is-w-80" />
+
+          <div className="kb-details-box">
+            <div className="kb-details-grid">
+              {[1, 2, 3, 4].map((cell) => (
+                <div key={cell} className="kb-detail-item">
+                  <span className="skeleton-block skeleton-line-sm is-w-60-px" />
+                  <span className="skeleton-block skeleton-line is-w-90" />
+                </div>
               ))}
             </div>
           </div>
 
-          <div className="kb-card-footer">
-            <div className="kb-assignee">
-              <span className="skeleton-block skeleton-circle-sm" />
-              <span className="skeleton-block skeleton-line is-w-90-px" />
+          <div className="kb-card-bottom">
+            <div className="kb-progress-block">
+              <div className="kb-progress-header">
+                <span className="skeleton-block skeleton-line-sm is-w-60-px" />
+                <span className="skeleton-block skeleton-line-sm is-w-30-px" />
+              </div>
+              <div className="kb-progress-segments">
+                {[1, 2, 3, 4].map((seg) => (
+                  <span key={seg} className="skeleton-block skeleton-segment" />
+                ))}
+              </div>
             </div>
-            <div className="kb-footer-right">
-              <span className="skeleton-block skeleton-pill is-w-64" />
-              <span className="skeleton-block skeleton-pill is-w-84" />
+
+            <div className="kb-card-footer">
+              <div className="kb-assignee">
+                <span className="skeleton-block skeleton-circle-sm" />
+                <span className="skeleton-block skeleton-line is-w-90-px" />
+              </div>
+              <div className="kb-footer-right">
+                <span className="skeleton-block skeleton-pill is-w-64" />
+                <span className="skeleton-block skeleton-pill is-w-84" />
+              </div>
             </div>
           </div>
         </article>
       ))}
     </div>
+  );
+}
+
+export function TraceabilitySkeletonList({ count = 3 }) {
+  return (
+    <div
+      className="trace-list"
+      role="status"
+      aria-busy="true"
+      aria-label="Loading traceability records"
+    >
+      {Array.from({ length: count }, (_, idx) => (
+        <article key={`trace-skel-${idx}`} className="trace-card skeleton-card" aria-hidden="true">
+          <div className="trace-card-head">
+            <div className="skeleton-stack" style={{ maxWidth: 460 }}>
+              <div className="kb-card-tags">
+                <span className="skeleton-block skeleton-pill is-w-64" />
+                <span className="skeleton-block skeleton-pill is-w-110" />
+                <span className="skeleton-block skeleton-pill is-w-80" />
+              </div>
+              <span className="skeleton-block skeleton-title is-w-75" />
+              <span className="skeleton-block skeleton-line-sm is-w-90" />
+            </div>
+            <div className="kb-card-tags">
+              <span className="skeleton-block skeleton-btn-sm" />
+              <span className="skeleton-block skeleton-btn-sm" />
+            </div>
+          </div>
+
+          <div className="trace-chain">
+            {[1, 2, 3, 4, 5].map((node) => (
+              <div key={node} className="trace-node">
+                <span className="skeleton-block skeleton-line-sm is-w-60-px" />
+                <span className="skeleton-block skeleton-line is-w-90" />
+                <span className="skeleton-block skeleton-line-sm is-w-75" />
+                <span className="skeleton-block skeleton-line-sm is-w-60" />
+              </div>
+            ))}
+          </div>
+        </article>
+      ))}
+    </div>
+  );
+}
+
+export function IirSkeletonSheet() {
+  return (
+    <section
+      className="iir-page"
+      role="status"
+      aria-busy="true"
+      aria-label="Loading Inspection Report"
+    >
+      <div className="iir-sheet" style={{ padding: 24 }}>
+        <div className="skeleton-stack" style={{ gap: 18 }}>
+          <div className="iir-band-head">
+            <div className="skeleton-stack" style={{ maxWidth: 420 }}>
+              <span className="skeleton-block skeleton-line-sm is-w-140-px" />
+              <span className="skeleton-block skeleton-title is-w-80" />
+            </div>
+            <span className="skeleton-block skeleton-pill is-w-110" />
+          </div>
+
+          <div className="iir-ledger" aria-hidden="true">
+            {[1, 2, 3, 4, 5, 6].map((cell) => (
+              <div key={cell} className="iir-ledger-cell">
+                <span className="skeleton-block skeleton-line-sm is-w-60-px" />
+                <span className="skeleton-block skeleton-line is-w-110-px" />
+              </div>
+            ))}
+          </div>
+
+          <div className="skeleton-stack" style={{ gap: 10 }}>
+            {[1, 2, 3, 4].map((row) => (
+              <span key={row} className="skeleton-block skeleton-line is-w-100" style={{ height: 38 }} />
+            ))}
+          </div>
+
+          <div className="iir-summary-strip" aria-hidden="true">
+            {[1, 2, 3, 4, 5].map((card) => (
+              <div key={card} className="iir-summary-card skeleton-card">
+                <span className="skeleton-block skeleton-line-sm is-w-64" />
+                <span className="skeleton-block skeleton-title is-w-60" style={{ marginTop: 6 }} />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }
 

@@ -9,7 +9,7 @@ import {
   Search,
   ShieldCheck,
 } from 'lucide-react';
-import { SyncStatusBadge } from './SkeletonLoaders.jsx';
+import { SyncStatusBadge, TraceabilitySkeletonList } from './SkeletonLoaders.jsx';
 import {
   downloadDrnPdfReport,
   downloadIirPdfReport,
@@ -351,7 +351,9 @@ export default function TraceabilityPanel({
         })}
       </div>
 
-      {filtered.length === 0 ? (
+      {loading ? (
+        <TraceabilitySkeletonList count={3} />
+      ) : filtered.length === 0 ? (
         <div className="empty-state">
           <span>
             {search.trim() || filterId !== 'all'

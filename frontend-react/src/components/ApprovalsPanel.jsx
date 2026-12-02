@@ -9,7 +9,7 @@ import {
   Search,
   ShieldCheck,
 } from 'lucide-react';
-import { SyncStatusBadge } from './SkeletonLoaders.jsx';
+import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
 import { QualityRecordDetailModal } from './QualityRecordCard.jsx';
 import {
   downloadDrnPdfReport,
@@ -526,7 +526,9 @@ export default function ApprovalsPanel({
 
       {/* 1. Task Approvals */}
       {activeTab === 'task' &&
-        (taskApprovals.length === 0 ? (
+        (loading ? (
+          <TasksSkeletonGrid count={6} label="Loading task approvals" />
+        ) : taskApprovals.length === 0 ? (
           <div className="empty-state">
             <span>
               {viewFilter === 'pending'
@@ -702,7 +704,9 @@ export default function ApprovalsPanel({
 
       {/* 2. IIR to GRN Approvals */}
       {activeTab === 'iir-grn' &&
-        (iirToGrnItems.length === 0 ? (
+        (loading ? (
+          <TasksSkeletonGrid count={6} label="Loading IIR to GRN approvals" />
+        ) : iirToGrnItems.length === 0 ? (
           <div className="empty-state">
             <span>
               {viewFilter === 'pending'
@@ -880,7 +884,9 @@ export default function ApprovalsPanel({
 
       {/* 3. NCR to DRN */}
       {activeTab === 'ncr-drn' &&
-        (ncrToDrnItems.length === 0 ? (
+        (loading ? (
+          <TasksSkeletonGrid count={6} label="Loading NCR to DRN approvals" />
+        ) : ncrToDrnItems.length === 0 ? (
           <div className="empty-state">
             <span>
               {viewFilter === 'pending'
@@ -896,7 +902,9 @@ export default function ApprovalsPanel({
 
       {/* 4. Pending NCR to IIR */}
       {activeTab === 'ncr-iir' &&
-        (ncrToIirItems.length === 0 ? (
+        (loading ? (
+          <TasksSkeletonGrid count={6} label="Loading Pending NCR to IIR approvals" />
+        ) : ncrToIirItems.length === 0 ? (
           <div className="empty-state">
             <span>
               {viewFilter === 'pending'

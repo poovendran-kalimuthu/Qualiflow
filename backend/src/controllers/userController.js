@@ -7,6 +7,7 @@ import {
 } from '../config/rbac.js';
 import { User } from '../models/User.js';
 import { hashPassword, serializeUser } from './authController.js';
+import { publishQmsEvent } from '../utils/realtimeBus.js';
 
 export async function listUsers(req, res, next) {
   try {
@@ -78,6 +79,12 @@ export async function createUser(req, res, next) {
       lastLoginAt: null,
     });
 
+    publishQmsEvent({
+      scope: 'users',
+      action: 'create',
+      entityId: created._id,
+      actorEmail: normalizeEmail(req.user?.email || ''),
+    });
     res.status(201).json({ data: serializeUser(created, 'password', true) });
   } catch (error) {
     next(error);
@@ -108,7 +115,12 @@ export async function updateUserRole(req, res, next) {
 
     userDoc.role = resolveUserRole(userDoc.email, requestedRole);
     await userDoc.save();
-
+    publishQmsEvent({
+      scope: 'users',
+      action: 'role',
+      entityId: userDoc._id,
+      actorEmail: normalizeEmail(req.user?.email || ''),
+    });
     return res.json({ data: serializeUser(userDoc, userDoc.googleId ? 'google' : 'password') });
   } catch (error) {
     return next(error);
@@ -185,6 +197,12 @@ export async function updateUser(req, res, next) {
     userDoc.authMethods = { emailPassword: true, googleOAuth: true };
 
     await userDoc.save();
+    publishQmsEvent({
+      scope: 'users',
+      action: 'update',
+      entityId: userDoc._id,
+      actorEmail: normalizeEmail(req.user?.email || ''),
+    });
     return res.json({ data: serializeUser(userDoc, userDoc.googleId ? 'google' : 'password') });
   } catch (error) {
     return next(error);
@@ -210,6 +228,12 @@ export async function deleteUser(req, res, next) {
     }
 
     await userDoc.deleteOne();
+    publishQmsEvent({
+      scope: 'users',
+      action: 'delete',
+      entityId: userDoc._id,
+      actorEmail: normalizeEmail(req.user?.email || ''),
+    });
     return res.json({ message: 'User removed.' });
   } catch (error) {
     return next(error);

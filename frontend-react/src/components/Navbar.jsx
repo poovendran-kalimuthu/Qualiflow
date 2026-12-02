@@ -103,6 +103,7 @@ export default function Navbar({
   user,
   health,
   loading,
+  realtimeConnected = false,
   activeSection,
   ncrReviewCount = 0,
   drnCount = 0,
@@ -355,9 +356,24 @@ export default function Navbar({
         </div>
 
         <div className="top-navbar-right">
-          <div className="top-nav-status-pill" title={`API: ${health?.status} · DB: ${health?.database}`}>
-            <span className={`dot ${dbConnected ? 'dot-ok' : 'dot-warn'} ${loading ? 'is-pulsing' : ''}`} />
-            <span>{loading ? 'Syncing DB...' : `DB: ${health?.database || 'unknown'}`}</span>
+          <div
+            className="top-nav-status-pill"
+            title={`API: ${health?.status} · DB: ${health?.database} · Realtime: ${
+              realtimeConnected ? 'Live SSE' : 'Polling'
+            }`}
+          >
+            <span
+              className={`dot ${dbConnected ? 'dot-ok' : 'dot-warn'} ${
+                loading || realtimeConnected ? 'is-pulsing' : ''
+              }`}
+            />
+            <span>
+              {loading
+                ? 'Syncing...'
+                : dbConnected && realtimeConnected
+                  ? 'Live Sync'
+                  : `DB: ${health?.database || 'unknown'}`}
+            </span>
           </div>
 
           <button

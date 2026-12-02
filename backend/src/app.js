@@ -7,6 +7,7 @@ import userRoutes from './routes/userRoutes.js';
 import taskRoutes from './routes/taskRoutes.js';
 import ncrRoutes from './routes/ncrRoutes.js';
 import healthRoutes from './routes/healthRoutes.js';
+import eventRoutes from './routes/eventRoutes.js';
 
 const app = express();
 
@@ -30,13 +31,14 @@ app.use(morgan('dev'));
 
 app.get('/', (req, res) => {
   res.json({
-    name: 'Qualiflow QMS Backend',
+    name: 'ikin QMS Backend',
     version: '1.0.0',
-    endpoints: ['/api/health', '/api/auth', '/api/users', '/api/tasks'],
+    endpoints: ['/api/health', '/api/events', '/api/auth', '/api/users', '/api/tasks'],
   });
 });
 
 app.use('/api/health', healthRoutes);
+app.use('/api/events', requireAuth, eventRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/users', requireAuth, userRoutes);
 app.use('/api/tasks', requireAuth, taskRoutes);

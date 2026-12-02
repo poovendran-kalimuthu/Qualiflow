@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getStoredToken, qmsApi, setStoredToken } from './api/client.js';
+import { getEventsStreamUrl, getStoredToken, qmsApi, setStoredToken } from './api/client.js';
 import { buildAppUrl, getPageTitle, parseAppRoute } from './utils/router.js';
 import LoginScreen from './components/LoginScreen.jsx';
 import PasswordModal from './components/PasswordModal.jsx';
@@ -68,8 +68,13 @@ export default function App() {
   const [error, setError] = useState('');
   const [toasts, setToasts] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [realtimeConnected, setRealtimeConnected] = useState(false);
   const timersRef = useRef(new Map());
   const workspaceLoadIdRef = useRef(0);
+  const lastSyncAtRef = useRef(0);
+  const lastMutationAtRef = useRef(0);
+  const silentSyncInFlightRef = useRef(false);
+  const silentSyncTimerRef = useRef(null);
 
   const userId = user?.id || '';
   const canManageUsers = Boolean(user?.permissions?.users?.view);
@@ -190,6 +195,7 @@ export default function App() {
         if (assigneesRes) {
           setAssignees(assigneesRes.data || []);
         }
+        lastSyncAtRef.current = Date.now();
 
         if (showRefreshToast) {
           pushToast({
@@ -239,6 +245,84 @@ export default function App() {
     return () => clearTimeout(retryTimer);
   }, [userId, loading, health.status, health.database, loadWorkspace]);
 
+  const triggerSilentSync = useCallback(async () => {
+    if (!userId || silentSyncInFlightRef.current) return;
+    silentSyncInFlightRef.current = true;
+    try {
+      await loadWorkspace(false, { minimumMs: 0, silent: true });
+    } finally {
+      silentSyncInFlightRef.current = false;
+    }
+  }, [userId, loadWorkspace]);
+
+  // Realtime SSE stream + automatic reconnect
+  useEffect(() => {
+    if (!userId || health.database !== 'connected') {
+      setRealtimeConnected(false);
+      return undefined;
+    }
+    const streamUrl = getEventsStreamUrl();
+    if (!streamUrl || typeof EventSource === 'undefined') {
+      setRealtimeConnected(false);
+      return undefined;
+    }
+
+    const es = new EventSource(streamUrl);
+    const markConnected = () => setRealtimeConnected(true);
+    const handleQmsUpdate = () => {
+      if (Date.now() - lastMutationAtRef.current < 450) return;
+      if (silentSyncTimerRef.current) {
+        clearTimeout(silentSyncTimerRef.current);
+      }
+      silentSyncTimerRef.current = setTimeout(() => {
+        silentSyncTimerRef.current = null;
+        triggerSilentSync();
+      }, 150);
+    };
+
+    es.addEventListener('open', markConnected);
+    es.addEventListener('connected', markConnected);
+    es.addEventListener('qms-update', handleQmsUpdate);
+    es.onerror = () => {
+      setRealtimeConnected(false);
+    };
+
+    return () => {
+      setRealtimeConnected(false);
+      if (silentSyncTimerRef.current) {
+        clearTimeout(silentSyncTimerRef.current);
+        silentSyncTimerRef.current = null;
+      }
+      es.close();
+    };
+  }, [userId, health.database, triggerSilentSync]);
+
+  // Focus / visibility refresh + 10s fallback polling when tab is active
+  useEffect(() => {
+    if (!userId) return undefined;
+
+    function syncOnReturn() {
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      if (Date.now() - lastSyncAtRef.current > 1500) {
+        triggerSilentSync();
+      }
+    }
+
+    window.addEventListener('focus', syncOnReturn);
+    document.addEventListener('visibilitychange', syncOnReturn);
+    const fallbackPoll = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        triggerSilentSync();
+      }
+    }, 10000);
+
+    return () => {
+      window.removeEventListener('focus', syncOnReturn);
+      document.removeEventListener('visibilitychange', syncOnReturn);
+      clearInterval(fallbackPoll);
+    };
+  }, [userId, triggerSilentSync]);
+
   const syncRouteState = useCallback(
     (nextState, { replace = false } = {}) => {
       const targetSection =
@@ -278,7 +362,7 @@ export default function App() {
       document.title = getPageTitle(resolved.section, resolved.taskCategory);
 
       if (isSectionChange && userId && resolved.section !== 'task-iir') {
-        loadWorkspace(false, { minimumMs: DEFAULT_LOADER_MIN_MS });
+        loadWorkspace(false, { minimumMs: 500 });
       }
     },
     [canManageUsers, activeSection, selectedTaskCategory, selectedTaskId, userId, loadWorkspace]
@@ -503,7 +587,9 @@ export default function App() {
     setError('');
     try {
       const result = await action();
+      lastMutationAtRef.current = Date.now();
       await loadWorkspace(false, { silent: true, minimumMs: 0 });
+      lastMutationAtRef.current = Date.now();
       const resolvedToast =
         typeof toastMeta === 'function' ? toastMeta(result) : toastMeta;
       if (resolvedToast) {
@@ -614,6 +700,7 @@ export default function App() {
         user={user}
         health={health}
         loading={loading}
+        realtimeConnected={realtimeConnected}
         activeSection={navActiveSection}
         ncrReviewCount={ncrReviewCount}
         drnCount={drnCount}

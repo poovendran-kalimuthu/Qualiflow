@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import CustomSelect, { focusAdjacentField } from './CustomSelect.jsx';
 import Modal from './Modal.jsx';
+import { IirSkeletonSheet } from './SkeletonLoaders.jsx';
 import { downloadIirPdfReport } from '../utils/iirPdfReport.js';
 import {
   canUserWorkOnTask,
@@ -456,6 +457,7 @@ export default function TaskIirPage({
   const [dismissedFillKey, setDismissedFillKey] = useState('');
   const shortcutActionsRef = useRef(null);
   const sampleResizeTimerRef = useRef(null);
+  const loadedTaskVersionRef = useRef('');
 
   function clearSampleResizeTimer() {
     if (sampleResizeTimerRef.current) {
@@ -476,7 +478,22 @@ export default function TaskIirPage({
   }, []);
 
   useEffect(() => {
-    if (!task) return;
+    if (!task) {
+      loadedTaskVersionRef.current = '';
+      return;
+    }
+    const versionKey = [
+      task._id,
+      task.updatedAt || '',
+      task.status || '',
+      task.iirNumber || '',
+      task.iirReport?.updatedAt || '',
+      task.iirReport?.grnClosed ? '1' : '0',
+    ].join('|');
+    if (loadedTaskVersionRef.current === versionKey) {
+      return;
+    }
+    loadedTaskVersionRef.current = versionKey;
     const report = task.iirReport || {};
     const defaultReceived = Number(task.details?.receivedQty || task.details?.sampleQty || 0);
     const initialSampled =
@@ -649,20 +666,7 @@ export default function TaskIirPage({
   ]);
 
   if (loading && !task) {
-    return (
-      <section className="panel" aria-label="Loading IIR">
-        <div className="panel-header">
-          <div>
-            <h2>Loading Inspection Report (IIR)...</h2>
-            <p className="panel-subtitle">Fetching inspection specification and parameters.</p>
-          </div>
-          <button type="button" className="btn btn-ghost tm-btn-icon" onClick={onBack}>
-            <ArrowLeft size={15} strokeWidth={1.85} aria-hidden="true" />
-            <span>Back to Tasks</span>
-          </button>
-        </div>
-      </section>
-    );
+    return <IirSkeletonSheet />;
   }
 
   if (!task) {

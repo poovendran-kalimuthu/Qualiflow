@@ -19,6 +19,12 @@ export function setStoredToken(token) {
   }
 }
 
+export function getEventsStreamUrl() {
+  const token = getStoredToken();
+  if (!token) return '';
+  return `${API_BASE}/events?token=${encodeURIComponent(token)}`;
+}
+
 const RETRYABLE_GET_STATUSES = new Set([500, 502, 503, 504]);
 
 async function request(path, options = {}, retryCount = 0) {
@@ -63,6 +69,10 @@ async function request(path, options = {}, retryCount = 0) {
   }
 
   if (!response.ok) {
+    if (response.status === 503 && payload.apiOffline === true && retryCount < 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      return request(path, options, retryCount + 1);
+    }
     if (response.status === 401) {
       setStoredToken('');
     }

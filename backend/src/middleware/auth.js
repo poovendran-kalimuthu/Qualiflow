@@ -27,8 +27,10 @@ export function signAuthToken(user) {
 
 export async function requireAuth(req, res, next) {
   const header = req.headers.authorization || '';
-  const [scheme, token] = header.split(' ');
-  if (scheme !== 'Bearer' || !token) {
+  const [scheme, headerToken] = header.split(' ');
+  const queryToken = typeof req.query?.token === 'string' ? req.query.token.trim() : '';
+  const token = scheme === 'Bearer' && headerToken ? headerToken : queryToken;
+  if (!token) {
     return res.status(401).json({ error: 'Authentication required. Please sign in.' });
   }
 

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
-import { SyncStatusBadge } from './SkeletonLoaders.jsx';
+import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
 import { downloadDrnPdfReport, downloadNcrPdfReport } from '../utils/iirPdfReport.js';
 import { QualityRecordCard, QualityRecordDetailModal } from './QualityRecordCard.jsx';
 
@@ -175,7 +175,9 @@ export default function NcrPanel({
         })}
       </div>
 
-      {filtered.length === 0 ? (
+      {loading ? (
+        <TasksSkeletonGrid count={6} label="Loading NCRs" />
+      ) : filtered.length === 0 ? (
         <div className="empty-state">
           <span>
             {search.trim() || statusFilter !== 'All'
