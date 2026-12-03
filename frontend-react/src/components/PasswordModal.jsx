@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { KeyRound, X } from 'lucide-react';
 import Modal from './Modal.jsx';
+import { handleFormEnterAdvance } from './CustomSelect.jsx';
 
 export default function PasswordModal({ user, onSave, onClose }) {
   const [newPassword, setNewPassword] = useState('');
@@ -53,7 +54,12 @@ export default function PasswordModal({ user, onSave, onClose }) {
           </div>
         )}
 
-        <form className="auth-form" onSubmit={handleSubmit}>
+        <form
+          className="auth-form"
+          data-enter-skip-optional="true"
+          onSubmit={handleSubmit}
+          onKeyDown={(e) => handleFormEnterAdvance(e, { submitOnLast: true })}
+        >
           <div className="auth-field">
             <label htmlFor="modal-new-password">New Password</label>
             <input

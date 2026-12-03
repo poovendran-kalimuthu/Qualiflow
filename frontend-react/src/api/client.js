@@ -26,6 +26,7 @@ export function getEventsStreamUrl() {
 }
 
 const RETRYABLE_GET_STATUSES = new Set([500, 502, 503, 504]);
+const OFFLINE_RETRY_DELAYS_MS = [900, 1400, 2000];
 
 async function request(path, options = {}, retryCount = 0) {
   const token = getStoredToken();
@@ -41,8 +42,10 @@ async function request(path, options = {}, retryCount = 0) {
       ...options,
     });
   } catch (networkErr) {
-    if (method === 'GET' && retryCount < 1) {
-      await new Promise((resolve) => setTimeout(resolve, 900));
+    if (method === 'GET' && retryCount < 2) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, OFFLINE_RETRY_DELAYS_MS[retryCount] || 1200)
+      );
       return request(path, options, retryCount + 1);
     }
     throw networkErr;
@@ -51,10 +54,12 @@ async function request(path, options = {}, retryCount = 0) {
   if (
     !response.ok &&
     method === 'GET' &&
-    retryCount < 1 &&
+    retryCount < 2 &&
     RETRYABLE_GET_STATUSES.has(response.status)
   ) {
-    await new Promise((resolve) => setTimeout(resolve, 900));
+    await new Promise((resolve) =>
+      setTimeout(resolve, OFFLINE_RETRY_DELAYS_MS[retryCount] || 1200)
+    );
     return request(path, options, retryCount + 1);
   }
 
@@ -69,8 +74,14 @@ async function request(path, options = {}, retryCount = 0) {
   }
 
   if (!response.ok) {
-    if (response.status === 503 && payload.apiOffline === true && retryCount < 1) {
-      await new Promise((resolve) => setTimeout(resolve, 1100));
+    if (
+      response.status === 503 &&
+      (payload.apiOffline === true || payload.retryable === true) &&
+      retryCount < OFFLINE_RETRY_DELAYS_MS.length
+    ) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, OFFLINE_RETRY_DELAYS_MS[retryCount] || 1400)
+      );
       return request(path, options, retryCount + 1);
     }
     if (response.status === 401) {

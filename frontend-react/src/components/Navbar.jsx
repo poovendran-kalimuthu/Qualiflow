@@ -259,35 +259,8 @@ export default function Navbar({
               }}
             >
               <span>DRN Register</span>
-              {drnCount > 0 && <span className="sidebar-item-count">{drnCount}</span>}
+              {drnCount > 0 && <span className="nav-badge-count is-neutral">{drnCount}</span>}
             </button>
-
-            {canApprove && (
-              <>
-                <button
-                  type="button"
-                  className={`top-nav-link ${activeSection === 'approvals' && !openMenu ? 'is-active' : ''}`}
-                  onClick={() => {
-                    setOpenMenu('');
-                    onSelectSection('approvals');
-                  }}
-                >
-                  <span>Approvals</span>
-                  {approvalsCount > 0 && <span className="nav-badge-count">{approvalsCount}</span>}
-                </button>
-
-                <button
-                  type="button"
-                  className={`top-nav-link ${activeSection === 'traceability' && !openMenu ? 'is-active' : ''}`}
-                  onClick={() => {
-                    setOpenMenu('');
-                    onSelectSection('traceability');
-                  }}
-                >
-                  <span>Traceability</span>
-                </button>
-              </>
-            )}
 
             {canApprove && (
               <>
@@ -326,12 +299,14 @@ export default function Navbar({
                     onSelectSection('users');
                   }}
                 >
-                  User Management
+                  <span>User Management</span>
                 </button>
 
                 <button
                   type="button"
-                  className={`top-nav-link ${openMenu === 'admin' ? 'is-open' : ''}`}
+                  className={`top-nav-link ${
+                    openMenu === 'admin' || (activeSection === 'rbac' && !openMenu) ? 'is-open' : ''
+                  }`}
                   onMouseEnter={() => setOpenMenu('admin')}
                   onClick={() => setOpenMenu((prev) => (prev === 'admin' ? '' : 'admin'))}
                   aria-expanded={openMenu === 'admin'}
@@ -350,7 +325,7 @@ export default function Navbar({
                 onSelectSection('profile');
               }}
             >
-              My Account
+              <span>My Account</span>
             </button>
           </nav>
         </div>

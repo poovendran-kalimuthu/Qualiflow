@@ -7,6 +7,7 @@ import {
   ChevronRight,
   CircuitBoard,
   ClipboardCheck,
+  Clock,
   Cog,
   Cpu,
   Eye,
@@ -29,12 +30,16 @@ import {
   X,
 } from 'lucide-react';
 import Modal from './Modal.jsx';
-import CustomSelect from './CustomSelect.jsx';
+import CustomSelect, { handleFormEnterAdvance } from './CustomSelect.jsx';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
+import { TaskTimelineModal } from './TaskTimelineOverview.jsx';
 import { downloadIirPdfReport } from '../utils/iirPdfReport.js';
+import { getTaskOverview } from '../utils/taskTimeline.js';
 import {
   canAssignerDeleteTask,
   canUserWorkOnTask,
+  getAssignedInspectorsList,
+  getTaskAssigneesLabel,
   isTaskAccepted,
   isTaskAssigned,
   isTaskAssignee,
@@ -309,6 +314,31 @@ const SUBCATEGORY_FORM_CONFIG = {
       },
     ],
   },
+  'Intermediate QC': {
+    showTitle: false,
+    showDueDate: false,
+    showTaskCode: false,
+    showNotes: false,
+    multiAssign: true,
+    assignRequired: true,
+    fields: [
+      {
+        key: 'deviceModel',
+        label: 'Device / Model',
+        type: 'text',
+        placeholder: 'e.g. QF-Sensor Pro v3',
+        required: true,
+      },
+      {
+        key: 'inspectionDescription',
+        label: 'Inspection Description',
+        type: 'select',
+        options: ['Assembly Line', 'Intermediate QC'],
+        defaultValue: 'Assembly Line',
+        required: true,
+      },
+    ],
+  },
 };
 
 function getTaskFormConfig(categoryId, subCategory) {
@@ -318,6 +348,9 @@ function getTaskFormConfig(categoryId, subCategory) {
       showTitle: override.showTitle ?? true,
       showDueDate: override.showDueDate ?? true,
       showTaskCode: override.showTaskCode ?? true,
+      showNotes: override.showNotes ?? true,
+      multiAssign: Boolean(override.multiAssign),
+      assignRequired: Boolean(override.assignRequired),
       fields: override.fields,
     };
   }
@@ -326,6 +359,9 @@ function getTaskFormConfig(categoryId, subCategory) {
     showTitle: true,
     showDueDate: true,
     showTaskCode: true,
+    showNotes: true,
+    multiAssign: false,
+    assignRequired: false,
     fields: cat.fields,
   };
 }
@@ -353,6 +389,7 @@ function createEmptyForm(
     priority: 'Medium',
     assignedTo: '',
     assignedToEmail: '',
+    assignedInspectors: [],
     dueDate: formConfig.showDueDate ? new Date().toISOString().slice(0, 10) : '',
     description: '',
     details: createInitialDetails(categoryId, resolvedSub),
@@ -387,6 +424,9 @@ function formatDetailsSummary(task) {
       .join(' · ');
   }
   if (task.category === 'Device Inspection') {
+    if (d.inspectionDescription || task.subCategory === 'Intermediate QC') {
+      return [d.deviceModel, d.inspectionDescription].filter(Boolean).join(' · ');
+    }
     return [d.deviceModel, d.serialNumber, d.testRigId].filter(Boolean).join(' · ');
   }
   if (task.category === 'Vendor-line Inspection') {
@@ -436,6 +476,12 @@ function getCardDetailPairs(task) {
     ];
   }
   if (task.category === 'Device Inspection') {
+    if (d.inspectionDescription || task.subCategory === 'Intermediate QC') {
+      return [
+        { label: 'Device / Model', value: d.deviceModel || '—' },
+        { label: 'Inspection', value: d.inspectionDescription || '—' },
+      ];
+    }
     return [
       { label: 'Device Model', value: d.deviceModel || '—' },
       { label: 'Serial / Unit', value: d.serialNumber || '—' },
@@ -493,6 +539,7 @@ function distributeQuantityEvenly(total, count) {
 
 export default function TasksPanel({
   items,
+  ncrs = [],
   users = [],
   currentUser = null,
   loading = false,
@@ -508,6 +555,7 @@ export default function TasksPanel({
   const [modalOpen, setModalOpen] = useState(false);
   const [modalStep, setModalStep] = useState('confirm');
   const [editingTask, setEditingTask] = useState(null);
+  const [timelineTaskId, setTimelineTaskId] = useState('');
   const [selectedCategory, setSelectedCategory] = useState(
     initialCategory || 'Inward Inspection'
   );
@@ -527,6 +575,19 @@ export default function TasksPanel({
   const [submitting, setSubmitting] = useState(false);
   const [splitEnabled, setSplitEnabled] = useState(false);
   const [splitRows, setSplitRows] = useState(createEmptySplitRows);
+
+  const ncrByTaskId = useMemo(() => {
+    const map = new Map();
+    for (const n of ncrs) {
+      if (n?.taskId) map.set(n.taskId, n);
+    }
+    return map;
+  }, [ncrs]);
+
+  const timelineTask = useMemo(
+    () => items.find((t) => t._id === timelineTaskId) || null,
+    [items, timelineTaskId]
+  );
 
   const inspectorSortedUsers = useMemo(() => {
     return [...users].sort((a, b) => {
@@ -573,6 +634,10 @@ export default function TasksPanel({
         catLabel.includes(term) ||
         (task.subCategory || '').toLowerCase().includes(term) ||
         (task.assignedTo || '').toLowerCase().includes(term) ||
+        (Array.isArray(task.assignedInspectors) &&
+          task.assignedInspectors.some((a) =>
+            String(a?.name || '').toLowerCase().includes(term)
+          )) ||
         (task.description || '').toLowerCase().includes(term) ||
         detailSummary.includes(term)
       );
@@ -613,6 +678,17 @@ export default function TasksPanel({
         (task.assignedToEmail && u.email === task.assignedToEmail) ||
         (task.assignedTo && u.name === task.assignedTo)
     );
+    const existingInspectors = getAssignedInspectorsList(task).map((item) => {
+      const matched = users.find(
+        (u) =>
+          (item.email && u.email === item.email) ||
+          (item.name && u.name.toLowerCase() === item.name.toLowerCase())
+      );
+      return {
+        name: matched?.name || item.name,
+        email: matched?.email || item.email || '',
+      };
+    });
     setEditingTask(task);
     setSplitEnabled(false);
     setSplitRows(createEmptySplitRows());
@@ -627,6 +703,7 @@ export default function TasksPanel({
       assignedTo:
         task.assignedTo && task.assignedTo !== 'Unassigned' ? task.assignedTo : '',
       assignedToEmail: task.assignedToEmail || matchedUser?.email || '',
+      assignedInspectors: existingInspectors,
       dueDate: task.dueDate ? String(task.dueDate).slice(0, 10) : '',
       description: task.description || '',
       details: {
@@ -788,6 +865,15 @@ export default function TasksPanel({
       }
     }
 
+    if (
+      activeFormConfig.assignRequired &&
+      (!Array.isArray(form.assignedInspectors) || form.assignedInspectors.length === 0) &&
+      !String(form.assignedTo || '').trim()
+    ) {
+      setModalError(`Select at least one QC inspector for ${form.subCategory}.`);
+      return;
+    }
+
     const derivedTitle = form.title.trim()
       ? form.title.trim()
       : form.details?.assemblyName
@@ -798,7 +884,11 @@ export default function TasksPanel({
           ? form.details?.partNumber?.trim()
             ? `${form.details.partName.trim()} (${form.details.partNumber.trim()})`
             : form.details.partName.trim()
-          : form.subCategory;
+          : form.details?.deviceModel?.trim()
+            ? form.details?.inspectionDescription?.trim()
+              ? `${form.details.deviceModel.trim()} (${form.details.inspectionDescription.trim()})`
+              : form.details.deviceModel.trim()
+            : form.subCategory;
 
     let splitPayload = null;
     if (canSplitQty && splitEnabled) {
@@ -857,8 +947,11 @@ export default function TasksPanel({
           priority: form.priority,
           assignedTo: form.assignedTo,
           assignedToEmail: form.assignedToEmail,
+          ...(activeFormConfig.multiAssign
+            ? { assignedInspectors: form.assignedInspectors }
+            : {}),
           dueDate: activeFormConfig.showDueDate ? form.dueDate : '',
-          description: form.description,
+          description: activeFormConfig.showNotes ? form.description : '',
           details: form.details,
         });
       } else {
@@ -867,8 +960,12 @@ export default function TasksPanel({
           title: derivedTitle,
           dueDate: activeFormConfig.showDueDate ? form.dueDate : '',
           taskCode: activeFormConfig.showTaskCode ? form.taskCode : '',
+          description: activeFormConfig.showNotes ? form.description : '',
           category: activeCategoryConfig.id,
           subCategory: form.subCategory,
+          ...(activeFormConfig.multiAssign
+            ? { assignedInspectors: form.assignedInspectors }
+            : {}),
           ...(splitPayload ? { splitAssignments: splitPayload } : {}),
         });
       }
@@ -901,13 +998,9 @@ export default function TasksPanel({
     const canDelete = canAssignerDeleteTask(task, currentUser);
     const canDownloadReport = Boolean(task.iirNumber || task.iirReport);
     const isRestricted = isTaskAssigned(task) && !hasWorkAccess;
-    const hasMenuActions =
-      canAccept ||
-      (canWork && accepted && task.status !== 'Complete') ||
-      canDownloadReport ||
-      canEdit ||
-      canDelete ||
-      (canWork && accepted && Boolean(nextStage));
+    const linkedNcr = ncrByTaskId.get(task._id) || null;
+    const overview = getTaskOverview(task, linkedNcr);
+    const hasMenuActions = true;
     const assignerLabel = task.assignedByName || task.assignedBy || task.createdBy || '';
 
     return (
@@ -977,6 +1070,17 @@ export default function TasksPanel({
                       <span>Download IIR (PDF)</span>
                     </button>
                   )}
+                  <button
+                    type="button"
+                    className="kb-menu-action-item"
+                    onClick={() => {
+                      setOpenCardMenuId('');
+                      setTimelineTaskId(task._id);
+                    }}
+                  >
+                    <Clock size={13} strokeWidth={1.75} aria-hidden="true" />
+                    <span>Overview &amp; Timeline</span>
+                  </button>
                   {canEdit && (
                     <button
                       type="button"
@@ -1083,6 +1187,13 @@ export default function TasksPanel({
           </div>
         )}
 
+        <div className={`kb-overview-strip is-${overview.tone}`} title={overview.summary}>
+          <span className="kb-overview-label">
+            <strong>{overview.label}</strong>
+          </span>
+          <span className="kb-overview-owner">{overview.nextOwner}</span>
+        </div>
+
         <div className="kb-card-bottom">
           <div className="kb-progress-block">
             <div className="kb-progress-header">
@@ -1110,19 +1221,39 @@ export default function TasksPanel({
           </div>
 
           <div className="kb-card-footer">
-          <div
-            className="kb-assignee"
-            title={
-              assignerLabel
-                ? `Assigned to ${task.assignedTo || 'Unassigned'} by ${assignerLabel}`
-                : undefined
-            }
-          >
-            <span className="kb-assignee-avatar">{getInitials(task.assignedTo || 'U')}</span>
-            <span className="kb-assignee-name">{task.assignedTo || 'Unassigned'}</span>
-          </div>
+          {(() => {
+            const assigneesList = getAssignedInspectorsList(task);
+            const assigneesLabel = getTaskAssigneesLabel(task);
+            const avatarLabel =
+              assigneesList.length > 1
+                ? `${assigneesList.length} QC`
+                : getInitials(assigneesLabel || 'U');
+            return (
+              <div
+                className="kb-assignee"
+                title={
+                  assignerLabel
+                    ? `Assigned to ${assigneesLabel} by ${assignerLabel}`
+                    : assigneesLabel
+                }
+              >
+                <span className="kb-assignee-avatar">{avatarLabel}</span>
+                <span className="kb-assignee-name">{assigneesLabel}</span>
+              </div>
+            );
+          })()}
 
           <div className="kb-footer-right">
+            <button
+              type="button"
+              className="kb-advance-btn"
+              onClick={() => setTimelineTaskId(task._id)}
+              title="View current status overview and activity timeline"
+            >
+              <Clock size={12} strokeWidth={1.85} aria-hidden="true" />
+              <span>Timeline</span>
+            </button>
+
             {task.status === 'Complete' ? (
               <button
                 type="button"
@@ -1513,7 +1644,13 @@ export default function TasksPanel({
           {modalStep === 'form' && (() => {
             const ActiveCatIcon = CATEGORY_ICON_MAP[activeCategoryConfig.id] || PackageCheck;
             return (
-              <form className="modal-form-grid" autoComplete="off" onSubmit={handleSubmit}>
+              <form
+                className="modal-form-grid"
+                autoComplete="off"
+                data-enter-skip-optional="true"
+                onSubmit={handleSubmit}
+                onKeyDown={handleFormEnterAdvance}
+              >
                 <div className="tm-selected-path-banner">
                   <span className="tm-path-crumb">
                     <ActiveCatIcon size={15} strokeWidth={1.75} aria-hidden="true" />
@@ -1562,6 +1699,9 @@ export default function TasksPanel({
                         ariaLabel={field.label}
                         value={form.details?.[field.key] ?? field.defaultValue ?? ''}
                         options={field.options}
+                        advanceOnEnter
+                        required={field.required}
+                        dataOptional={!field.required}
                         onChange={(nextVal) => updateDetailField(field.key, nextVal)}
                       />
                     ) : (
@@ -1574,6 +1714,7 @@ export default function TasksPanel({
                         value={form.details?.[field.key] ?? ''}
                         onChange={(e) => updateDetailField(field.key, e.target.value)}
                         required={field.required}
+                        data-optional={!field.required ? 'true' : undefined}
                       />
                     )}
                   </div>
@@ -1611,6 +1752,8 @@ export default function TasksPanel({
                           ariaLabel="Assigned To"
                           value={form.assignedToEmail}
                           placeholder="Select inspector or engineer"
+                          advanceOnEnter
+                          dataOptional
                           options={[
                             { value: '', label: 'Unassigned' },
                             ...inspectorSortedUsers.map((u) => ({
@@ -1709,6 +1852,8 @@ export default function TasksPanel({
                                     ariaLabel={`QC Inspector ${idx + 1}`}
                                     value={row.assignedToEmail}
                                     placeholder="Select QC Inspector"
+                                    advanceOnEnter
+                                    required
                                     options={inspectorSortedUsers
                                       .filter((u) => !selectedElsewhere.has(u.email))
                                       .map((u) => ({
@@ -1730,6 +1875,7 @@ export default function TasksPanel({
                                     aria-label={`Quantity for inspector ${idx + 1}`}
                                     placeholder="Qty"
                                     value={row.qty}
+                                    required
                                     onFocus={(e) => e.currentTarget.select()}
                                     onChange={(e) => updateSplitRowQty(idx, e.target.value)}
                                   />
@@ -1759,6 +1905,69 @@ export default function TasksPanel({
                       </div>
                     )}
                   </div>
+                ) : activeFormConfig.multiAssign ? (
+                  <div className="auth-field tm-col-span-2">
+                    <label htmlFor="modal-task-assignee-multi">
+                      Assigned To{activeFormConfig.assignRequired ? ' *' : ''}
+                    </label>
+                    {users.length > 0 ? (
+                      <CustomSelect
+                        id="modal-task-assignee-multi"
+                        ariaLabel="Assigned To (Multiple Inspectors)"
+                        multiple
+                        advanceOnEnter
+                        required={activeFormConfig.assignRequired}
+                        dataOptional={!activeFormConfig.assignRequired}
+                        value={(form.assignedInspectors || [])
+                          .map((a) => a.email || a.name)
+                          .filter(Boolean)}
+                        placeholder="Select one or more QC inspectors"
+                        searchPlaceholder="Search QC inspectors..."
+                        options={inspectorSortedUsers.map((u) => ({
+                          value: u.email,
+                          label: u.name,
+                          sublabel: u.role,
+                        }))}
+                        onChange={(nextEmails) => {
+                          const nextInspectors = nextEmails.map((val) => {
+                            const matched = inspectorSortedUsers.find((u) => u.email === val);
+                            return matched
+                              ? { name: matched.name, email: matched.email }
+                              : { name: val, email: val };
+                          });
+                          setForm({
+                            ...form,
+                            assignedInspectors: nextInspectors,
+                            assignedTo: nextInspectors.map((a) => a.name).join(', '),
+                            assignedToEmail: nextInspectors[0]?.email || '',
+                          });
+                        }}
+                      />
+                    ) : (
+                      <input
+                        id="modal-task-assignee-multi"
+                        type="text"
+                        autoComplete="off"
+                        placeholder="Inspector names (comma separated)"
+                        value={form.assignedTo}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          const list = raw
+                            .split(',')
+                            .map((s) => s.trim())
+                            .filter(Boolean)
+                            .map((name) => ({ name, email: '' }));
+                          setForm({
+                            ...form,
+                            assignedTo: raw,
+                            assignedToEmail: '',
+                            assignedInspectors: list,
+                          });
+                        }}
+                        required={activeFormConfig.assignRequired}
+                      />
+                    )}
+                  </div>
                 ) : (
                   <div className="auth-field">
                     <label htmlFor="modal-task-assignee">Assigned To</label>
@@ -1768,6 +1977,8 @@ export default function TasksPanel({
                         ariaLabel="Assigned To"
                         value={form.assignedToEmail}
                         placeholder="Select inspector or engineer"
+                        advanceOnEnter
+                        dataOptional
                         options={[
                           { value: '', label: 'Unassigned' },
                           ...inspectorSortedUsers.map((u) => ({
@@ -1807,6 +2018,7 @@ export default function TasksPanel({
                       id="modal-task-due"
                       type="date"
                       autoComplete="off"
+                      data-optional="true"
                       value={form.dueDate}
                       onChange={(e) => setForm({ ...form, dueDate: e.target.value })}
                     />
@@ -1820,6 +2032,7 @@ export default function TasksPanel({
                       id="modal-task-code"
                       type="text"
                       autoComplete="off"
+                      data-optional="true"
                       placeholder="Auto-generated (TSK-...)"
                       value={form.taskCode}
                       onChange={(e) => setForm({ ...form, taskCode: e.target.value })}
@@ -1849,17 +2062,20 @@ export default function TasksPanel({
                   </div>
                 </div>
 
-                <div className="auth-field tm-col-span-2">
-                  <label htmlFor="modal-task-notes">Inspection Notes / Scope</label>
-                  <input
-                    id="modal-task-notes"
-                    type="text"
-                    autoComplete="off"
-                    placeholder="Acceptance criteria or remarks..."
-                    value={form.description}
-                    onChange={(e) => setForm({ ...form, description: e.target.value })}
-                  />
-                </div>
+                {activeFormConfig.showNotes && (
+                  <div className="auth-field tm-col-span-2">
+                    <label htmlFor="modal-task-notes">Inspection Notes / Scope</label>
+                    <input
+                      id="modal-task-notes"
+                      type="text"
+                      autoComplete="off"
+                      data-optional="true"
+                      placeholder="Acceptance criteria or remarks..."
+                      value={form.description}
+                      onChange={(e) => setForm({ ...form, description: e.target.value })}
+                    />
+                  </div>
+                )}
 
                 <div className="modal-actions-full">
                   {editingTask ? (
@@ -1908,6 +2124,13 @@ export default function TasksPanel({
           })()}
         </div>
       </Modal>
+
+      <TaskTimelineModal
+        task={timelineTask}
+        linkedNcr={timelineTask ? ncrByTaskId.get(timelineTask._id) || null : null}
+        onClose={() => setTimelineTaskId('')}
+        onOpenIir={onOpenIir}
+      />
     </section>
   );
 }

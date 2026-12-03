@@ -12,6 +12,11 @@ import { User } from '../models/User.js';
 import { normalizeEmail, resolveUserRole } from '../config/rbac.js';
 import { createOrUpdateNcrForTask } from './ncrController.js';
 import { publishQmsEvent } from '../utils/realtimeBus.js';
+import {
+  buildSplitGrnBlockerMessage,
+  closeBatchGrnRecords,
+  getSplitBatchStatus,
+} from '../utils/splitBatchGrn.js';
 
 function getFinancialYearCode(date = new Date()) {
   const month = date.getMonth();
@@ -59,9 +64,32 @@ function escapeRegExp(str = '') {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function getAssignedInspectorsList(task) {
+  if (Array.isArray(task?.assignedInspectors) && task.assignedInspectors.length > 0) {
+    const seen = new Set();
+    const list = [];
+    for (const item of task.assignedInspectors) {
+      const name = String(item?.name || item?.assignedTo || item?.email || '').trim();
+      const email = normalizeEmail(item?.email || item?.assignedToEmail || '');
+      if (!email && (!name || name.toLowerCase() === 'unassigned')) continue;
+      const key = email || name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push({ name: name || email, email });
+    }
+    if (list.length > 0) return list;
+  }
+
+  const singleEmail = normalizeEmail(task?.assignedToEmail || '');
+  const singleName = String(task?.assignedTo || '').trim();
+  if (singleEmail || (singleName && singleName.toLowerCase() !== 'unassigned')) {
+    return [{ name: singleName || singleEmail, email: singleEmail }];
+  }
+  return [];
+}
+
 function isTaskAssigned(task) {
-  const assigneeName = String(task?.assignedTo || '').trim().toLowerCase();
-  return Boolean(task?.assignedToEmail) || (Boolean(assigneeName) && assigneeName !== 'unassigned');
+  return getAssignedInspectorsList(task).length > 0;
 }
 
 function isTaskAssigner(task, user) {
@@ -76,13 +104,14 @@ function isTaskAssignee(task, user) {
   const userEmail = normalizeEmail(user.email || '');
   const userName = String(user.name || '').trim().toLowerCase();
 
-  const assigneeEmail = normalizeEmail(task.assignedToEmail || '');
-  const assigneeName = String(task.assignedTo || '').trim().toLowerCase();
-
-  return (
-    (Boolean(assigneeEmail) && Boolean(userEmail) && assigneeEmail === userEmail) ||
-    (!assigneeEmail && Boolean(assigneeName) && Boolean(userName) && assigneeName === userName)
-  );
+  return getAssignedInspectorsList(task).some((assignee) => {
+    const assigneeEmail = normalizeEmail(assignee.email || '');
+    const assigneeName = String(assignee.name || '').trim().toLowerCase();
+    return (
+      (Boolean(assigneeEmail) && Boolean(userEmail) && assigneeEmail === userEmail) ||
+      (!assigneeEmail && Boolean(assigneeName) && Boolean(userName) && assigneeName === userName)
+    );
+  });
 }
 
 function isTaskAccepted(task) {
@@ -92,12 +121,35 @@ function isTaskAccepted(task) {
 
 function canUserWorkOnTask(task, user) {
   if (!task || !user) return false;
+  if (user.role === 'QC Manager' || user.role === 'Administration') {
+    if (task.status === 'Review' || task.requiresTaskApproval) return true;
+  }
   if (task.status === 'Review') {
     return user.role === 'QC Manager' || user.role === 'Administration';
   }
   if (!isTaskAssigned(task)) return true;
 
   return isTaskAssignee(task, user) || isTaskAssigner(task, user);
+}
+
+function shouldRequireTaskApproval({
+  creatorRole = '',
+  actorEmail = '',
+  assignedToEmail = '',
+  assignedInspectors = [],
+}) {
+  const cleanCreatorRole = resolveUserRole(actorEmail, creatorRole);
+  if (['QC Inspector', 'QC Engineer'].includes(cleanCreatorRole)) {
+    return true;
+  }
+  const cleanActor = normalizeEmail(actorEmail);
+  if (!cleanActor) return false;
+  if (normalizeEmail(assignedToEmail) === cleanActor) {
+    return true;
+  }
+  return Array.isArray(assignedInspectors)
+    ? assignedInspectors.some((a) => normalizeEmail(a?.email) === cleanActor)
+    : false;
 }
 
 async function resolveAssignee(rawName = '', rawEmail = '') {
@@ -134,6 +186,52 @@ async function resolveAssignee(rawName = '', rawEmail = '') {
 
   return { assignedTo: cleanName, assignedToEmail: '' };
 }
+
+async function resolveTaskAssignmentPayload(body = {}) {
+  const rawList = Array.isArray(body?.assignedInspectors) ? body.assignedInspectors : null;
+  if (rawList !== null) {
+    const seen = new Set();
+    const assignees = [];
+    for (const entry of rawList) {
+      const rawName = typeof entry === 'string' ? entry : entry?.name || entry?.assignedTo || '';
+      const rawEmail = typeof entry === 'string' ? '' : entry?.email || entry?.assignedToEmail || '';
+      const resolved = await resolveAssignee(rawName, rawEmail);
+      if (!resolved.assignedToEmail && resolved.assignedTo.toLowerCase() === 'unassigned') {
+        continue;
+      }
+      const uniqueKey = resolved.assignedToEmail || resolved.assignedTo.toLowerCase();
+      if (seen.has(uniqueKey)) continue;
+      seen.add(uniqueKey);
+      assignees.push({
+        name: resolved.assignedTo,
+        email: resolved.assignedToEmail,
+      });
+    }
+    if (assignees.length === 0) {
+      return { assignedTo: 'Unassigned', assignedToEmail: '', assignedInspectors: [] };
+    }
+    return {
+      assignedTo: assignees.map((a) => a.name).join(', '),
+      assignedToEmail: assignees[0].email || '',
+      assignedInspectors: assignees,
+    };
+  }
+
+  const resolved = await resolveAssignee(body?.assignedTo || '', body?.assignedToEmail || '');
+  const assigned =
+    Boolean(resolved.assignedToEmail) || resolved.assignedTo.toLowerCase() !== 'unassigned';
+  return {
+    assignedTo: resolved.assignedTo,
+    assignedToEmail: resolved.assignedToEmail,
+    assignedInspectors: assigned
+      ? [{ name: resolved.assignedTo, email: resolved.assignedToEmail }]
+      : [],
+  };
+}
+
+const INTERMEDIATE_QC_DESCRIPTIONS = ['Assembly Line', 'Intermediate QC'];
+
+const SUBCATEGORY_REQUIRED_ASSIGNMENT = new Set(['Intermediate QC']);
 
 const CATEGORY_SCHEMA = {
   'Inward Inspection': [
@@ -180,6 +278,10 @@ const SUBCATEGORY_SCHEMA = {
   'Electrical & Electronics components Inward': INWARD_COMPONENT_FIELDS,
   'Bought - out (Consumables)': INWARD_COMPONENT_FIELDS,
   'Sub - Assembly QC': INWARD_SUBASSEMBLY_FIELDS,
+  'Intermediate QC': [
+    { key: 'deviceModel', label: 'Device / Model', required: true },
+    { key: 'inspectionDescription', label: 'Inspection Description', required: true },
+  ],
 };
 
 function sanitizeCategoryDetails(category, subCategory, rawDetails = {}) {
@@ -187,9 +289,20 @@ function sanitizeCategoryDetails(category, subCategory, rawDetails = {}) {
   const cleaned = {};
   for (const field of fields) {
     const val = rawDetails?.[field.key];
-    const strVal = val === undefined || val === null ? '' : String(val).trim();
+    let strVal = val === undefined || val === null ? '' : String(val).trim();
     if (field.required && !strVal) {
       return { error: `${field.label} is required for ${subCategory || category}.` };
+    }
+    if (field.key === 'inspectionDescription' && strVal) {
+      const matchedDesc = INTERMEDIATE_QC_DESCRIPTIONS.find(
+        (opt) => opt.toLowerCase() === strVal.toLowerCase()
+      );
+      if (!matchedDesc) {
+        return {
+          error: `Inspection Description must be one of: ${INTERMEDIATE_QC_DESCRIPTIONS.join(', ')}.`,
+        };
+      }
+      strVal = matchedDesc;
     }
     if (field.key === 'receivedQty' && strVal) {
       const qty = Number(strVal);
@@ -263,11 +376,14 @@ export async function listTasks(req, res, next) {
         { title: regex },
         { subCategory: regex },
         { assignedTo: regex },
+        { 'assignedInspectors.name': regex },
         { description: regex },
         { 'details.partName': regex },
         { 'details.partNumber': regex },
         { 'details.assemblyName': regex },
         { 'details.deviceName': regex },
+        { 'details.deviceModel': regex },
+        { 'details.inspectionDescription': regex },
         { 'details.vendorName': regex },
         { 'details.grnNumber': regex },
       ];
@@ -327,7 +443,11 @@ export async function createTask(req, res, next) {
           ? details.partNumber
             ? `${details.partName} (${details.partNumber})`
             : details.partName
-          : '');
+          : details.deviceModel
+            ? details.inspectionDescription
+              ? `${details.deviceModel} (${details.inspectionDescription})`
+              : details.deviceModel
+            : '');
 
     if (!derivedTitle) {
       return res.status(400).json({ error: 'Task title is required.' });
@@ -335,6 +455,7 @@ export async function createTask(req, res, next) {
 
     const actorEmail = normalizeEmail(req.user?.email || '');
     const actorName = String(req.user?.name || actorEmail).trim();
+    const actorRole = resolveUserRole(actorEmail, req.user?.role);
 
     let parsedDueDate;
     if (dueDate) {
@@ -416,6 +537,7 @@ export async function createTask(req, res, next) {
           candidateCode = `TSK-${Date.now().toString().slice(-5)}-${partNum}`;
         }
 
+        const entryInspectors = [{ name: entry.assignedTo, email: entry.assignedToEmail }];
         const created = await Task.create({
           taskCode: candidateCode,
           title: derivedTitle,
@@ -425,6 +547,7 @@ export async function createTask(req, res, next) {
           status: 'To Do',
           assignedTo: entry.assignedTo,
           assignedToEmail: entry.assignedToEmail,
+          assignedInspectors: entryInspectors,
           assignedBy: actorEmail,
           assignedByName: actorName,
           dueDate: parsedDueDate,
@@ -441,6 +564,13 @@ export async function createTask(req, res, next) {
             totalLotQty,
           },
           createdBy: actorEmail,
+          createdByRole: actorRole,
+          requiresTaskApproval: shouldRequireTaskApproval({
+            creatorRole: actorRole,
+            actorEmail,
+            assignedToEmail: entry.assignedToEmail,
+            assignedInspectors: entryInspectors,
+          }),
         });
         createdTasks.push(created);
       }
@@ -453,10 +583,23 @@ export async function createTask(req, res, next) {
       });
     }
 
-    const { assignedTo, assignedToEmail } = await resolveAssignee(
-      rawAssignedTo,
-      rawAssignedToEmail
-    );
+    const { assignedTo, assignedToEmail, assignedInspectors } =
+      await resolveTaskAssignmentPayload({
+        assignedTo: rawAssignedTo,
+        assignedToEmail: rawAssignedToEmail,
+        assignedInspectors: req.body?.assignedInspectors,
+      });
+
+    if (
+      SUBCATEGORY_REQUIRED_ASSIGNMENT.has(subCategory) &&
+      assignedInspectors.length === 0
+    ) {
+      return res.status(400).json({
+        error: `Select at least one QC inspector for ${subCategory}.`,
+      });
+    }
+
+    const hasAssignees = isTaskAssigned({ assignedTo, assignedToEmail, assignedInspectors });
 
     const created = await Task.create({
       taskCode: baseCode,
@@ -467,12 +610,20 @@ export async function createTask(req, res, next) {
       status: 'To Do',
       assignedTo,
       assignedToEmail,
-      assignedBy: isTaskAssigned({ assignedTo, assignedToEmail }) ? actorEmail : '',
-      assignedByName: isTaskAssigned({ assignedTo, assignedToEmail }) ? actorName : '',
+      assignedInspectors,
+      assignedBy: hasAssignees ? actorEmail : '',
+      assignedByName: hasAssignees ? actorName : '',
       dueDate: parsedDueDate,
       description,
       details,
       createdBy: actorEmail,
+      createdByRole: actorRole,
+      requiresTaskApproval: shouldRequireTaskApproval({
+        creatorRole: actorRole,
+        actorEmail,
+        assignedToEmail,
+        assignedInspectors,
+      }),
     });
 
     publishQmsEvent({ scope: 'tasks', action: 'create', entityId: created._id, actorEmail });
@@ -516,6 +667,37 @@ export async function updateTask(req, res, next) {
       });
     }
 
+    if (req.body?.taskApprovalDecision !== undefined) {
+      const decision = String(req.body.taskApprovalDecision || '').trim().toLowerCase();
+      if (!['QC Manager', 'Administration'].includes(req.user?.role)) {
+        return res.status(403).json({
+          error: 'Only a QC Manager or Administrator can approve or return tasks.',
+        });
+      }
+      const actorEmail = normalizeEmail(req.user?.email || '');
+      const actorName = String(req.user?.name || actorEmail).trim();
+      const notes = String(req.body?.taskApprovalNotes || '').trim();
+      if (decision === 'approve') {
+        existing.requiresTaskApproval = false;
+        existing.taskApprovedAt = new Date();
+        existing.taskApprovedBy = actorEmail;
+        existing.taskApprovedByName = actorName;
+        if (notes) existing.taskApprovalNotes = notes;
+        if (
+          existing.status === 'Review' &&
+          !existing.iirNumber &&
+          !existing.iirReport?.sampledQty
+        ) {
+          existing.status = 'Complete';
+        }
+      } else if (decision === 'return') {
+        if (notes) existing.taskApprovalNotes = notes;
+        if (existing.status === 'Review') {
+          existing.status = 'In Progress';
+        }
+      }
+    }
+
     if (req.body?.status) {
       const check = validateSequentialTaskStatus(existing.status, req.body.status);
       if (!check.valid) {
@@ -536,10 +718,23 @@ export async function updateTask(req, res, next) {
       existing.subCategory = nextSub;
     }
     if (req.body?.priority !== undefined) existing.priority = req.body.priority;
-    if (req.body?.assignedTo !== undefined || req.body?.assignedToEmail !== undefined) {
-      const resolved = await resolveAssignee(req.body.assignedTo, req.body.assignedToEmail);
+    if (
+      req.body?.assignedInspectors !== undefined ||
+      req.body?.assignedTo !== undefined ||
+      req.body?.assignedToEmail !== undefined
+    ) {
+      const resolved = await resolveTaskAssignmentPayload(req.body);
+      if (
+        SUBCATEGORY_REQUIRED_ASSIGNMENT.has(existing.subCategory) &&
+        resolved.assignedInspectors.length === 0
+      ) {
+        return res.status(400).json({
+          error: `Select at least one QC inspector for ${existing.subCategory}.`,
+        });
+      }
       existing.assignedTo = resolved.assignedTo;
       existing.assignedToEmail = resolved.assignedToEmail;
+      existing.assignedInspectors = resolved.assignedInspectors;
       if (isTaskAssigned(resolved)) {
         existing.assignedBy = normalizeEmail(req.user?.email || '');
         existing.assignedByName = String(req.user?.name || req.user?.email || '').trim();
@@ -611,6 +806,7 @@ export async function acceptTask(req, res, next) {
 
     const actorEmail = normalizeEmail(req.user?.email || '');
     const actorName = String(req.user?.name || actorEmail).trim();
+    const actorRole = resolveUserRole(actorEmail, req.user?.role);
 
     if (!isTaskAssigned(existing)) {
       existing.assignedTo = actorName;
@@ -680,7 +876,17 @@ export async function deleteTask(req, res, next) {
   }
 }
 
-const VALID_IIR_DISPOSITIONS = ['Accepted', 'Accepted with Deviation', 'Rejected / Hold'];
+const VALID_IIR_DISPOSITIONS = [
+  'Accepted',
+  'Accepted with Deviation',
+  'Conditionally Approved',
+  'Rejected / Hold',
+];
+function isDimensionalRejectionReason(reason = '') {
+  const text = String(reason || '').trim().toLowerCase();
+  return text === 'out of dimensional tolerance' || text.includes('dimension');
+}
+
 const VALID_CHECK_RESULTS = ['Pass', 'Fail', 'N/A'];
 
 export async function submitTaskIir(req, res, next) {
@@ -694,22 +900,16 @@ export async function submitTaskIir(req, res, next) {
       return res.status(404).json({ error: 'Task not found.' });
     }
 
-    if (!canUserWorkOnTask(existing, req.user)) {
-      return res.status(403).json({
-        error: `Access denied: only ${existing.assignedTo || 'the assigned person'} and the task assigner can work on this IIR.`,
-      });
-    }
-
     if (req.body?.action === 'close_grn') {
       if (!['QC Manager', 'Administration'].includes(req.user?.role)) {
         return res.status(403).json({
           error: 'Only a QC Manager or Administrator can close GRN for an IIR.',
         });
       }
-      const openNcr = await Ncr.findOne({ taskId: existing._id, grnClosed: { $ne: true } });
-      if (openNcr) {
+      const splitStatus = await getSplitBatchStatus(existing);
+      if (!splitStatus.canCloseGrn) {
         return res.status(400).json({
-          error: `Linked ${openNcr.ncrNumber} is still open. Close it via NCR to DRN or Pending NCR to IIR first.`,
+          error: buildSplitGrnBlockerMessage(splitStatus),
         });
       }
       const actorEmail = normalizeEmail(req.user?.email || '');
@@ -719,6 +919,9 @@ export async function submitTaskIir(req, res, next) {
       }
       const now = new Date();
       const prevReport = existing.iirReport?.toObject ? existing.iirReport.toObject() : existing.iirReport || {};
+      const managerNotes = req.body?.managerReviewNotes
+        ? String(req.body.managerReviewNotes).trim()
+        : '';
       existing.status = 'Complete';
       existing.iirReport = {
         ...prevReport,
@@ -730,14 +933,26 @@ export async function submitTaskIir(req, res, next) {
         completedAt: prevReport.completedAt || now,
         completedBy: prevReport.completedBy || actorEmail,
         completedByName: prevReport.completedByName || actorName,
-        ...(req.body?.managerReviewNotes
-          ? { managerReviewNotes: String(req.body.managerReviewNotes).trim() }
-          : {}),
+        ...(managerNotes ? { managerReviewNotes: managerNotes } : {}),
         updatedAt: now,
       };
       await existing.save();
+      await closeBatchGrnRecords({
+        taskIds: splitStatus.siblingIds,
+        actorEmail,
+        actorName,
+        closedAt: now,
+        managerNotes,
+      });
       publishQmsEvent({ scope: 'tasks', action: 'close_grn', entityId: existing._id, actorEmail });
+      publishQmsEvent({ scope: 'ncrs', action: 'close_grn', entityId: existing._id, actorEmail });
       return res.json({ data: existing });
+    }
+
+    if (!canUserWorkOnTask(existing, req.user)) {
+      return res.status(403).json({
+        error: `Access denied: only ${existing.assignedTo || 'the assigned person'} and the task assigner can work on this IIR.`,
+      });
     }
 
     if (existing.status === 'Complete') {
@@ -806,13 +1021,18 @@ export async function submitTaskIir(req, res, next) {
       const rawQty = String(item?.qty ?? '').trim();
       const qtyNum = rawQty === '' ? 0 : Number(rawQty);
       const reason = String(item?.reason || '').trim();
+      const observedMeasurement = String(item?.observedMeasurement || '').trim();
       if (!Number.isFinite(qtyNum) || qtyNum < 0) {
         return res.status(400).json({
           error: `Rejection row ${i + 1} quantity must be a valid non-negative number.`,
         });
       }
-      if (qtyNum > 0 || reason) {
-        rejections.push({ qty: qtyNum, reason });
+      if (qtyNum > 0 || reason || observedMeasurement) {
+        rejections.push({
+          qty: qtyNum,
+          reason,
+          observedMeasurement: isDimensionalRejectionReason(reason) ? observedMeasurement : '',
+        });
       }
     }
 
@@ -922,6 +1142,15 @@ export async function submitTaskIir(req, res, next) {
             error: `Enter a rejected quantity greater than 0 for "${rejRow.reason}".`,
           });
         }
+        if (
+          rejRow.qty > 0 &&
+          isDimensionalRejectionReason(rejRow.reason) &&
+          !rejRow.observedMeasurement
+        ) {
+          return res.status(400).json({
+            error: `Enter Observed Measurement for dimensional rejection on row ${i + 1} ("${rejRow.reason}").`,
+          });
+        }
       }
       if (effectiveRejectedQty > 0) {
         if (rejections.length === 0) {
@@ -983,6 +1212,7 @@ export async function submitTaskIir(req, res, next) {
 
     const actorEmail = normalizeEmail(req.user?.email || '');
     const actorName = String(req.user?.name || actorEmail).trim();
+    const actorRole = resolveUserRole(actorEmail, req.user?.role);
 
     if (isTaskAssignee(existing, req.user) && !existing.acceptedAt) {
       existing.acceptedAt = new Date();
@@ -1082,21 +1312,6 @@ export async function submitTaskIir(req, res, next) {
 
     if (targetAction === 'complete') {
       existing.status = 'Complete';
-      await Ncr.updateMany(
-        { taskId: existing._id, status: 'Review' },
-        {
-          $set: {
-            status: 'Approved',
-            reviewedAt: new Date(),
-            reviewedBy: actorEmail,
-            reviewedByName: actorName,
-            ...(managerReviewNotes ? { managerNotes: managerReviewNotes } : {}),
-          },
-        }
-      );
-      if (createdNcr) {
-        createdNcr.status = 'Approved';
-      }
     } else if (targetAction === 'review') {
       existing.status = 'Review';
     } else if (targetAction === 'return') {

@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  Clock,
   FileDown,
   Keyboard,
   Lock,
@@ -18,6 +19,7 @@ import {
 import CustomSelect, { focusAdjacentField } from './CustomSelect.jsx';
 import Modal from './Modal.jsx';
 import { IirSkeletonSheet } from './SkeletonLoaders.jsx';
+import { TaskOverviewTimelineSection } from './TaskTimelineOverview.jsx';
 import { downloadIirPdfReport } from '../utils/iirPdfReport.js';
 import {
   canUserWorkOnTask,
@@ -28,6 +30,7 @@ import {
 
 const DISPOSITION_OPTIONS = [
   'Accepted',
+  'Conditionally Approved',
   'Accepted with Deviation',
   'Rejected / Hold',
 ];
@@ -150,6 +153,11 @@ const PREDEFINED_REJECTION_REASONS = [
   'Electrical / Functional Failure',
   'Wrong Material / Specification',
 ];
+
+function isDimensionalRejectionReason(reason = '') {
+  const text = String(reason || '').trim().toLowerCase();
+  return text === 'out of dimensional tolerance' || text.includes('dimension');
+}
 
 function clampSampleCount(val) {
   const num = Number(val);
@@ -406,7 +414,8 @@ function getTaskSpecEntries(task) {
   if (d.partName) entries.push(['Part Name', d.partName]);
   if (d.assemblyName) entries.push(['Assembly Name', d.assemblyName]);
   if (d.deviceName) entries.push(['Device Name', d.deviceName]);
-  if (d.deviceModel) entries.push(['Device Model', d.deviceModel]);
+  if (d.deviceModel) entries.push(['Device / Model', d.deviceModel]);
+  if (d.inspectionDescription) entries.push(['Inspection Description', d.inspectionDescription]);
   if (d.vendorName || d.supplierName) entries.push(['Vendor Name', d.vendorName || d.supplierName]);
   if (d.partNumber) entries.push(['Part Number', d.partNumber]);
   if (d.serialNumber) entries.push(['Serial / Unit #', d.serialNumber]);
@@ -426,6 +435,7 @@ function getTaskSpecEntries(task) {
 
 export default function TaskIirPage({
   task,
+  ncrs = [],
   currentUser,
   permissions,
   loading = false,
@@ -434,6 +444,7 @@ export default function TaskIirPage({
   onSaveIir,
   onOpenNcrs,
 }) {
+  const [showOverviewTimeline, setShowOverviewTimeline] = useState(false);
   const [inspectionDate, setInspectionDate] = useState(
     () => new Date().toISOString().slice(0, 10)
   );
@@ -536,6 +547,7 @@ export default function TaskIirPage({
         ? report.rejections.map((r) => ({
             qty: r?.qty !== undefined && r?.qty !== null ? String(r.qty) : '',
             reason: String(r?.reason || ''),
+            observedMeasurement: String(r?.observedMeasurement || ''),
           }))
         : []
     );
@@ -549,6 +561,10 @@ export default function TaskIirPage({
   }, [task]);
 
   const specEntries = useMemo(() => getTaskSpecEntries(task), [task]);
+  const linkedNcr = useMemo(
+    () => (task ? ncrs.find((n) => n.taskId === task._id) || null : null),
+    [ncrs, task]
+  );
 
   const isCompleted = task?.status === 'Complete';
   const isInReview = task?.status === 'Review';
@@ -1017,11 +1033,12 @@ export default function TaskIirPage({
     const nextRejected = Math.max(0, baseLot - accN);
     setRejectedQty(String(nextRejected));
     if (nextRejected > 0 && rejections.length === 0) {
-      setRejections([{ qty: String(nextRejected), reason: '' }]);
+      setRejections([{ qty: String(nextRejected), reason: '', observedMeasurement: '' }]);
     } else if (
       nextRejected === 0 &&
       rejections.length === 1 &&
-      !String(rejections[0]?.reason || '').trim()
+      !String(rejections[0]?.reason || '').trim() &&
+      !String(rejections[0]?.observedMeasurement || '').trim()
     ) {
       setRejections([]);
     }
@@ -1031,7 +1048,7 @@ export default function TaskIirPage({
     if (!canWork) return;
     const nextIdx = rejections.length;
     const seedQty = remainingRejectedToAllocate > 0 ? String(remainingRejectedToAllocate) : '';
-    const nextRows = [...rejections, { qty: seedQty, reason: '' }];
+    const nextRows = [...rejections, { qty: seedQty, reason: '', observedMeasurement: '' }];
     setRejections(nextRows);
     requestAnimationFrame(() => {
       const qtyEl = document.getElementById(`rejection-qty-${nextIdx}`);
@@ -1045,7 +1062,13 @@ export default function TaskIirPage({
 
   function updateRejectionRow(index, field, value) {
     setRejections((prev) =>
-      prev.map((item, idx) => (idx === index ? { ...item, [field]: value } : item))
+      prev.map((item, idx) => {
+        if (idx !== index) return item;
+        if (field === 'reason' && !isDimensionalRejectionReason(value)) {
+          return { ...item, reason: value, observedMeasurement: '' };
+        }
+        return { ...item, [field]: value };
+      })
     );
   }
 
@@ -1056,7 +1079,7 @@ export default function TaskIirPage({
   function handleEnterAdvance(e) {
     if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault();
-    focusAdjacentField(e.currentTarget, e.shiftKey ? -1 : 1);
+    focusAdjacentField(e.currentTarget, e.shiftKey ? -1 : 1, { skipOptional: true });
   }
 
   function jumpToSection(sectionKey) {
@@ -1125,11 +1148,17 @@ export default function TaskIirPage({
       );
 
     const cleanRejections = rejections
-      .map((r) => ({
-        qty: String(r?.qty ?? '').trim() === '' ? 0 : Number(r.qty),
-        reason: String(r?.reason || '').trim(),
-      }))
-      .filter((r) => r.qty > 0 || r.reason);
+      .map((r) => {
+        const reason = String(r?.reason || '').trim();
+        return {
+          qty: String(r?.qty ?? '').trim() === '' ? 0 : Number(r.qty),
+          reason,
+          observedMeasurement: isDimensionalRejectionReason(reason)
+            ? String(r?.observedMeasurement || '').trim()
+            : '',
+        };
+      })
+      .filter((r) => r.qty > 0 || r.reason || r.observedMeasurement);
 
     const payloadAcceptedQty = hasAcceptedEntry && Number.isFinite(acceptedNum) ? acceptedNum : 0;
     const payloadRejectedQty = hasAcceptedEntry ? rejectedNum : 0;
@@ -1163,6 +1192,12 @@ export default function TaskIirPage({
         }
         if (!rejRow.reason) {
           setFormError(`Enter Reason for Rejection on rejection row ${i + 1} (Qty ${rejRow.qty}).`);
+          return;
+        }
+        if (isDimensionalRejectionReason(rejRow.reason) && !rejRow.observedMeasurement) {
+          setFormError(
+            `Enter Observed Measurement for dimensional rejection on row ${i + 1} (${rejRow.reason}).`
+          );
           return;
         }
       }
@@ -1396,6 +1431,16 @@ export default function TaskIirPage({
               <span>Download Report (PDF)</span>
             </button>
           )}
+          <button
+            type="button"
+            className={`iir-shortcut-toggle ${showOverviewTimeline ? 'is-active' : ''}`}
+            aria-expanded={showOverviewTimeline}
+            title="Toggle current status overview and activity timeline"
+            onClick={() => setShowOverviewTimeline((prev) => !prev)}
+          >
+            <Clock size={14} strokeWidth={1.8} aria-hidden="true" />
+            <span>Overview &amp; Timeline</span>
+          </button>
           <button
             type="button"
             className={`iir-shortcut-toggle ${showShortcuts ? 'is-active' : ''}`}
@@ -1632,6 +1677,12 @@ export default function TaskIirPage({
                 {formError}
               </div>
             )}
+          </div>
+        )}
+
+        {showOverviewTimeline && (
+          <div className="iir-timeline-drawer">
+            <TaskOverviewTimelineSection task={task} linkedNcr={linkedNcr} />
           </div>
         )}
 
@@ -2302,6 +2353,11 @@ export default function TaskIirPage({
                   ? `${acceptedNum} acc + ${rejectedNum} rej / ${rawReceivedLot} received`
                   : `${acceptedNum} acc + ${rejectedNum} rej / ${sampledNum || 0} sampled`}
               </span>
+              {Number(task?.iirReport?.conditionallyApprovedQty || 0) > 0 && (
+                <span className="iir-balance-pill is-valid">
+                  +{task.iirReport.conditionallyApprovedQty} Conditionally Approved
+                </span>
+              )}
             </div>
           </div>
 
@@ -2410,6 +2466,7 @@ export default function TaskIirPage({
                 id="iir-ncr"
                 type="text"
                 autoComplete="off"
+                data-optional="true"
                 disabled={!canWork}
                 placeholder={
                   rejectedNum > 0
@@ -2463,57 +2520,83 @@ export default function TaskIirPage({
 
             {hasRejectionRows ? (
               <div className="iir-rejection-list">
-                {rejections.map((rej, rIdx) => (
-                  <div
-                    key={rIdx}
-                    className={`iir-rejection-row ${!canWork ? 'is-readonly' : ''}`.trim()}
-                  >
-                    <span className="iir-row-num">{String(rIdx + 1).padStart(2, '0')}</span>
+                {rejections.map((rej, rIdx) => {
+                  const needsObservedMeasurement = isDimensionalRejectionReason(rej.reason);
+                  return (
+                    <div
+                      key={rIdx}
+                      className={`iir-rejection-row ${needsObservedMeasurement ? 'has-measurement' : ''} ${
+                        !canWork ? 'is-readonly' : ''
+                      }`.trim()}
+                    >
+                      <span className="iir-row-num">{String(rIdx + 1).padStart(2, '0')}</span>
 
-                    <div className="iir-cell-field">
-                      <label htmlFor={`rejection-qty-${rIdx}`}>Rejected Qty *</label>
-                      <input
-                        id={`rejection-qty-${rIdx}`}
-                        type="number"
-                        min="1"
-                        autoComplete="off"
-                        disabled={!canWork}
-                        placeholder="Qty"
-                        value={rej.qty}
-                        onFocus={(e) => e.currentTarget.select()}
-                        onChange={(e) => updateRejectionRow(rIdx, 'qty', e.target.value)}
-                        onKeyDown={handleEnterAdvance}
-                      />
+                      <div className="iir-cell-field">
+                        <label htmlFor={`rejection-qty-${rIdx}`}>Rejected Qty *</label>
+                        <input
+                          id={`rejection-qty-${rIdx}`}
+                          type="number"
+                          min="1"
+                          autoComplete="off"
+                          disabled={!canWork}
+                          placeholder="Qty"
+                          value={rej.qty}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onChange={(e) => updateRejectionRow(rIdx, 'qty', e.target.value)}
+                          onKeyDown={handleEnterAdvance}
+                        />
+                      </div>
+
+                      <div className="iir-cell-field">
+                        <label htmlFor={`rejection-reason-${rIdx}`}>Reason for Rejection *</label>
+                        <CustomSelect
+                          id={`rejection-reason-${rIdx}`}
+                          ariaLabel={`Reason for rejection ${rIdx + 1}`}
+                          disabled={!canWork}
+                          value={rej.reason || ''}
+                          placeholder="Select or type rejection reason"
+                          options={PREDEFINED_REJECTION_REASONS}
+                          allowCustom
+                          inlineSearch
+                          advanceOnEnter
+                          onChange={(val) => updateRejectionRow(rIdx, 'reason', val)}
+                        />
+                      </div>
+
+                      {needsObservedMeasurement && (
+                        <div className="iir-cell-field">
+                          <label htmlFor={`rejection-observed-${rIdx}`}>
+                            Observed Measurement *
+                          </label>
+                          <input
+                            id={`rejection-observed-${rIdx}`}
+                            type="text"
+                            autoComplete="off"
+                            disabled={!canWork}
+                            placeholder="e.g. 24.85 mm (Spec 25.0 ± 0.1)"
+                            value={rej.observedMeasurement || ''}
+                            onFocus={(e) => e.currentTarget.select()}
+                            onChange={(e) =>
+                              updateRejectionRow(rIdx, 'observedMeasurement', e.target.value)
+                            }
+                            onKeyDown={handleEnterAdvance}
+                          />
+                        </div>
+                      )}
+
+                      {canWork && (
+                        <button
+                          type="button"
+                          className="iir-row-remove iir-rejection-remove"
+                          aria-label={`Remove rejection row ${rIdx + 1}`}
+                          onClick={() => removeRejectionRow(rIdx)}
+                        >
+                          <Trash2 size={14} strokeWidth={1.75} />
+                        </button>
+                      )}
                     </div>
-
-                    <div className="iir-cell-field">
-                      <label htmlFor={`rejection-reason-${rIdx}`}>Reason for Rejection *</label>
-                      <CustomSelect
-                        id={`rejection-reason-${rIdx}`}
-                        ariaLabel={`Reason for rejection ${rIdx + 1}`}
-                        disabled={!canWork}
-                        value={rej.reason || ''}
-                        placeholder="Select or type rejection reason"
-                        options={PREDEFINED_REJECTION_REASONS}
-                        allowCustom
-                        inlineSearch
-                        advanceOnEnter
-                        onChange={(val) => updateRejectionRow(rIdx, 'reason', val)}
-                      />
-                    </div>
-
-                    {canWork && (
-                      <button
-                        type="button"
-                        className="iir-row-remove iir-rejection-remove"
-                        aria-label={`Remove rejection row ${rIdx + 1}`}
-                        onClick={() => removeRejectionRow(rIdx)}
-                      >
-                        <Trash2 size={14} strokeWidth={1.75} />
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             ) : (
               <p className="iir-rejection-empty">
@@ -2631,12 +2714,16 @@ export default function TaskIirPage({
                     type="button"
                     className="btn btn-primary tm-btn-icon"
                     disabled={Boolean(busyAction)}
-                    title="Approve & Complete IIR (Ctrl+Enter)"
+                    title="Approve IIR for Accepted Qty only (Ctrl+Enter)"
                     onClick={() => handleAction('complete')}
                   >
                     <CheckCircle2 size={15} strokeWidth={1.85} aria-hidden="true" />
                     <span>
-                      {busyAction === 'complete' ? 'Approving...' : 'Approve & Complete IIR'}
+                      {busyAction === 'complete'
+                        ? 'Approving...'
+                        : rejectedNum > 0
+                          ? `Approve IIR (${acceptedNum} Accepted pcs)`
+                          : 'Approve & Complete IIR'}
                     </span>
                   </button>
                 </>

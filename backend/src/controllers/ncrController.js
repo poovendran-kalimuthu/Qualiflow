@@ -4,6 +4,11 @@ import { Task } from '../models/Task.js';
 import { User } from '../models/User.js';
 import { normalizeEmail } from '../config/rbac.js';
 import { publishQmsEvent } from '../utils/realtimeBus.js';
+import {
+  buildSplitGrnBlockerMessage,
+  closeBatchGrnRecords,
+  getSplitBatchStatus,
+} from '../utils/splitBatchGrn.js';
 
 function getFinancialYearCode(date = new Date()) {
   const month = date.getMonth();
@@ -125,9 +130,11 @@ export async function listNcrs(req, res, next) {
 export async function reviewNcr(req, res, next) {
   try {
     const role = req.user?.role;
-    if (role !== 'QC Manager' && role !== 'Administration') {
+    const isManagerOrAdmin = role === 'QC Manager' || role === 'Administration';
+    const canWorkNcr = isManagerOrAdmin || role === 'QC Engineer';
+    if (!canWorkNcr) {
       return res.status(403).json({
-        error: 'Only a QC Manager or Administrator can add CAPA, issue DRN, or close GRN.',
+        error: 'Only a QC Engineer, QC Manager, or Administrator can work on NCR records.',
       });
     }
 
@@ -142,11 +149,128 @@ export async function reviewNcr(req, res, next) {
 
     const actorEmail = normalizeEmail(req.user?.email || '');
     const actorName = String(req.user?.name || actorEmail).trim();
-    const action = String(req.body?.action || '').trim();
+    const rawAction = String(req.body?.action || '').trim();
     const managerNotes = String(req.body?.managerNotes ?? '').trim();
     const deviationRef = String(req.body?.deviationRef ?? '').trim();
 
-    if (req.body?.capa && typeof req.body.capa === 'object') {
+    if (
+      !isManagerOrAdmin &&
+      ['close_grn', 'approve_ncr', 'return_to_engineer'].includes(rawAction)
+    ) {
+      return res.status(403).json({
+        error: 'Only a QC Manager or Administrator can approve NCRs or close GRN.',
+      });
+    }
+
+    const ACTION_TO_PROPOSAL = {
+      move_to_drn: 'DRN',
+      approve_to_iir: 'Move to IIR',
+      conditionally_approved: 'Conditionally Approved',
+      accept_with_deviation: 'Accepted with Deviation',
+    };
+    const PROPOSAL_TO_ACTION = {
+      DRN: 'move_to_drn',
+      'Move to IIR': 'approve_to_iir',
+      'Conditionally Approved': 'conditionally_approved',
+      'Accepted with Deviation': 'accept_with_deviation',
+    };
+
+    const action =
+      rawAction === 'approve_ncr'
+        ? PROPOSAL_TO_ACTION[req.body?.proposedDisposition || ncr.proposedDisposition] ||
+          'approve_to_iir'
+        : !isManagerOrAdmin && ACTION_TO_PROPOSAL[rawAction]
+          ? 'submit_for_approval'
+          : rawAction;
+
+    if (action === 'update_details') {
+      const nextPartName = String(req.body?.partName ?? '').trim();
+      const nextPartNumber = String(req.body?.partNumber ?? '').trim();
+      const nextVendorName = String(req.body?.vendorName ?? '').trim();
+      if (!nextPartName || !nextVendorName) {
+        return res.status(400).json({
+          error: 'Part Name and Vendor Name are required.',
+        });
+      }
+      ncr.partName = nextPartName;
+      ncr.partNumber = nextPartNumber;
+      ncr.vendorName = nextVendorName;
+      ncr.title = nextPartNumber
+        ? `NCR — ${nextPartName} (${nextPartNumber})`
+        : `NCR — ${nextPartName}`;
+      await ncr.save();
+
+      if (ncr.taskId) {
+        const linkedTask = await Task.findById(ncr.taskId);
+        if (linkedTask) {
+          const prevDetails =
+            linkedTask.details && typeof linkedTask.details === 'object' ? linkedTask.details : {};
+          const detailKeyName =
+            prevDetails.assemblyName && !prevDetails.partName ? 'assemblyName' : 'partName';
+          const vendorKeyName =
+            prevDetails.supplierName && !prevDetails.vendorName ? 'supplierName' : 'vendorName';
+          linkedTask.details = {
+            ...prevDetails,
+            [detailKeyName]: nextPartName,
+            ...(nextPartNumber || prevDetails.partNumber !== undefined
+              ? { partNumber: nextPartNumber }
+              : {}),
+            [vendorKeyName]: nextVendorName,
+          };
+          linkedTask.title = nextPartNumber
+            ? `${nextPartName} (${nextPartNumber})`
+            : nextPartName;
+          if (typeof linkedTask.markModified === 'function') {
+            linkedTask.markModified('details');
+          }
+          await linkedTask.save();
+        }
+      }
+
+      publishQmsEvent({ scope: 'ncrs', action: 'update_details', entityId: ncr._id, actorEmail });
+      if (ncr.taskId) {
+        publishQmsEvent({ scope: 'tasks', action: 'update', entityId: ncr.taskId, actorEmail });
+      }
+      return res.json({ data: ncr });
+    }
+
+    const now = new Date();
+    const hasIncomingActivities = Array.isArray(req.body?.capaActivities);
+    if (hasIncomingActivities) {
+      const normalizedActivities = req.body.capaActivities
+        .map((entry) => ({
+          rejectionReason: String(entry?.rejectionReason ?? '').trim(),
+          rootCause: String(entry?.rootCause ?? '').trim(),
+          correctiveAction: String(entry?.correctiveAction ?? '').trim(),
+          preventiveAction: String(entry?.preventiveAction ?? '').trim(),
+          addedBy: actorEmail,
+          addedByName: actorName,
+          addedAt: now,
+        }))
+        .filter(
+          (item) => item.rootCause || item.correctiveAction || item.preventiveAction
+        );
+
+      ncr.capaActivities = normalizedActivities;
+      const primary = normalizedActivities[0] || {};
+      ncr.capa = {
+        rootCause: normalizedActivities
+          .map((a) => a.rootCause)
+          .filter(Boolean)
+          .join(' | '),
+        correctiveAction: normalizedActivities
+          .map((a) => a.correctiveAction)
+          .filter(Boolean)
+          .join(' | '),
+        preventiveAction: normalizedActivities
+          .map((a) => a.preventiveAction)
+          .filter(Boolean)
+          .join(' | '),
+        addedBy: normalizedActivities.length > 0 ? primary.addedBy || actorEmail : '',
+        addedByName: normalizedActivities.length > 0 ? primary.addedByName || actorName : '',
+        addedAt: normalizedActivities.length > 0 ? now : undefined,
+      };
+    } else if (req.body?.capa && typeof req.body.capa === 'object') {
       const rootCause = String(req.body.capa.rootCause ?? ncr.capa?.rootCause ?? '').trim();
       const correctiveAction = String(
         req.body.capa.correctiveAction ?? ncr.capa?.correctiveAction ?? ''
@@ -160,8 +284,23 @@ export async function reviewNcr(req, res, next) {
         preventiveAction,
         addedBy: actorEmail,
         addedByName: actorName,
-        addedAt: new Date(),
+        addedAt: now,
       };
+      if (rootCause || correctiveAction || preventiveAction) {
+        ncr.capaActivities = [
+          {
+            rejectionReason: String(req.body.capa.rejectionReason ?? '').trim(),
+            rootCause,
+            correctiveAction,
+            preventiveAction,
+            addedBy: actorEmail,
+            addedByName: actorName,
+            addedAt: now,
+          },
+        ];
+      } else {
+        ncr.capaActivities = [];
+      }
     }
 
     if (req.body?.managerNotes !== undefined) {
@@ -169,10 +308,85 @@ export async function reviewNcr(req, res, next) {
     }
 
     const hasCapaDetails = Boolean(
-      ncr.capa?.rootCause?.trim() ||
+      (Array.isArray(ncr.capaActivities) &&
+        ncr.capaActivities.some(
+          (a) => a?.rootCause?.trim() || a?.correctiveAction?.trim() || a?.preventiveAction?.trim()
+        )) ||
+        ncr.capa?.rootCause?.trim() ||
         ncr.capa?.correctiveAction?.trim() ||
         ncr.capa?.preventiveAction?.trim()
     );
+
+    if (action === 'submit_for_approval') {
+      if (!hasCapaDetails) {
+        return res.status(400).json({
+          error: 'Please enter CAPA details before submitting this NCR for approval.',
+        });
+      }
+      const chosenProposal =
+        ACTION_TO_PROPOSAL[rawAction] ||
+        (PROPOSAL_TO_ACTION[req.body?.proposedDisposition] ? req.body.proposedDisposition : '') ||
+        ncr.proposedDisposition ||
+        'Move to IIR';
+
+      let proposedCondQty = 0;
+      if (chosenProposal === 'Conditionally Approved') {
+        const currentRej = Math.max(0, Number(ncr.rejectedQty || 0));
+        const rawCond = req.body?.conditionalQty ?? ncr.proposedConditionalQty;
+        const parsedCond =
+          rawCond !== undefined && rawCond !== null && String(rawCond).trim() !== ''
+            ? Number(rawCond)
+            : currentRej;
+        if (!Number.isFinite(parsedCond) || parsedCond <= 0) {
+          return res.status(400).json({
+            error: 'Enter a valid Conditionally Approved quantity greater than 0.',
+          });
+        }
+        if (currentRej > 0 && parsedCond > currentRej) {
+          return res.status(400).json({
+            error: `Conditionally Approved Qty (${parsedCond}) cannot exceed Rejected Qty (${currentRej}).`,
+          });
+        }
+        proposedCondQty = parsedCond;
+      }
+
+      ncr.status = 'Pending Approval';
+      ncr.proposedDisposition = chosenProposal;
+      ncr.proposedConditionalQty = proposedCondQty;
+      if (deviationRef) ncr.deviationRef = deviationRef;
+      if (managerNotes) ncr.engineerNotes = managerNotes;
+      ncr.submittedForApprovalAt = new Date();
+      ncr.submittedForApprovalBy = actorEmail;
+      ncr.submittedForApprovalByName = actorName;
+      ncr.grnClosed = false;
+      ncr.grnClosedAt = null;
+      ncr.managerDecision = `Engineer Completed (${chosenProposal}) — Pending QC Manager Approval`;
+      await ncr.save();
+
+      publishQmsEvent({
+        scope: 'ncrs',
+        action: 'submit_for_approval',
+        entityId: ncr._id,
+        actorEmail,
+      });
+      return res.json({ data: ncr });
+    }
+
+    if (action === 'return_to_engineer') {
+      ncr.status = 'Review';
+      ncr.reviewedAt = new Date();
+      ncr.reviewedBy = actorEmail;
+      ncr.reviewedByName = actorName;
+      ncr.managerDecision = 'Returned to QC Engineer for revision';
+      await ncr.save();
+      publishQmsEvent({
+        scope: 'ncrs',
+        action: 'return_to_engineer',
+        entityId: ncr._id,
+        actorEmail,
+      });
+      return res.json({ data: ncr });
+    }
 
     if (action === 'save_capa') {
       if (!hasCapaDetails) {
@@ -188,7 +402,7 @@ export async function reviewNcr(req, res, next) {
     if (action === 'move_to_drn') {
       if (!hasCapaDetails) {
         return res.status(400).json({
-          error: 'Please enter CAPA details before moving this NCR to DRN.',
+          error: 'Please enter CAPA details before registering DRN.',
         });
       }
       if (!ncr.drnNumber) {
@@ -196,36 +410,38 @@ export async function reviewNcr(req, res, next) {
       }
       ncr.status = 'DRN Issued';
       ncr.dispositionPath = 'DRN';
-      ncr.managerDecision = `Moved to DRN (${ncr.drnNumber}) & GRN Closed`;
-      ncr.grnClosed = true;
-      ncr.grnClosedAt = new Date();
+      ncr.managerDecision = `Registered DRN (${ncr.drnNumber}) — Pending GRN Approval`;
+      ncr.grnClosed = false;
+      ncr.grnClosedAt = null;
       ncr.reviewedAt = new Date();
       ncr.reviewedBy = actorEmail;
       ncr.reviewedByName = actorName;
 
       await ncr.save();
 
+      const linkedTaskForDrn = ncr.taskId ? await Task.findById(ncr.taskId) : null;
+      const nextTaskStatusForDrn =
+        linkedTaskForDrn?.status === 'Complete' ? 'Complete' : 'Review';
+
       await Task.updateOne(
         { _id: ncr.taskId },
         {
           $set: {
-            status: 'Complete',
+            status: nextTaskStatusForDrn,
             'iirReport.drnNumber': ncr.drnNumber,
-            'iirReport.grnClosed': true,
-            'iirReport.grnClosedAt': ncr.grnClosedAt,
+            'iirReport.grnClosed': false,
+            'iirReport.grnClosedAt': null,
             'iirReport.disposition': 'Rejected / Hold',
             'iirReport.reviewedAt': ncr.reviewedAt,
             'iirReport.reviewedBy': actorEmail,
             'iirReport.reviewedByName': actorName,
             ...(ncr.managerNotes ? { 'iirReport.managerReviewNotes': ncr.managerNotes } : {}),
-            'iirReport.completedAt': ncr.reviewedAt,
-            'iirReport.completedBy': actorEmail,
-            'iirReport.completedByName': actorName,
           },
         }
       );
 
       publishQmsEvent({ scope: 'ncrs', action: 'move_to_drn', entityId: ncr._id, actorEmail });
+      publishQmsEvent({ scope: 'tasks', action: 'update', entityId: ncr.taskId, actorEmail });
       return res.json({ data: ncr });
     }
 
@@ -235,15 +451,24 @@ export async function reviewNcr(req, res, next) {
           error: 'Please enter CAPA details before accepting with deviation.',
         });
       }
+      const linkedTask = ncr.taskId ? await Task.findById(ncr.taskId) : null;
+      const splitStatus = await getSplitBatchStatus(linkedTask, {
+        overrideCompletedTaskId: linkedTask?._id,
+        ignoreNcrId: ncr._id,
+      });
+      const canCloseNow = splitStatus.canCloseGrn;
+      const reviewedAt = new Date();
       ncr.status = 'Accepted with Deviation';
       ncr.dispositionPath = 'Accepted with Deviation';
       if (deviationRef) ncr.deviationRef = deviationRef;
-      ncr.managerDecision = deviationRef
-        ? `Accepted with Deviation (${deviationRef}) & GRN Closed`
-        : 'Accepted with Deviation & GRN Closed';
-      ncr.grnClosed = true;
-      ncr.grnClosedAt = new Date();
-      ncr.reviewedAt = new Date();
+      ncr.managerDecision = canCloseNow
+        ? deviationRef
+          ? `Accepted with Deviation (${deviationRef}) & GRN Closed`
+          : 'Accepted with Deviation & GRN Closed'
+        : `${deviationRef ? `Accepted with Deviation (${deviationRef})` : 'Accepted with Deviation'} — Pending Split Batch (${splitStatus.completedCount}/${splitStatus.totalCount} complete)`;
+      ncr.grnClosed = canCloseNow;
+      ncr.grnClosedAt = canCloseNow ? reviewedAt : null;
+      ncr.reviewedAt = reviewedAt;
       ncr.reviewedBy = actorEmail;
       ncr.reviewedByName = actorName;
 
@@ -255,9 +480,9 @@ export async function reviewNcr(req, res, next) {
           $set: {
             status: 'Complete',
             'iirReport.disposition': 'Accepted with Deviation',
-            'iirReport.grnClosed': true,
-            'iirReport.grnClosedAt': ncr.grnClosedAt,
-            'iirReport.reviewedAt': ncr.reviewedAt,
+            'iirReport.grnClosed': canCloseNow,
+            'iirReport.grnClosedAt': canCloseNow ? reviewedAt : null,
+            'iirReport.reviewedAt': reviewedAt,
             'iirReport.reviewedBy': actorEmail,
             'iirReport.reviewedByName': actorName,
             ...(ncr.managerNotes
@@ -266,14 +491,25 @@ export async function reviewNcr(req, res, next) {
                   'iirReport.managerReviewNotes':
                     ncr.managerDecision || 'Accepted with Deviation',
                 }),
-            'iirReport.completedAt': ncr.reviewedAt,
+            'iirReport.completedAt': reviewedAt,
             'iirReport.completedBy': actorEmail,
             'iirReport.completedByName': actorName,
           },
         }
       );
 
+      if (canCloseNow && splitStatus.isSplit) {
+        await closeBatchGrnRecords({
+          taskIds: splitStatus.siblingIds,
+          actorEmail,
+          actorName,
+          closedAt: reviewedAt,
+          managerNotes: ncr.managerNotes || '',
+        });
+      }
+
       publishQmsEvent({ scope: 'ncrs', action: 'accept_with_deviation', entityId: ncr._id, actorEmail });
+      publishQmsEvent({ scope: 'tasks', action: 'update', entityId: ncr.taskId, actorEmail });
       return res.json({ data: ncr });
     }
 
@@ -289,12 +525,75 @@ export async function reviewNcr(req, res, next) {
           : Number(ncr.acceptedQty || 0) + Number(ncr.rejectedQty || 0);
       ncr.status = 'Approved';
       ncr.dispositionPath = 'Approved';
-      ncr.managerDecision = 'Approved to IIR & GRN Closed';
-      ncr.grnClosed = true;
-      ncr.grnClosedAt = new Date();
+      ncr.managerDecision = `Moved to IIR (${ncr.iirNumber || 'IIR'}) — Pending GRN Approval`;
+      ncr.grnClosed = false;
+      ncr.grnClosedAt = null;
       ncr.reviewedAt = new Date();
       ncr.reviewedBy = actorEmail;
       ncr.reviewedByName = actorName;
+
+      await ncr.save();
+
+      const linkedTaskForIir = ncr.taskId ? await Task.findById(ncr.taskId) : null;
+      const nextTaskStatusForIir =
+        linkedTaskForIir?.status === 'Complete' ? 'Complete' : 'Review';
+
+      await Task.updateOne(
+        { _id: ncr.taskId },
+        {
+          $set: {
+            status: nextTaskStatusForIir,
+            'iirReport.acceptedQty': clearedLotQty,
+            'iirReport.rejectedQty': 0,
+            'iirReport.disposition': 'Accepted',
+            'iirReport.grnClosed': false,
+            'iirReport.grnClosedAt': null,
+            'iirReport.reviewedAt': ncr.reviewedAt,
+            'iirReport.reviewedBy': actorEmail,
+            'iirReport.reviewedByName': actorName,
+            ...(ncr.managerNotes
+              ? { 'iirReport.managerReviewNotes': ncr.managerNotes }
+              : { 'iirReport.managerReviewNotes': ncr.managerDecision }),
+          },
+        }
+      );
+
+      publishQmsEvent({ scope: 'ncrs', action: 'approve_to_iir', entityId: ncr._id, actorEmail });
+      publishQmsEvent({ scope: 'tasks', action: 'update', entityId: ncr.taskId, actorEmail });
+      return res.json({ data: ncr });
+    }
+
+    if (action === 'close_grn') {
+      if (['Review', 'Pending Approval'].includes(ncr.status)) {
+        return res.status(400).json({
+          error:
+            ncr.status === 'Pending Approval'
+              ? 'Approve or return the Engineer-submitted NCR before closing GRN.'
+              : 'Register DRN or Move to IIR (or another disposition) before closing GRN.',
+        });
+      }
+      const linkedTask = ncr.taskId ? await Task.findById(ncr.taskId) : null;
+      const splitStatus = await getSplitBatchStatus(linkedTask, {
+        overrideCompletedTaskId: linkedTask?._id,
+        ignoreNcrId: ncr._id,
+      });
+      if (!splitStatus.canCloseGrn) {
+        return res.status(400).json({
+          error: buildSplitGrnBlockerMessage(splitStatus),
+        });
+      }
+      const closedAt = new Date();
+      ncr.grnClosed = true;
+      ncr.grnClosedAt = closedAt;
+      ncr.reviewedAt = closedAt;
+      ncr.reviewedBy = actorEmail;
+      ncr.reviewedByName = actorName;
+      ncr.managerDecision =
+        ncr.status === 'DRN Issued'
+          ? `Registered DRN (${ncr.drnNumber}) & GRN Closed`
+          : ncr.status === 'Approved'
+            ? `Moved to IIR (${ncr.iirNumber || 'IIR'}) & GRN Closed`
+            : ncr.managerDecision || `${ncr.status} & GRN Closed`;
 
       await ncr.save();
 
@@ -303,34 +602,178 @@ export async function reviewNcr(req, res, next) {
         {
           $set: {
             status: 'Complete',
-            'iirReport.acceptedQty': clearedLotQty,
-            'iirReport.rejectedQty': 0,
-            'iirReport.disposition': 'Accepted',
             'iirReport.grnClosed': true,
-            'iirReport.grnClosedAt': ncr.grnClosedAt,
-            'iirReport.reviewedAt': ncr.reviewedAt,
+            'iirReport.grnClosedAt': closedAt,
+            'iirReport.reviewedAt': closedAt,
             'iirReport.reviewedBy': actorEmail,
             'iirReport.reviewedByName': actorName,
-            ...(ncr.managerNotes
-              ? { 'iirReport.managerReviewNotes': ncr.managerNotes }
-              : { 'iirReport.managerReviewNotes': ncr.managerDecision }),
-            'iirReport.completedAt': ncr.reviewedAt,
+            'iirReport.completedAt': closedAt,
             'iirReport.completedBy': actorEmail,
             'iirReport.completedByName': actorName,
+            ...(ncr.managerNotes ? { 'iirReport.managerReviewNotes': ncr.managerNotes } : {}),
           },
         }
       );
 
-      publishQmsEvent({ scope: 'ncrs', action: 'approve_to_iir', entityId: ncr._id, actorEmail });
+      if (splitStatus.isSplit) {
+        await closeBatchGrnRecords({
+          taskIds: splitStatus.siblingIds,
+          actorEmail,
+          actorName,
+          closedAt,
+          managerNotes: ncr.managerNotes || '',
+        });
+      }
+
+      publishQmsEvent({ scope: 'ncrs', action: 'close_grn', entityId: ncr._id, actorEmail });
+      publishQmsEvent({ scope: 'tasks', action: 'close_grn', entityId: ncr.taskId, actorEmail });
+      return res.json({ data: ncr });
+    }
+
+    if (action === 'conditionally_approved') {
+      if (!hasCapaDetails) {
+        return res.status(400).json({
+          error: 'Please enter CAPA details before marking Conditionally Approved.',
+        });
+      }
+
+      const currentRejected = Math.max(0, Number(ncr.rejectedQty || 0));
+      const rawCondInput =
+        req.body?.conditionalQty !== undefined &&
+        req.body?.conditionalQty !== null &&
+        String(req.body.conditionalQty).trim() !== ''
+          ? req.body.conditionalQty
+          : rawAction === 'approve_ncr' && ncr.proposedConditionalQty > 0
+            ? ncr.proposedConditionalQty
+            : undefined;
+      const qtyToApprove =
+        rawCondInput !== undefined ? Number(rawCondInput) : currentRejected;
+
+      if (!Number.isFinite(qtyToApprove) || qtyToApprove <= 0) {
+        return res.status(400).json({
+          error: 'Enter a valid Conditionally Approved quantity greater than 0.',
+        });
+      }
+      if (currentRejected > 0 && qtyToApprove > currentRejected) {
+        return res.status(400).json({
+          error: `Conditionally Approved Qty (${qtyToApprove}) cannot exceed Rejected Qty (${currentRejected}).`,
+        });
+      }
+
+      const linkedTask = await Task.findById(ncr.taskId);
+      const baseIirAccepted = Number(
+        linkedTask?.iirReport?.acceptedQty ?? ncr.acceptedQty ?? 0
+      );
+      const updatedIirAccepted = baseIirAccepted + qtyToApprove;
+      const remainingRejected = Math.max(0, currentRejected - qtyToApprove);
+      const totalConditionallyApproved =
+        Number(ncr.conditionallyApprovedQty || 0) + qtyToApprove;
+      const reviewedAt = new Date();
+
+      ncr.acceptedQty = Number(ncr.acceptedQty || 0) + qtyToApprove;
+      ncr.rejectedQty = remainingRejected;
+      ncr.conditionallyApprovedQty = totalConditionallyApproved;
+      ncr.dispositionPath = 'Conditionally Approved';
+      ncr.reviewedAt = reviewedAt;
+      ncr.reviewedBy = actorEmail;
+      ncr.reviewedByName = actorName;
+
+      if (remainingRejected === 0) {
+        const splitStatus = await getSplitBatchStatus(linkedTask, {
+          overrideCompletedTaskId: linkedTask?._id,
+          ignoreNcrId: ncr._id,
+        });
+        const canCloseNow = splitStatus.canCloseGrn;
+        ncr.status = 'Conditionally Approved';
+        ncr.managerDecision = canCloseNow
+          ? `Conditionally Approved (+${qtyToApprove} pcs added to ${ncr.iirNumber || 'IIR'}) & GRN Closed`
+          : `Conditionally Approved (+${qtyToApprove} pcs added to ${ncr.iirNumber || 'IIR'}) — Pending Split Batch (${splitStatus.completedCount}/${splitStatus.totalCount} complete)`;
+        ncr.grnClosed = canCloseNow;
+        ncr.grnClosedAt = canCloseNow ? reviewedAt : null;
+
+        await ncr.save();
+
+        const taskUpdateFields = {
+          'iirReport.acceptedQty': updatedIirAccepted,
+          'iirReport.rejectedQty': remainingRejected,
+          'iirReport.conditionallyApprovedQty': totalConditionallyApproved,
+          'iirReport.reviewedAt': reviewedAt,
+          'iirReport.reviewedBy': actorEmail,
+          'iirReport.reviewedByName': actorName,
+          'iirReport.managerReviewNotes': ncr.managerNotes || ncr.managerDecision,
+          status: 'Complete',
+          'iirReport.disposition': 'Conditionally Approved',
+          'iirReport.grnClosed': canCloseNow,
+          'iirReport.grnClosedAt': canCloseNow ? reviewedAt : null,
+          'iirReport.completedAt': reviewedAt,
+          'iirReport.completedBy': actorEmail,
+          'iirReport.completedByName': actorName,
+        };
+
+        await Task.updateOne({ _id: ncr.taskId }, { $set: taskUpdateFields });
+
+        if (canCloseNow && splitStatus.isSplit) {
+          await closeBatchGrnRecords({
+            taskIds: splitStatus.siblingIds,
+            actorEmail,
+            actorName,
+            closedAt: reviewedAt,
+            managerNotes: ncr.managerNotes || '',
+          });
+        }
+      } else {
+        ncr.status = 'Review';
+        ncr.managerDecision = `Conditionally Approved (+${qtyToApprove} pcs added to ${ncr.iirNumber || 'IIR'}; ${remainingRejected} pcs remaining)`;
+
+        await ncr.save();
+
+        await Task.updateOne(
+          { _id: ncr.taskId },
+          {
+            $set: {
+              'iirReport.acceptedQty': updatedIirAccepted,
+              'iirReport.rejectedQty': remainingRejected,
+              'iirReport.conditionallyApprovedQty': totalConditionallyApproved,
+              'iirReport.reviewedAt': reviewedAt,
+              'iirReport.reviewedBy': actorEmail,
+              'iirReport.reviewedByName': actorName,
+              'iirReport.managerReviewNotes': ncr.managerNotes || ncr.managerDecision,
+            },
+          }
+        );
+      }
+
+      publishQmsEvent({
+        scope: 'ncrs',
+        action: 'conditionally_approved',
+        entityId: ncr._id,
+        actorEmail,
+      });
+      publishQmsEvent({
+        scope: 'tasks',
+        action: 'update',
+        entityId: ncr.taskId,
+        actorEmail,
+      });
       return res.json({ data: ncr });
     }
 
     const nextStatus = NCR_STATUSES.includes(req.body?.status) ? req.body.status : 'Approved';
     const managerDecision = String(req.body?.managerDecision || '').trim();
+    const linkedTask = ncr.taskId ? await Task.findById(ncr.taskId) : null;
+    const shouldTryClose = nextStatus !== 'Review' && nextStatus !== 'Pending Approval';
+    const splitStatus = shouldTryClose
+      ? await getSplitBatchStatus(linkedTask, {
+          overrideCompletedTaskId:
+            nextStatus === 'Approved' || nextStatus === 'Closed' ? linkedTask?._id : null,
+          ignoreNcrId: ncr._id,
+        })
+      : { canCloseGrn: false, isSplit: false, siblingIds: [] };
+    const canCloseNow = shouldTryClose && splitStatus.canCloseGrn;
 
     ncr.status = nextStatus;
     if (managerDecision) ncr.managerDecision = managerDecision;
-    ncr.grnClosed = nextStatus !== 'Review';
+    ncr.grnClosed = canCloseNow;
     if (ncr.grnClosed && !ncr.grnClosedAt) ncr.grnClosedAt = new Date();
     ncr.reviewedAt = new Date();
     ncr.reviewedBy = actorEmail;
@@ -344,14 +787,23 @@ export async function reviewNcr(req, res, next) {
         {
           $set: {
             status: 'Complete',
-            'iirReport.grnClosed': true,
-            'iirReport.grnClosedAt': ncr.grnClosedAt,
+            'iirReport.grnClosed': canCloseNow,
+            'iirReport.grnClosedAt': canCloseNow ? ncr.grnClosedAt : null,
             'iirReport.completedAt': new Date(),
             'iirReport.completedBy': actorEmail,
             'iirReport.completedByName': actorName,
           },
         }
       );
+      if (canCloseNow && splitStatus.isSplit) {
+        await closeBatchGrnRecords({
+          taskIds: splitStatus.siblingIds,
+          actorEmail,
+          actorName,
+          closedAt: ncr.grnClosedAt || new Date(),
+          managerNotes: ncr.managerNotes || '',
+        });
+      }
     }
 
     publishQmsEvent({ scope: 'ncrs', action: 'review', entityId: ncr._id, actorEmail });

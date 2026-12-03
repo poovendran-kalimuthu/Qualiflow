@@ -3,6 +3,7 @@ import {
   ArrowRight,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   FileDown,
   FileWarning,
   RotateCcw,
@@ -11,11 +12,27 @@ import {
 } from 'lucide-react';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
 import { QualityRecordDetailModal } from './QualityRecordCard.jsx';
+import { TaskTimelineModal } from './TaskTimelineOverview.jsx';
 import {
   downloadDrnPdfReport,
   downloadIirPdfReport,
   downloadNcrPdfReport,
 } from '../utils/iirPdfReport.js';
+import {
+  addCapaDraftRow,
+  getCapaDraftRows,
+  getConditionalQtyInput,
+  getSavedCapaActivities,
+  removeCapaDraftRow,
+  serializeCapaPayload,
+  updateCapaDraftRow,
+  validateConditionalQty,
+} from '../utils/capaHelpers.js';
+import { isTaskAssigner } from '../utils/taskAccess.js';
+
+function isDrnRecord(ncr) {
+  return Boolean(ncr?.drnNumber) || ncr?.status === 'DRN Issued';
+}
 
 function getInitials(name = 'Q') {
   return String(name || 'Q')
@@ -40,17 +57,19 @@ export default function ApprovalsPanel({
   onOpenNcrs,
   onOpenDrns,
 }) {
-  const [activeTab, setActiveTab] = useState('task'); // 'task' | 'iir-grn' | 'ncr-drn' | 'ncr-iir'
+  const [activeTab, setActiveTab] = useState('task'); // 'task' | 'grn' | 'iir' | 'ncr' | 'drn'
   const [viewFilter, setViewFilter] = useState('pending'); // 'pending' | 'completed'
   const [search, setSearch] = useState('');
   const [taskNotesById, setTaskNotesById] = useState({});
   const [busyTaskId, setBusyTaskId] = useState('');
+  const [timelineTaskId, setTimelineTaskId] = useState('');
 
   // Shared modal state for CAPA & NCR dispositions
   const [selectedNcrId, setSelectedNcrId] = useState('');
   const [capaDrafts, setCapaDrafts] = useState({});
   const [ncrNotesById, setNcrNotesById] = useState({});
   const [deviationRefsById, setDeviationRefsById] = useState({});
+  const [conditionalQtyById, setConditionalQtyById] = useState({});
   const [ncrErrorById, setNcrErrorById] = useState({});
   const [busyNcrId, setBusyNcrId] = useState('');
 
@@ -72,144 +91,238 @@ export default function ApprovalsPanel({
     return map;
   }, [tasks]);
 
-  // Tab 1: Task Approvals (Review -> Complete)
-  const taskApprovals = useMemo(() => {
-    return tasks.filter((t) => {
-      const matchesBucket =
-        viewFilter === 'pending' ? t.status === 'Review' : t.status === 'Complete';
-      if (!matchesBucket) return false;
-      if (!term) return true;
-      return (
-        (t.taskCode || '').toLowerCase().includes(term) ||
-        (t.iirNumber || '').toLowerCase().includes(term) ||
-        (t.title || '').toLowerCase().includes(term) ||
-        (t.assignedTo || '').toLowerCase().includes(term) ||
-        (t.details?.vendorName || '').toLowerCase().includes(term) ||
-        (t.details?.grnNumber || '').toLowerCase().includes(term)
-      );
-    });
+  const splitBatchById = useMemo(() => {
+    const map = new Map();
+    for (const t of tasks) {
+      const batchId = String(t.splitGroup?.batchId || '').trim();
+      const total = Number(t.splitGroup?.total || 0);
+      if (!batchId || total <= 1) continue;
+      const entry = map.get(batchId) || {
+        batchId,
+        total,
+        completed: 0,
+        pendingCodes: [],
+        openNcrCodes: [],
+        allReady: false,
+      };
+      if (t.status === 'Complete') {
+        entry.completed += 1;
+      } else {
+        entry.pendingCodes.push(t.taskCode);
+      }
+      const linked = ncrByTaskId.get(t._id);
+      if (
+        linked &&
+        ['Review', 'Pending Approval'].includes(linked.status) &&
+        !linked.grnClosed
+      ) {
+        entry.openNcrCodes.push(linked.ncrNumber);
+      }
+      entry.total = Math.max(entry.total, entry.completed + entry.pendingCodes.length);
+      map.set(batchId, entry);
+    }
+    for (const entry of map.values()) {
+      entry.allReady = entry.pendingCodes.length === 0 && entry.openNcrCodes.length === 0;
+    }
+    return map;
+  }, [tasks, ncrByTaskId]);
+
+  const currentUserEmail = String(currentUser?.email || '').trim().toLowerCase();
+  const isOwnCreatedTask = (task) =>
+    isTaskAssigner(task, currentUser) ||
+    Boolean(currentUserEmail && String(task?.createdBy || '').trim().toLowerCase() === currentUserEmail);
+
+  const matchesTaskSearch = (t) => {
+    if (!term) return true;
+    const d = t.details || {};
+    return (
+      (t.taskCode || '').toLowerCase().includes(term) ||
+      (t.iirNumber || '').toLowerCase().includes(term) ||
+      (t.iirReport?.ncrNumber || '').toLowerCase().includes(term) ||
+      (t.title || '').toLowerCase().includes(term) ||
+      (t.assignedTo || '').toLowerCase().includes(term) ||
+      (d.vendorName || d.supplierName || '').toLowerCase().includes(term) ||
+      (d.grnNumber || d.poOrGrnNumber || '').toLowerCase().includes(term)
+    );
+  };
+
+  const matchesNcrSearch = (n) => {
+    if (!term) return true;
+    return (
+      (n.ncrNumber || '').toLowerCase().includes(term) ||
+      (n.drnNumber || '').toLowerCase().includes(term) ||
+      (n.iirNumber || '').toLowerCase().includes(term) ||
+      (n.taskCode || '').toLowerCase().includes(term) ||
+      (n.title || '').toLowerCase().includes(term) ||
+      (n.vendorName || '').toLowerCase().includes(term) ||
+      (n.grnNumber || '').toLowerCase().includes(term)
+    );
+  };
+
+  const isPendingTaskApproval = (task) =>
+    Boolean(task?.requiresTaskApproval) ||
+    Boolean(!task?.iirNumber && !task?.iirReport && task?.status === 'Review');
+
+  const isSelfAssignedTask = (task) => {
+    const creator = String(task?.createdBy || task?.assignedBy || '').trim().toLowerCase();
+    if (!creator) return false;
+    if (String(task?.assignedToEmail || '').trim().toLowerCase() === creator) return true;
+    return Array.isArray(task?.assignedInspectors)
+      ? task.assignedInspectors.some(
+          (a) => String(a?.email || '').trim().toLowerCase() === creator
+        )
+      : false;
+  };
+
+  // 1. Task: Tasks created by Inspectors/Engineers or self-assigned tasks needing Task Approval
+  const taskApprovalItems = useMemo(() => {
+    return tasks
+      .filter((t) => {
+        if (viewFilter === 'pending') {
+          return isPendingTaskApproval(t);
+        }
+        return (
+          Boolean(t.taskApprovedAt) ||
+          Boolean(!t.iirNumber && !t.iirReport && t.status === 'Complete')
+        );
+      })
+      .filter(matchesTaskSearch);
   }, [tasks, viewFilter, term]);
 
-  // Tab 2: IIR to GRN (IIR tasks needing GRN Closure / Release)
-  const iirToGrnItems = useMemo(() => {
+  const isGrnReadyTask = (t) => {
+    if (!t.iirNumber && !t.iirReport) return false;
+    if (t.iirReport?.grnClosed) return false;
+    if (t.status !== 'Complete') return false;
+    const linked = ncrByTaskId.get(t._id);
+    const hasOpenNcr = Boolean(
+      linked &&
+        ['Review', 'Pending Approval'].includes(linked.status) &&
+        !linked.grnClosed
+    );
+    return !hasOpenNcr;
+  };
+
+  // 2. GRN Approvals: Approved IIRs with no open NCR (or NCR cleared/approved) needing GRN closure
+  const grnApprovalItems = useMemo(() => {
     return tasks
       .filter((t) => Boolean(t.iirNumber || t.iirReport))
       .filter((t) => {
-        const closed = Boolean(t.iirReport?.grnClosed);
         if (viewFilter === 'pending') {
-          return (t.status === 'Review' || t.status === 'Complete') && !closed;
+          return isGrnReadyTask(t);
         }
-        return closed;
+        return Boolean(t.iirReport?.grnClosed);
       })
+      .filter(matchesTaskSearch);
+  }, [tasks, ncrByTaskId, viewFilter, term]);
+
+  // 3. IIR Approvals: Inspector-completed IIRs awaiting QC Manager verification & approval (Accepted Qty only)
+  const iirApprovalItems = useMemo(() => {
+    return tasks
+      .filter((t) => Boolean(t.iirNumber || t.iirReport))
       .filter((t) => {
-        if (!term) return true;
-        const d = t.details || {};
-        return (
-          (t.iirNumber || '').toLowerCase().includes(term) ||
-          (t.iirReport?.ncrNumber || '').toLowerCase().includes(term) ||
-          (t.taskCode || '').toLowerCase().includes(term) ||
-          (t.title || '').toLowerCase().includes(term) ||
-          (d.vendorName || '').toLowerCase().includes(term) ||
-          (d.grnNumber || d.poOrGrnNumber || '').toLowerCase().includes(term)
-        );
-      });
+        if (viewFilter === 'pending') {
+          return t.status === 'Review';
+        }
+        return t.status === 'Complete';
+      })
+      .filter(matchesTaskSearch);
   }, [tasks, viewFilter, term]);
 
-  // Tab 3: NCR to DRN (Open NCRs pending DRN disposition -> completed DRN Issued)
-  const ncrToDrnItems = useMemo(() => {
+  // 4. NCR Approvals: Non-DRN NCR records needing CAPA / approval / disposition
+  const ncrApprovalItems = useMemo(() => {
     return ncrs
+      .filter((n) => !isDrnRecord(n))
       .filter((n) => {
-        if (viewFilter === 'pending') return !n.grnClosed;
-        return n.status === 'DRN Issued' || Boolean(n.drnNumber);
+        if (viewFilter === 'pending') {
+          return !n.grnClosed;
+        }
+        return Boolean(n.grnClosed);
       })
-      .filter((n) => {
-        if (!term) return true;
-        return (
-          (n.ncrNumber || '').toLowerCase().includes(term) ||
-          (n.drnNumber || '').toLowerCase().includes(term) ||
-          (n.iirNumber || '').toLowerCase().includes(term) ||
-          (n.taskCode || '').toLowerCase().includes(term) ||
-          (n.title || '').toLowerCase().includes(term) ||
-          (n.vendorName || '').toLowerCase().includes(term) ||
-          (n.grnNumber || '').toLowerCase().includes(term)
-        );
+      .filter(matchesNcrSearch)
+      .sort((a, b) => {
+        const rank = (s) => (s === 'Pending Approval' ? 0 : s === 'Review' ? 1 : 2);
+        return rank(a.status) - rank(b.status);
       });
   }, [ncrs, viewFilter, term]);
 
-  // Tab 4: Pending NCR to IIR (Open NCRs to approve/rework back to accepted IIR -> completed Approved / Accepted with Deviation)
-  const ncrToIirItems = useMemo(() => {
+  // 5. DRN Approvals: Registered DRNs needing final GRN approval
+  const drnApprovalItems = useMemo(() => {
     return ncrs
+      .filter((n) => isDrnRecord(n))
       .filter((n) => {
-        if (viewFilter === 'pending') return !n.grnClosed;
-        return ['Approved', 'Accepted with Deviation', 'Closed'].includes(n.status);
+        if (viewFilter === 'pending') {
+          return !n.grnClosed;
+        }
+        return Boolean(n.grnClosed);
       })
-      .filter((n) => {
-        if (!term) return true;
-        return (
-          (n.ncrNumber || '').toLowerCase().includes(term) ||
-          (n.iirNumber || '').toLowerCase().includes(term) ||
-          (n.taskCode || '').toLowerCase().includes(term) ||
-          (n.title || '').toLowerCase().includes(term) ||
-          (n.vendorName || '').toLowerCase().includes(term) ||
-          (n.grnNumber || '').toLowerCase().includes(term)
-        );
-      });
+      .filter(matchesNcrSearch);
   }, [ncrs, viewFilter, term]);
 
-  const pendingTaskCount = tasks.filter((t) => t.status === 'Review').length;
-  const pendingIirToGrnCount = tasks.filter(
-    (t) =>
-      Boolean(t.iirNumber || t.iirReport) &&
-      (t.status === 'Review' || t.status === 'Complete') &&
-      !t.iirReport?.grnClosed
+  const pendingTaskCount = tasks.filter(isPendingTaskApproval).length;
+  const pendingGrnCount = tasks.filter(isGrnReadyTask).length;
+  const pendingIirCount = tasks.filter(
+    (t) => Boolean(t.iirNumber || t.iirReport) && t.status === 'Review'
   ).length;
-  const pendingOpenNcrCount = ncrs.filter((n) => !n.grnClosed).length;
-  const totalBadgeCount = pendingTaskCount + pendingIirToGrnCount + pendingOpenNcrCount;
+  const pendingNcrCount = ncrs.filter((n) => !isDrnRecord(n) && !n.grnClosed).length;
+  const pendingDrnCount = ncrs.filter((n) => isDrnRecord(n) && !n.grnClosed).length;
+  const totalBadgeCount =
+    pendingTaskCount + pendingGrnCount + pendingIirCount + pendingNcrCount + pendingDrnCount;
 
   const selectedNcr = useMemo(
     () => ncrs.find((n) => n._id === selectedNcrId) || null,
     [ncrs, selectedNcrId]
   );
 
-  function getCapaState(ncr) {
-    if (!ncr) return { rootCause: '', correctiveAction: '', preventiveAction: '' };
-    const draft = capaDrafts[ncr._id];
-    return {
-      rootCause: draft?.rootCause ?? ncr.capa?.rootCause ?? '',
-      correctiveAction: draft?.correctiveAction ?? ncr.capa?.correctiveAction ?? '',
-      preventiveAction: draft?.preventiveAction ?? ncr.capa?.preventiveAction ?? '',
-    };
-  }
+  const timelineTask = useMemo(
+    () => tasks.find((t) => t._id === timelineTaskId) || null,
+    [tasks, timelineTaskId]
+  );
 
-  function updateCapaField(ncr, field, value) {
+  function updateCapaField(ncr, rowIdx, field, value) {
     if (!ncr) return;
     setNcrErrorById((prev) => ({ ...prev, [ncr._id]: '' }));
-    setCapaDrafts((prev) => ({
-      ...prev,
-      [ncr._id]: {
-        ...getCapaState(ncr),
-        [field]: value,
-      },
-    }));
+    setCapaDrafts((prev) => updateCapaDraftRow(prev, ncr, rowIdx, field, value));
+  }
+
+  function addCapaRow(ncr) {
+    if (!ncr) return;
+    setNcrErrorById((prev) => ({ ...prev, [ncr._id]: '' }));
+    setCapaDrafts((prev) => addCapaDraftRow(prev, ncr));
+  }
+
+  function removeCapaRow(ncr, rowIdx) {
+    if (!ncr) return;
+    setNcrErrorById((prev) => ({ ...prev, [ncr._id]: '' }));
+    setCapaDrafts((prev) => removeCapaDraftRow(prev, ncr, rowIdx));
   }
 
   async function handleNcrAction(ncr, action) {
     if (!ncr || !onReviewNcr || busyNcrId) return;
-    const capa = getCapaState(ncr);
-    const hasCapa =
-      Boolean(capa.rootCause.trim()) ||
-      Boolean(capa.correctiveAction.trim()) ||
-      Boolean(capa.preventiveAction.trim());
+    const rawRows = getCapaDraftRows(ncr, capaDrafts);
+    const capaActivities = serializeCapaPayload(rawRows);
 
-    if (!hasCapa) {
+    if (
+      !['close_grn', 'return_to_engineer', 'approve_ncr'].includes(action) &&
+      capaActivities.length === 0
+    ) {
       setNcrErrorById((prev) => ({
         ...prev,
         [ncr._id]:
           action === 'save_capa'
             ? 'Enter Root Cause, Corrective Action, or Preventive Action to save CAPA.'
-            : 'Add CAPA details before completing this NCR approval.',
+            : 'Add CAPA details before completing this NCR disposition.',
       }));
       return;
+    }
+
+    let conditionalQtyPayload;
+    if (action === 'conditionally_approved') {
+      const check = validateConditionalQty(ncr, conditionalQtyById);
+      if (check.error) {
+        setNcrErrorById((prev) => ({ ...prev, [ncr._id]: check.error }));
+        return;
+      }
+      conditionalQtyPayload = check.qty;
     }
 
     setNcrErrorById((prev) => ({ ...prev, [ncr._id]: '' }));
@@ -217,7 +330,11 @@ export default function ApprovalsPanel({
     try {
       await onReviewNcr(ncr._id, {
         action,
-        capa,
+        capaActivities,
+        capa: capaActivities[0],
+        ...(conditionalQtyPayload !== undefined
+          ? { conditionalQty: conditionalQtyPayload }
+          : {}),
         managerNotes: ncrNotesById[ncr._id] ?? ncr.managerNotes ?? '',
         deviationRef: deviationRefsById[ncr._id] ?? ncr.deviationRef ?? '',
       });
@@ -247,15 +364,26 @@ export default function ApprovalsPanel({
 
   function renderNcrWorkflowCard(ncr, queueMode) {
     const linkedTask = ncr.taskId ? taskById.get(ncr.taskId) : null;
-    const isDrnQueue = queueMode === 'ncr-drn';
+    const splitBatchId = String(linkedTask?.splitGroup?.batchId || '').trim();
+    const splitStats =
+      splitBatchId && linkedTask?.splitGroup?.total > 1
+        ? splitBatchById.get(splitBatchId) || null
+        : null;
+    const splitBlocked = Boolean(splitStats && !splitStats.allReady);
+    const isDrnQueue = queueMode === 'drn';
     const isOpen = !ncr.grnClosed;
     const ownerName = ncr.reviewedByName || ncr.createdByName || 'QC Inspector';
-    const hasCapa = Boolean(
-      ncr.capa?.rootCause || ncr.capa?.correctiveAction || ncr.capa?.preventiveAction
-    );
+    const savedCapaList = getSavedCapaActivities(ncr);
+    const hasCapa = savedCapaList.length > 0;
     const rejText =
       Array.isArray(ncr.rejections) && ncr.rejections.length > 0
-        ? ncr.rejections.map((r) => `${r.qty ?? 0} pcs: ${r.reason}`).join(' | ')
+        ? ncr.rejections
+            .map((r) =>
+              r.observedMeasurement
+                ? `${r.qty ?? 0} pcs: ${r.reason} (Obs: ${r.observedMeasurement})`
+                : `${r.qty ?? 0} pcs: ${r.reason}`
+            )
+            .join(' | ')
         : ncr.remarks || 'Pending NCR disposition.';
 
     return (
@@ -263,7 +391,7 @@ export default function ApprovalsPanel({
         <div className="kb-card-top">
           <div className="kb-card-tags">
             <span className={`tm-cat-pill ${isDrnQueue ? 'tm-cat-vendor' : 'tm-cat-device'}`}>
-              {isDrnQueue ? 'NCR → DRN' : 'NCR → IIR'}
+              {isDrnQueue ? 'DRN Approval' : 'NCR Approval'}
             </span>
             <span
               className={`kb-status-pill ${
@@ -283,7 +411,17 @@ export default function ApprovalsPanel({
                       : 'kb-dot-complete'
                 }`}
               />
-              <span>{isOpen ? 'Pending Approval' : ncr.status}</span>
+              <span>
+                {isOpen
+                  ? ncr.status === 'DRN Issued'
+                    ? 'DRN · Pending Approval'
+                    : ncr.status === 'Pending Approval'
+                      ? `Pending NCR Approval${ncr.proposedDisposition ? ` · ${ncr.proposedDisposition}` : ''}`
+                      : ncr.status === 'Approved'
+                        ? 'IIR · Pending Approval'
+                        : 'Pending CAPA (Engineer)'
+                  : ncr.status}
+              </span>
             </span>
           </div>
           {ncr.taskCode && <span className="kb-code-pill">{ncr.taskCode}</span>}
@@ -395,10 +533,61 @@ export default function ApprovalsPanel({
                 </button>
               )}
 
+              {isOpen && ncr.status === 'Pending Approval' && isManagerOrAdmin && (
+                <>
+                  <button
+                    type="button"
+                    className="kb-advance-btn"
+                    disabled={busyNcrId === ncr._id}
+                    title="Return NCR back to QC Engineer"
+                    onClick={() => handleNcrAction(ncr, 'return_to_engineer')}
+                  >
+                    <RotateCcw size={12} strokeWidth={1.85} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="kb-advance-btn is-accept"
+                    disabled={busyNcrId === ncr._id}
+                    title={`Approve NCR (${ncr.proposedDisposition || 'Proceed'})`}
+                    onClick={() => handleNcrAction(ncr, 'approve_ncr')}
+                  >
+                    <CheckCircle2 size={12} strokeWidth={2} aria-hidden="true" />
+                    <span>{busyNcrId === ncr._id ? 'Approving...' : 'Approve NCR'}</span>
+                  </button>
+                </>
+              )}
+
+              {isOpen &&
+                !['Review', 'Pending Approval'].includes(ncr.status) &&
+                isManagerOrAdmin && (
+                <button
+                  type="button"
+                  className="kb-advance-btn is-accept"
+                  disabled={busyNcrId === ncr._id || splitBlocked}
+                  title={
+                    splitBlocked
+                      ? `Complete all split tasks (${splitStats.completed}/${splitStats.total}) before closing GRN`
+                      : 'Approve and close linked GRN'
+                  }
+                  onClick={() => handleNcrAction(ncr, 'close_grn')}
+                >
+                  <CheckCircle2 size={12} strokeWidth={2} aria-hidden="true" />
+                  <span>
+                    {busyNcrId === ncr._id
+                      ? 'Closing...'
+                      : splitBlocked
+                        ? `Waiting Split (${splitStats.completed}/${splitStats.total})`
+                        : 'Approve GRN'}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 className={`kb-advance-btn ${
-                  isOpen && isManagerOrAdmin ? 'is-accept' : 'is-view-iir'
+                  isOpen && isManagerOrAdmin && ncr.status === 'Review'
+                    ? 'is-accept'
+                    : 'is-view-iir'
                 }`}
                 onClick={() => setSelectedNcrId(ncr._id)}
               >
@@ -409,9 +598,9 @@ export default function ApprovalsPanel({
                 )}
                 <span>
                   {isOpen && isManagerOrAdmin
-                    ? isDrnQueue
-                      ? 'CAPA → DRN'
-                      : 'CAPA → IIR'
+                    ? ncr.status === 'Review'
+                      ? 'CAPA & Review'
+                      : 'Details'
                     : 'View'}
                 </span>
               </button>
@@ -435,7 +624,7 @@ export default function ApprovalsPanel({
             )}
           </div>
           <p className="panel-subtitle">
-            Approve inspection tasks, release IIR to GRN, convert NCR to DRN, and clear pending NCRs back to IIR.
+            Manage tasks created by you, GRN releases, IIR reviews, NCR dispositions, and DRN approvals.
           </p>
         </div>
 
@@ -450,7 +639,7 @@ export default function ApprovalsPanel({
               type="search"
               autoComplete="off"
               aria-label="Search approvals"
-              placeholder="Search task, IIR, NCR, DRN, GRN..."
+              placeholder="Search task, GRN, IIR, NCR, DRN..."
               value={search}
               disabled={loading}
               onChange={(e) => setSearch(e.target.value)}
@@ -475,34 +664,45 @@ export default function ApprovalsPanel({
           <button
             type="button"
             role="tab"
-            aria-selected={activeTab === 'iir-grn'}
-            className={`approvals-tab ${activeTab === 'iir-grn' ? 'is-active' : ''}`}
-            onClick={() => setActiveTab('iir-grn')}
+            aria-selected={activeTab === 'grn'}
+            className={`approvals-tab ${activeTab === 'grn' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('grn')}
           >
-            <span>2. IIR to GRN</span>
-            <span className="ncr-filter-count">{pendingIirToGrnCount}</span>
+            <span>2. GRN Approvals</span>
+            <span className="ncr-filter-count">{pendingGrnCount}</span>
           </button>
 
           <button
             type="button"
             role="tab"
-            aria-selected={activeTab === 'ncr-drn'}
-            className={`approvals-tab ${activeTab === 'ncr-drn' ? 'is-active' : ''}`}
-            onClick={() => setActiveTab('ncr-drn')}
+            aria-selected={activeTab === 'iir'}
+            className={`approvals-tab ${activeTab === 'iir' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('iir')}
           >
-            <span>3. NCR to DRN</span>
-            <span className="ncr-filter-count">{pendingOpenNcrCount}</span>
+            <span>3. IIR Approvals</span>
+            <span className="ncr-filter-count">{pendingIirCount}</span>
           </button>
 
           <button
             type="button"
             role="tab"
-            aria-selected={activeTab === 'ncr-iir'}
-            className={`approvals-tab ${activeTab === 'ncr-iir' ? 'is-active' : ''}`}
-            onClick={() => setActiveTab('ncr-iir')}
+            aria-selected={activeTab === 'ncr'}
+            className={`approvals-tab ${activeTab === 'ncr' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('ncr')}
           >
-            <span>4. Pending NCR to IIR</span>
-            <span className="ncr-filter-count">{pendingOpenNcrCount}</span>
+            <span>4. NCR Approvals</span>
+            <span className="ncr-filter-count">{pendingNcrCount}</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'drn'}
+            className={`approvals-tab ${activeTab === 'drn' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('drn')}
+          >
+            <span>5. DRN Approvals</span>
+            <span className="ncr-filter-count">{pendingDrnCount}</span>
           </button>
         </div>
 
@@ -524,203 +724,328 @@ export default function ApprovalsPanel({
         </div>
       </div>
 
-      {/* 1. Task Approvals */}
-      {activeTab === 'task' &&
-        (loading ? (
-          <TasksSkeletonGrid count={6} label="Loading task approvals" />
-        ) : taskApprovals.length === 0 ? (
-          <div className="empty-state">
-            <span>
-              {viewFilter === 'pending'
-                ? 'No tasks awaiting QC Manager approval right now.'
-                : 'No approved tasks match your search.'}
-            </span>
-          </div>
-        ) : (
-          <div className="kb-cards-grid section-transition">
-            {taskApprovals.map((task) => {
-              const rpt = task.iirReport || {};
-              const d = task.details || {};
-              const received = Number(d.receivedQty || d.sampleQty || rpt.receivedQty || 0);
-              const accepted = Number(rpt.acceptedQty || 0);
-              const rejected = Number(rpt.rejectedQty || 0);
-              const inspectorName =
-                rpt.inspectorCompletedByName ||
-                rpt.submittedForReviewByName ||
-                task.assignedTo ||
-                'QC Inspector';
-              const isPending = task.status === 'Review';
-              const isBusy = busyTaskId === task._id;
+      {/* 1. Task & 3. IIR Approvals */}
+      {(activeTab === 'task' || activeTab === 'iir') &&
+        (() => {
+          const isIirTab = activeTab === 'iir';
+          const list = isIirTab ? iirApprovalItems : taskApprovalItems;
+          if (loading) {
+            return (
+              <TasksSkeletonGrid
+                count={6}
+                label={isIirTab ? 'Loading IIR approvals' : 'Loading task approvals'}
+              />
+            );
+          }
+          if (list.length === 0) {
+            return (
+              <div className="empty-state">
+                <span>
+                  {isIirTab
+                    ? viewFilter === 'pending'
+                      ? 'No IIR reports awaiting approval right now.'
+                      : 'No approved IIR reports match your search.'
+                    : viewFilter === 'pending'
+                      ? 'No Inspector/Engineer-created or self-assigned tasks awaiting approval right now.'
+                      : 'No approved tasks match your search.'}
+                </span>
+              </div>
+            );
+          }
 
-              return (
-                <article key={task._id} className="kb-card">
-                  <div className="kb-card-top">
-                    <div className="kb-card-tags">
-                      <span className="tm-cat-pill tm-cat-inward">Task</span>
-                      <span
-                        className={`kb-status-pill ${
-                          isPending ? 'kb-count-review' : 'kb-count-complete'
-                        }`}
-                      >
+          return (
+            <div className="kb-cards-grid section-transition">
+              {list.map((task) => {
+                const rpt = task.iirReport || {};
+                const d = task.details || {};
+                const linkedNcr = ncrByTaskId.get(task._id);
+                const received = Number(d.receivedQty || d.sampleQty || rpt.receivedQty || 0);
+                const accepted = Number(rpt.acceptedQty || 0);
+                const rejected = Number(rpt.rejectedQty || 0);
+                const inspectorName =
+                  rpt.inspectorCompletedByName ||
+                  rpt.submittedForReviewByName ||
+                  task.assignedTo ||
+                  'QC Inspector';
+                const ownTask = isOwnCreatedTask(task);
+                const selfAssigned = isSelfAssignedTask(task);
+                const awaitingTaskApproval = Boolean(task.requiresTaskApproval);
+                const isReview = task.status === 'Review';
+                const isComplete = task.status === 'Complete';
+                const showTaskApprovalBar = !isIirTab
+                  ? awaitingTaskApproval || isReview
+                  : isReview;
+                const isBusy = busyTaskId === task._id;
+                const statusLabel = !isIirTab
+                  ? task.taskApprovedAt && !awaitingTaskApproval
+                    ? 'Task Approved'
+                    : awaitingTaskApproval
+                      ? 'Pending Task Approval'
+                      : isComplete
+                        ? 'Approved'
+                        : isReview
+                          ? 'Awaiting Approval'
+                          : task.status || 'To Do'
+                  : isComplete
+                    ? 'IIR Approved'
+                    : isReview
+                      ? `Accepted Qty: ${accepted} pcs`
+                      : task.status || 'To Do';
+
+                return (
+                  <article key={task._id} className="kb-card">
+                    <div className="kb-card-top">
+                      <div className="kb-card-tags">
                         <span
-                          className={`kb-col-dot ${
-                            isPending ? 'kb-dot-review' : 'kb-dot-complete'
+                          className={`tm-cat-pill ${isIirTab ? 'tm-cat-device' : 'tm-cat-inward'}`}
+                        >
+                          {isIirTab ? 'IIR' : 'Task'}
+                        </span>
+                        <span
+                          className={`kb-status-pill ${
+                            isComplete || (!isIirTab && task.taskApprovedAt && !awaitingTaskApproval)
+                              ? 'kb-count-complete'
+                              : isReview || awaitingTaskApproval
+                                ? 'kb-count-review'
+                                : 'kb-count-todo'
                           }`}
+                        >
+                          <span
+                            className={`kb-col-dot ${
+                              isComplete || (!isIirTab && task.taskApprovedAt && !awaitingTaskApproval)
+                                ? 'kb-dot-complete'
+                                : isReview || awaitingTaskApproval
+                                  ? 'kb-dot-review'
+                                  : 'kb-dot-todo'
+                            }`}
+                          />
+                          <span>{statusLabel}</span>
+                        </span>
+                        {!isIirTab &&
+                          (['QC Inspector', 'QC Engineer'].includes(task.createdByRole) ? (
+                            <span className="tm-split-badge">By {task.createdByRole}</span>
+                          ) : selfAssigned ? (
+                            <span className="tm-split-badge">Self-Assigned</span>
+                          ) : ownTask ? (
+                            <span className="tm-split-badge">Created by You</span>
+                          ) : null)}
+                        {isIirTab && isReview && (
+                          <span className="tm-split-badge" title="IIR approval applies to Accepted Qty only; rejected qty stays in NCR">
+                            Accepted Qty Only
+                          </span>
+                        )}
+                      </div>
+                      {task.taskCode && <span className="kb-code-pill">{task.taskCode}</span>}
+                    </div>
+
+                    <div className={`kb-card-subcat-row tone-${isIirTab ? 'indigo' : 'cyan'}`}>
+                      <span className="kb-subcat-label">
+                        <span className="kb-subcat-dot" aria-hidden="true" />
+                        <span className="kb-subcat-text">{task.subCategory || task.category}</span>
+                      </span>
+                    </div>
+
+                    <h3 className="kb-card-title" title={task.title}>
+                      {task.title}
+                    </h3>
+
+                    <div className="kb-card-refs-row">
+                      {task.iirNumber && <span className="tm-iir-badge">{task.iirNumber}</span>}
+                      {(linkedNcr?.ncrNumber || rpt.ncrNumber) && (
+                        <span className="tm-ncr-badge">
+                          {linkedNcr?.ncrNumber || rpt.ncrNumber}
+                        </span>
+                      )}
+                      {(linkedNcr?.drnNumber || rpt.drnNumber) && (
+                        <span className="tm-drn-badge">
+                          {linkedNcr?.drnNumber || rpt.drnNumber}
+                        </span>
+                      )}
+                      {task.splitGroup?.total > 1 && (
+                        <span className="tm-split-badge">
+                          Split {task.splitGroup.part}/{task.splitGroup.total}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="kb-details-box">
+                      <div className="kb-details-grid">
+                        <div className="kb-detail-item">
+                          <span className="kb-detail-label">Vendor</span>
+                          <span className="kb-detail-value">
+                            {d.vendorName || d.supplierName || '—'}
+                          </span>
+                        </div>
+                        <div className="kb-detail-item">
+                          <span className="kb-detail-label">Part / Model</span>
+                          <span className="kb-detail-value">
+                            {d.deviceModel ||
+                              [d.partName || d.assemblyName, d.partNumber]
+                                .filter(Boolean)
+                                .join(' · ') ||
+                              d.grnNumber ||
+                              '—'}
+                          </span>
+                        </div>
+                        <div className="kb-detail-item">
+                          <span className="kb-detail-label">Accepted (IIR)</span>
+                          <span className="kb-detail-value">
+                            {accepted} / {received || rpt.sampledQty || 0} pcs
+                          </span>
+                        </div>
+                        <div className="kb-detail-item">
+                          <span className="kb-detail-label">Rejected</span>
+                          <span className="kb-detail-value">{rejected} pcs</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {showTaskApprovalBar && isManagerOrAdmin && (
+                      <div className="approvals-note-row">
+                        <input
+                          type="text"
+                          autoComplete="off"
+                          aria-label={`Approval comment for ${task.taskCode}`}
+                          placeholder="Optional QC Manager approval comment..."
+                          value={
+                            taskNotesById[task._id] ??
+                            (awaitingTaskApproval ? task.taskApprovalNotes : rpt.managerReviewNotes) ??
+                            ''
+                          }
+                          disabled={isBusy}
+                          onChange={(e) =>
+                            setTaskNotesById((prev) => ({ ...prev, [task._id]: e.target.value }))
+                          }
                         />
-                        <span>{isPending ? 'Awaiting Approval' : 'Approved'}</span>
-                      </span>
-                    </div>
-                    {task.taskCode && <span className="kb-code-pill">{task.taskCode}</span>}
-                  </div>
-
-                  <div className="kb-card-subcat-row tone-cyan">
-                    <span className="kb-subcat-label">
-                      <span className="kb-subcat-dot" aria-hidden="true" />
-                      <span className="kb-subcat-text">{task.subCategory || task.category}</span>
-                    </span>
-                  </div>
-
-                  <h3 className="kb-card-title" title={task.title}>
-                    {task.title}
-                  </h3>
-
-                  <div className="kb-card-refs-row">
-                    {task.iirNumber && <span className="tm-iir-badge">{task.iirNumber}</span>}
-                    {rpt.ncrNumber && <span className="tm-ncr-badge">{rpt.ncrNumber}</span>}
-                    {task.splitGroup?.total > 1 && (
-                      <span className="tm-split-badge">
-                        Split {task.splitGroup.part}/{task.splitGroup.total}
-                      </span>
+                      </div>
                     )}
-                  </div>
 
-                  <div className="kb-details-box">
-                    <div className="kb-details-grid">
-                      <div className="kb-detail-item">
-                        <span className="kb-detail-label">Vendor</span>
-                        <span className="kb-detail-value">
-                          {d.vendorName || d.supplierName || '—'}
-                        </span>
-                      </div>
-                      <div className="kb-detail-item">
-                        <span className="kb-detail-label">GRN / Part</span>
-                        <span className="kb-detail-value">
-                          {[d.grnNumber || d.poOrGrnNumber, d.partNumber || d.deviceModel]
-                            .filter(Boolean)
-                            .join(' · ') || '—'}
-                        </span>
-                      </div>
-                      <div className="kb-detail-item">
-                        <span className="kb-detail-label">Accepted (IIR)</span>
-                        <span className="kb-detail-value">
-                          {accepted} / {received || rpt.sampledQty || 0} pcs
-                        </span>
-                      </div>
-                      <div className="kb-detail-item">
-                        <span className="kb-detail-label">Rejected</span>
-                        <span className="kb-detail-value">{rejected} pcs</span>
-                      </div>
-                    </div>
-                  </div>
+                    <div className="kb-card-bottom">
+                      <div className="kb-card-footer">
+                        <div className="kb-assignee" title={inspectorName}>
+                          <span className="kb-assignee-avatar">{getInitials(inspectorName)}</span>
+                          <span className="kb-assignee-name">{inspectorName}</span>
+                        </div>
 
-                  {isPending && isManagerOrAdmin && (
-                    <div className="approvals-note-row">
-                      <input
-                        type="text"
-                        autoComplete="off"
-                        aria-label={`Approval comment for ${task.taskCode}`}
-                        placeholder="Optional QC Manager approval comment..."
-                        value={taskNotesById[task._id] ?? rpt.managerReviewNotes ?? ''}
-                        disabled={isBusy}
-                        onChange={(e) =>
-                          setTaskNotesById((prev) => ({ ...prev, [task._id]: e.target.value }))
-                        }
-                      />
-                    </div>
-                  )}
-
-                  <div className="kb-card-bottom">
-                    <div className="kb-card-footer">
-                      <div className="kb-assignee" title={inspectorName}>
-                        <span className="kb-assignee-avatar">{getInitials(inspectorName)}</span>
-                        <span className="kb-assignee-name">{inspectorName}</span>
-                      </div>
-
-                      <div className="kb-footer-right">
-                        {(task.iirNumber || task.iirReport) && (
+                        <div className="kb-footer-right">
                           <button
                             type="button"
                             className="kb-advance-btn"
-                            title="Download IIR PDF"
-                            onClick={() => downloadIirPdfReport(task)}
+                            title="View task overview and activity timeline"
+                            onClick={() => setTimelineTaskId(task._id)}
                           >
-                            <FileDown size={12} strokeWidth={1.85} aria-hidden="true" />
-                            <span>PDF</span>
+                            <Clock size={12} strokeWidth={1.85} aria-hidden="true" />
+                            <span>Timeline</span>
                           </button>
-                        )}
 
-                        {onOpenIir && (
-                          <button
-                            type="button"
-                            className="kb-advance-btn"
-                            title="Open full IIR workspace"
-                            onClick={() => onOpenIir(task)}
-                          >
-                            <ClipboardCheck size={12} strokeWidth={1.85} aria-hidden="true" />
-                            <span>IIR</span>
-                          </button>
-                        )}
-
-                        {isPending && isManagerOrAdmin && (
-                          <>
+                          {(task.iirNumber || task.iirReport) && (
                             <button
                               type="button"
                               className="kb-advance-btn"
-                              disabled={isBusy}
-                              title="Return to inspector for revision"
-                              onClick={() => handleTaskDecision(task, 'return')}
+                              title="Download IIR PDF"
+                              onClick={() => downloadIirPdfReport(task)}
                             >
-                              <RotateCcw size={12} strokeWidth={1.85} aria-hidden="true" />
+                              <FileDown size={12} strokeWidth={1.85} aria-hidden="true" />
+                              <span>PDF</span>
                             </button>
+                          )}
+
+                          {onOpenIir && (
                             <button
                               type="button"
-                              className="kb-advance-btn is-accept"
-                              disabled={isBusy}
-                              onClick={() => handleTaskDecision(task, 'approve')}
+                              className="kb-advance-btn"
+                              title={isIirTab ? 'Verify IIR inspection details & measurements' : 'Open Task / IIR workspace'}
+                              onClick={() => onOpenIir(task)}
                             >
-                              <CheckCircle2 size={12} strokeWidth={2} aria-hidden="true" />
-                              <span>{isBusy ? 'Saving...' : 'Approve'}</span>
+                              <ClipboardCheck size={12} strokeWidth={1.85} aria-hidden="true" />
+                              <span>{isIirTab ? 'Verify IIR' : task.iirNumber ? 'IIR' : 'Open'}</span>
                             </button>
-                          </>
-                        )}
+                          )}
+
+                          {showTaskApprovalBar && isManagerOrAdmin && (
+                            !isIirTab && awaitingTaskApproval && !isReview ? (
+                              <button
+                                type="button"
+                                className="kb-advance-btn is-accept"
+                                disabled={isBusy}
+                                onClick={() => handleTaskDecision(task, 'approve')}
+                              >
+                                <CheckCircle2 size={12} strokeWidth={2} aria-hidden="true" />
+                                <span>{isBusy ? 'Approving...' : 'Approve Task'}</span>
+                              </button>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  className="kb-advance-btn"
+                                  disabled={isBusy}
+                                  title="Return to inspector for revision"
+                                  onClick={() => handleTaskDecision(task, 'return')}
+                                >
+                                  <RotateCcw size={12} strokeWidth={1.85} aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="kb-advance-btn is-accept"
+                                  disabled={isBusy}
+                                  title={
+                                    isIirTab
+                                      ? `Approve IIR for ${accepted} accepted pcs only`
+                                      : 'Approve task'
+                                  }
+                                  onClick={() => handleTaskDecision(task, 'approve')}
+                                >
+                                  <CheckCircle2 size={12} strokeWidth={2} aria-hidden="true" />
+                                  <span>
+                                    {isBusy
+                                      ? 'Approving...'
+                                      : isIirTab
+                                        ? 'Approve IIR'
+                                        : 'Approve'}
+                                  </span>
+                                </button>
+                              </>
+                            )
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        ))}
+                  </article>
+                );
+              })}
+            </div>
+          );
+        })()}
 
-      {/* 2. IIR to GRN Approvals */}
-      {activeTab === 'iir-grn' &&
+      {/* 2. GRN Approvals */}
+      {activeTab === 'grn' &&
         (loading ? (
-          <TasksSkeletonGrid count={6} label="Loading IIR to GRN approvals" />
-        ) : iirToGrnItems.length === 0 ? (
+          <TasksSkeletonGrid count={6} label="Loading GRN approvals" />
+        ) : grnApprovalItems.length === 0 ? (
           <div className="empty-state">
             <span>
               {viewFilter === 'pending'
-                ? 'No IIR reports awaiting GRN release / closure.'
-                : 'No released GRN records match your search.'}
+                ? 'No inspection records awaiting GRN approval / closure.'
+                : 'No closed GRN records match your search.'}
             </span>
           </div>
         ) : (
           <div className="kb-cards-grid section-transition">
-            {iirToGrnItems.map((task) => {
+            {grnApprovalItems.map((task) => {
               const d = task.details || {};
               const rpt = task.iirReport || {};
               const linkedNcr = ncrByTaskId.get(task._id);
-              const hasOpenNcr = Boolean(linkedNcr && !linkedNcr.grnClosed);
+              const hasOpenNcr = Boolean(
+                linkedNcr &&
+                  ['Review', 'Pending Approval'].includes(linkedNcr.status) &&
+                  !linkedNcr.grnClosed
+              );
+              const splitBatchId = String(task.splitGroup?.batchId || '').trim();
+              const splitStats =
+                splitBatchId && task.splitGroup?.total > 1
+                  ? splitBatchById.get(splitBatchId) || null
+                  : null;
+              const splitBlocked = Boolean(splitStats && !splitStats.allReady);
               const grnClosed = Boolean(rpt.grnClosed);
               const received = Number(d.receivedQty || d.sampleQty || rpt.receivedQty || 0);
               const accepted = Number(rpt.acceptedQty || 0);
@@ -732,7 +1057,7 @@ export default function ApprovalsPanel({
                 <article key={task._id} className="kb-card">
                   <div className="kb-card-top">
                     <div className="kb-card-tags">
-                      <span className="tm-cat-pill tm-cat-device">IIR → GRN</span>
+                      <span className="tm-cat-pill tm-cat-device">GRN Approval</span>
                       <span
                         className={`kb-status-pill ${
                           grnClosed ? 'kb-count-complete' : 'kb-count-review'
@@ -770,6 +1095,11 @@ export default function ApprovalsPanel({
                     {(linkedNcr?.drnNumber || rpt.drnNumber) && (
                       <span className="tm-drn-badge">
                         {linkedNcr?.drnNumber || rpt.drnNumber}
+                      </span>
+                    )}
+                    {task.splitGroup?.total > 1 && (
+                      <span className="tm-split-badge">
+                        Split {task.splitGroup.part}/{task.splitGroup.total}
                       </span>
                     )}
                   </div>
@@ -814,7 +1144,16 @@ export default function ApprovalsPanel({
                             ? 'GRN Closed'
                             : hasOpenNcr
                               ? 'Open NCR Pending'
-                              : 'Ready to Release GRN'}
+                              : splitBlocked
+                                ? splitStats.pendingCodes.length === 0 &&
+                                  splitStats.openNcrCodes.length > 0
+                                  ? `Split NCR Pending (${splitStats.openNcrCodes.join(', ')})`
+                                  : `Split Batch ${splitStats.completed}/${splitStats.total} Complete`
+                                : linkedNcr?.status === 'DRN Issued'
+                                  ? 'DRN Registered · Ready for GRN'
+                                  : linkedNcr?.status === 'Approved'
+                                    ? 'Moved to IIR · Ready for GRN'
+                                    : 'Ready to Release GRN'}
                         </span>
                       </div>
                       <div className="kb-progress-segments">
@@ -844,6 +1183,16 @@ export default function ApprovalsPanel({
                         <button
                           type="button"
                           className="kb-advance-btn"
+                          title="View task overview and activity timeline"
+                          onClick={() => setTimelineTaskId(task._id)}
+                        >
+                          <Clock size={12} strokeWidth={1.85} aria-hidden="true" />
+                          <span>Timeline</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          className="kb-advance-btn"
                           title="Download IIR PDF"
                           onClick={() => downloadIirPdfReport(task)}
                         >
@@ -861,6 +1210,19 @@ export default function ApprovalsPanel({
                               <ShieldCheck size={12} strokeWidth={1.9} aria-hidden="true" />
                               <span>Resolve NCR</span>
                             </button>
+                          ) : splitBlocked ? (
+                            <button
+                              type="button"
+                              className="kb-advance-btn"
+                              disabled
+                              title={`Complete all split tasks before closing GRN (pending: ${[
+                                ...splitStats.pendingCodes,
+                                ...splitStats.openNcrCodes,
+                              ].join(', ')})`}
+                            >
+                              <Clock size={12} strokeWidth={1.9} aria-hidden="true" />
+                              <span>Waiting Split ({splitStats.completed}/{splitStats.total})</span>
+                            </button>
                           ) : (
                             <button
                               type="button"
@@ -869,7 +1231,7 @@ export default function ApprovalsPanel({
                               onClick={() => handleTaskDecision(task, 'close_grn')}
                             >
                               <ArrowRight size={12} strokeWidth={2} aria-hidden="true" />
-                              <span>{isBusy ? 'Closing...' : 'Approve IIR → GRN'}</span>
+                              <span>{isBusy ? 'Closing...' : 'Approve & Close GRN'}</span>
                             </button>
                           )
                         )}
@@ -882,39 +1244,39 @@ export default function ApprovalsPanel({
           </div>
         ))}
 
-      {/* 3. NCR to DRN */}
-      {activeTab === 'ncr-drn' &&
+      {/* 4. NCR Approvals */}
+      {activeTab === 'ncr' &&
         (loading ? (
-          <TasksSkeletonGrid count={6} label="Loading NCR to DRN approvals" />
-        ) : ncrToDrnItems.length === 0 ? (
+          <TasksSkeletonGrid count={6} label="Loading NCR approvals" />
+        ) : ncrApprovalItems.length === 0 ? (
           <div className="empty-state">
             <span>
               {viewFilter === 'pending'
-                ? 'No open NCR records pending DRN conversion.'
-                : 'No issued DRNs match your search.'}
+                ? 'No pending NCR records awaiting review or approval.'
+                : 'No closed NCR approvals match your search.'}
             </span>
           </div>
         ) : (
           <div className="kb-cards-grid section-transition">
-            {ncrToDrnItems.map((ncr) => renderNcrWorkflowCard(ncr, 'ncr-drn'))}
+            {ncrApprovalItems.map((ncr) => renderNcrWorkflowCard(ncr, 'ncr'))}
           </div>
         ))}
 
-      {/* 4. Pending NCR to IIR */}
-      {activeTab === 'ncr-iir' &&
+      {/* 5. DRN Approvals */}
+      {activeTab === 'drn' &&
         (loading ? (
-          <TasksSkeletonGrid count={6} label="Loading Pending NCR to IIR approvals" />
-        ) : ncrToIirItems.length === 0 ? (
+          <TasksSkeletonGrid count={6} label="Loading DRN approvals" />
+        ) : drnApprovalItems.length === 0 ? (
           <div className="empty-state">
             <span>
               {viewFilter === 'pending'
-                ? 'No pending NCR records waiting to be approved back to IIR.'
-                : 'No NCR-to-IIR approvals match your search.'}
+                ? 'No registered DRNs awaiting final GRN approval.'
+                : 'No approved / closed DRN records match your search.'}
             </span>
           </div>
         ) : (
           <div className="kb-cards-grid section-transition">
-            {ncrToIirItems.map((ncr) => renderNcrWorkflowCard(ncr, 'ncr-iir'))}
+            {drnApprovalItems.map((ncr) => renderNcrWorkflowCard(ncr, 'drn'))}
           </div>
         ))}
 
@@ -922,25 +1284,40 @@ export default function ApprovalsPanel({
         mode="ncr"
         record={selectedNcr}
         isManagerOrAdmin={isManagerOrAdmin}
-        capa={getCapaState(selectedNcr)}
+        capaActivities={getCapaDraftRows(selectedNcr, capaDrafts)}
         deviationRef={
           selectedNcr ? deviationRefsById[selectedNcr._id] ?? selectedNcr.deviationRef ?? '' : ''
         }
+        conditionalQty={getConditionalQtyInput(selectedNcr, conditionalQtyById)}
         managerNotes={
           selectedNcr ? ncrNotesById[selectedNcr._id] ?? selectedNcr.managerNotes ?? '' : ''
         }
         error={selectedNcr ? ncrErrorById[selectedNcr._id] || '' : ''}
         busy={Boolean(selectedNcr && busyNcrId === selectedNcr._id)}
         onClose={() => setSelectedNcrId('')}
-        onChangeCapa={(field, value) => updateCapaField(selectedNcr, field, value)}
+        onChangeCapaRow={(rowIdx, field, value) =>
+          updateCapaField(selectedNcr, rowIdx, field, value)
+        }
+        onAddCapaRow={() => addCapaRow(selectedNcr)}
+        onRemoveCapaRow={(rowIdx) => removeCapaRow(selectedNcr, rowIdx)}
         onChangeDeviationRef={(value) => {
           if (!selectedNcr) return;
           setDeviationRefsById((prev) => ({ ...prev, [selectedNcr._id]: value }));
+        }}
+        onChangeConditionalQty={(value) => {
+          if (!selectedNcr) return;
+          setNcrErrorById((prev) => ({ ...prev, [selectedNcr._id]: '' }));
+          setConditionalQtyById((prev) => ({ ...prev, [selectedNcr._id]: value }));
         }}
         onChangeManagerNotes={(value) => {
           if (!selectedNcr) return;
           setNcrNotesById((prev) => ({ ...prev, [selectedNcr._id]: value }));
         }}
+        onSaveDetails={(details) =>
+          selectedNcr && onReviewNcr
+            ? onReviewNcr(selectedNcr._id, { action: 'update_details', ...details })
+            : undefined
+        }
         onNcrAction={(action) => handleNcrAction(selectedNcr, action)}
         onDownloadPrimaryPdf={downloadNcrPdfReport}
         onDownloadDrnPdf={downloadDrnPdfReport}
@@ -949,6 +1326,13 @@ export default function ApprovalsPanel({
           if (matched && onOpenIir) onOpenIir(matched);
         }}
         onSwitchRegister={selectedNcr?.drnNumber ? onOpenDrns : onOpenNcrs}
+      />
+
+      <TaskTimelineModal
+        task={timelineTask}
+        linkedNcr={timelineTask ? ncrByTaskId.get(timelineTask._id) || null : null}
+        onClose={() => setTimelineTaskId('')}
+        onOpenIir={onOpenIir}
       />
     </section>
   );

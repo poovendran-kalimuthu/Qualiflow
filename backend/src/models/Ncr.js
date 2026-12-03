@@ -2,8 +2,10 @@ import mongoose from 'mongoose';
 
 export const NCR_STATUSES = [
   'Review',
+  'Pending Approval',
   'DRN Issued',
   'Accepted with Deviation',
+  'Conditionally Approved',
   'Approved',
   'Closed',
 ];
@@ -40,6 +42,7 @@ const ncrSchema = new mongoose.Schema(
       {
         qty: { type: Number, default: 0 },
         reason: { type: String, default: '', trim: true },
+        observedMeasurement: { type: String, default: '', trim: true },
       },
     ],
     remarks: { type: String, default: '', trim: true },
@@ -72,11 +75,34 @@ const ncrSchema = new mongoose.Schema(
       ),
       default: () => ({}),
     },
+    capaActivities: [
+      {
+        _id: false,
+        rejectionReason: { type: String, default: '', trim: true },
+        rootCause: { type: String, default: '', trim: true },
+        correctiveAction: { type: String, default: '', trim: true },
+        preventiveAction: { type: String, default: '', trim: true },
+        addedBy: { type: String, default: '', trim: true },
+        addedByName: { type: String, default: '', trim: true },
+        addedAt: { type: Date },
+      },
+    ],
     dispositionPath: {
       type: String,
-      enum: ['', 'DRN', 'Accepted with Deviation', 'Approved'],
+      enum: ['', 'DRN', 'Accepted with Deviation', 'Conditionally Approved', 'Approved'],
       default: '',
     },
+    proposedDisposition: {
+      type: String,
+      enum: ['', 'DRN', 'Move to IIR', 'Conditionally Approved', 'Accepted with Deviation'],
+      default: '',
+    },
+    proposedConditionalQty: { type: Number, default: 0 },
+    engineerNotes: { type: String, default: '', trim: true },
+    submittedForApprovalAt: { type: Date, default: null },
+    submittedForApprovalBy: { type: String, default: '', trim: true, lowercase: true },
+    submittedForApprovalByName: { type: String, default: '', trim: true },
+    conditionallyApprovedQty: { type: Number, default: 0 },
     drnNumber: { type: String, default: '', trim: true, index: true },
     deviationRef: { type: String, default: '', trim: true },
     grnClosed: { type: Boolean, default: false },

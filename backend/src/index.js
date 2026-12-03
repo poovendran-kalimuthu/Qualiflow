@@ -6,7 +6,7 @@ import { closeAllSseClients } from './utils/realtimeBus.js';
 const PORT = Number(process.env.PORT) || 5000;
 
 process.on('unhandledRejection', (err) => {
-  console.error('[ikin API] Unhandled promise rejection:', err?.message || err);
+  console.error('[ikin API] Unhandled promise rejection:', err?.stack || err);
 });
 
 function startServer(attempt = 0) {

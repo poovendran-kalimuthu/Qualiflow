@@ -3,11 +3,23 @@ import { Search } from 'lucide-react';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
 import { downloadDrnPdfReport, downloadNcrPdfReport } from '../utils/iirPdfReport.js';
 import { QualityRecordCard, QualityRecordDetailModal } from './QualityRecordCard.jsx';
+import {
+  addCapaDraftRow,
+  formatCapaSummary,
+  getCapaDraftRows,
+  getConditionalQtyInput,
+  removeCapaDraftRow,
+  serializeCapaPayload,
+  updateCapaDraftRow,
+  validateConditionalQty,
+} from '../utils/capaHelpers.js';
 
 const NCR_STATUS_FILTERS = [
   'All',
   'Review',
+  'Pending Approval',
   'DRN Issued',
+  'Conditionally Approved',
   'Accepted with Deviation',
   'Closed',
 ];
@@ -27,10 +39,12 @@ export default function NcrPanel({
   const [capaDrafts, setCapaDrafts] = useState({});
   const [notesById, setNotesById] = useState({});
   const [deviationRefsById, setDeviationRefsById] = useState({});
+  const [conditionalQtyById, setConditionalQtyById] = useState({});
   const [errorById, setErrorById] = useState({});
   const [busyId, setBusyId] = useState('');
 
   const isManagerOrAdmin = ['QC Manager', 'Administration'].includes(currentUser?.role);
+  const canWorkNcr = ['QC Engineer', 'QC Manager', 'Administration'].includes(currentUser?.role);
 
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase();
@@ -46,7 +60,12 @@ export default function NcrPanel({
         (item.vendorName || '').toLowerCase().includes(term) ||
         (item.capa?.rootCause || '').toLowerCase().includes(term) ||
         (item.capa?.correctiveAction || '').toLowerCase().includes(term) ||
-        (item.rejections || []).some((r) => (r.reason || '').toLowerCase().includes(term))
+        formatCapaSummary(item).toLowerCase().includes(term) ||
+        (item.rejections || []).some(
+          (r) =>
+            (r.reason || '').toLowerCase().includes(term) ||
+            (r.observedMeasurement || '').toLowerCase().includes(term)
+        )
       );
     });
   }, [items, search, statusFilter]);
@@ -56,47 +75,55 @@ export default function NcrPanel({
     [items, selectedId]
   );
 
-  const reviewPendingCount = items.filter((item) => item.status === 'Review').length;
+  const reviewPendingCount = items.filter((item) =>
+    ['Review', 'Pending Approval'].includes(item.status)
+  ).length;
 
-  function getCapaState(ncr) {
-    if (!ncr) return { rootCause: '', correctiveAction: '', preventiveAction: '' };
-    const draft = capaDrafts[ncr._id];
-    return {
-      rootCause: draft?.rootCause ?? ncr.capa?.rootCause ?? '',
-      correctiveAction: draft?.correctiveAction ?? ncr.capa?.correctiveAction ?? '',
-      preventiveAction: draft?.preventiveAction ?? ncr.capa?.preventiveAction ?? '',
-    };
-  }
-
-  function updateCapaField(ncr, field, value) {
+  function updateCapaField(ncr, rowIdx, field, value) {
     if (!ncr) return;
     setErrorById((prev) => ({ ...prev, [ncr._id]: '' }));
-    setCapaDrafts((prev) => ({
-      ...prev,
-      [ncr._id]: {
-        ...getCapaState(ncr),
-        [field]: value,
-      },
-    }));
+    setCapaDrafts((prev) => updateCapaDraftRow(prev, ncr, rowIdx, field, value));
+  }
+
+  function addCapaRow(ncr) {
+    if (!ncr) return;
+    setErrorById((prev) => ({ ...prev, [ncr._id]: '' }));
+    setCapaDrafts((prev) => addCapaDraftRow(prev, ncr));
+  }
+
+  function removeCapaRow(ncr, rowIdx) {
+    if (!ncr) return;
+    setErrorById((prev) => ({ ...prev, [ncr._id]: '' }));
+    setCapaDrafts((prev) => removeCapaDraftRow(prev, ncr, rowIdx));
   }
 
   async function handleNcrAction(ncr, action) {
     if (!ncr || !onReviewNcr || busyId) return;
-    const capa = getCapaState(ncr);
-    const hasCapa =
-      Boolean(capa.rootCause.trim()) ||
-      Boolean(capa.correctiveAction.trim()) ||
-      Boolean(capa.preventiveAction.trim());
+    const rawRows = getCapaDraftRows(ncr, capaDrafts);
+    const capaActivities = serializeCapaPayload(rawRows);
 
-    if (!hasCapa) {
+    if (
+      !['close_grn', 'return_to_engineer', 'approve_ncr'].includes(action) &&
+      capaActivities.length === 0
+    ) {
       setErrorById((prev) => ({
         ...prev,
         [ncr._id]:
           action === 'save_capa'
             ? 'Enter Root Cause, Corrective Action, or Preventive Action to save CAPA.'
-            : 'Add CAPA details before moving to DRN or Accepting with Deviation.',
+            : 'Add CAPA details before registering DRN, moving to IIR, or approving disposition.',
       }));
       return;
+    }
+
+    let conditionalQtyPayload;
+    if (action === 'conditionally_approved') {
+      const check = validateConditionalQty(ncr, conditionalQtyById);
+      if (check.error) {
+        setErrorById((prev) => ({ ...prev, [ncr._id]: check.error }));
+        return;
+      }
+      conditionalQtyPayload = check.qty;
     }
 
     setErrorById((prev) => ({ ...prev, [ncr._id]: '' }));
@@ -104,7 +131,11 @@ export default function NcrPanel({
     try {
       await onReviewNcr(ncr._id, {
         action,
-        capa,
+        capaActivities,
+        capa: capaActivities[0],
+        ...(conditionalQtyPayload !== undefined
+          ? { conditionalQty: conditionalQtyPayload }
+          : {}),
         managerNotes: notesById[ncr._id] ?? ncr.managerNotes ?? '',
         deviationRef: deviationRefsById[ncr._id] ?? ncr.deviationRef ?? '',
       });
@@ -129,8 +160,8 @@ export default function NcrPanel({
             )}
           </div>
           <p className="panel-subtitle">
-            QC Manager can add CAPA on any NCR and either move it to DRN or Accept with Deviation
-            to close the GRN.
+            QC Engineers add CAPA and submit completed NCRs for approval. QC Managers approve NCR
+            dispositions, release IIR/DRN, or close GRNs.
           </p>
         </div>
 
@@ -193,6 +224,7 @@ export default function NcrPanel({
               mode="ncr"
               record={ncr}
               isManagerOrAdmin={isManagerOrAdmin}
+              canWorkNcr={canWorkNcr}
               menuOpen={openMenuId === ncr._id}
               onToggleMenu={(id) => setOpenMenuId((prev) => (prev === id ? '' : id))}
               onCloseMenu={() => setOpenMenuId('')}
@@ -210,25 +242,41 @@ export default function NcrPanel({
         mode="ncr"
         record={selectedRecord}
         isManagerOrAdmin={isManagerOrAdmin}
-        capa={getCapaState(selectedRecord)}
+        canWorkNcr={canWorkNcr}
+        capaActivities={getCapaDraftRows(selectedRecord, capaDrafts)}
         deviationRef={
           selectedRecord ? deviationRefsById[selectedRecord._id] ?? selectedRecord.deviationRef ?? '' : ''
         }
+        conditionalQty={getConditionalQtyInput(selectedRecord, conditionalQtyById)}
         managerNotes={
           selectedRecord ? notesById[selectedRecord._id] ?? selectedRecord.managerNotes ?? '' : ''
         }
         error={selectedRecord ? errorById[selectedRecord._id] || '' : ''}
         busy={Boolean(selectedRecord && busyId === selectedRecord._id)}
         onClose={() => setSelectedId('')}
-        onChangeCapa={(field, value) => updateCapaField(selectedRecord, field, value)}
+        onChangeCapaRow={(rowIdx, field, value) =>
+          updateCapaField(selectedRecord, rowIdx, field, value)
+        }
+        onAddCapaRow={() => addCapaRow(selectedRecord)}
+        onRemoveCapaRow={(rowIdx) => removeCapaRow(selectedRecord, rowIdx)}
         onChangeDeviationRef={(value) => {
           if (!selectedRecord) return;
           setDeviationRefsById((prev) => ({ ...prev, [selectedRecord._id]: value }));
+        }}
+        onChangeConditionalQty={(value) => {
+          if (!selectedRecord) return;
+          setErrorById((prev) => ({ ...prev, [selectedRecord._id]: '' }));
+          setConditionalQtyById((prev) => ({ ...prev, [selectedRecord._id]: value }));
         }}
         onChangeManagerNotes={(value) => {
           if (!selectedRecord) return;
           setNotesById((prev) => ({ ...prev, [selectedRecord._id]: value }));
         }}
+        onSaveDetails={(details) =>
+          selectedRecord && onReviewNcr
+            ? onReviewNcr(selectedRecord._id, { action: 'update_details', ...details })
+            : undefined
+        }
         onNcrAction={(action) => handleNcrAction(selectedRecord, action)}
         onDownloadPrimaryPdf={downloadNcrPdfReport}
         onDownloadDrnPdf={downloadDrnPdfReport}

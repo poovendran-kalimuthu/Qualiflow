@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import ikinLogo from '../assets/ikin-logo.png';
+import { handleFormEnterAdvance } from './CustomSelect.jsx';
 
 const GSI_SCRIPT_SRC = 'https://accounts.google.com/gsi/client';
 
@@ -160,7 +161,12 @@ export default function LoginScreen({
 
         <hr className="auth-separator" />
 
-        <form className="auth-form" onSubmit={handleFormSubmit}>
+        <form
+          className="auth-form"
+          data-enter-skip-optional="true"
+          onSubmit={handleFormSubmit}
+          onKeyDown={(e) => handleFormEnterAdvance(e, { submitOnLast: true })}
+        >
           <div className="auth-field">
             <label htmlFor="auth-email">Email</label>
             <input

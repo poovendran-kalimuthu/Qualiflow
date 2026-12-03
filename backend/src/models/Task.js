@@ -83,6 +83,13 @@ const taskSchema = new mongoose.Schema(
       trim: true,
       lowercase: true,
     },
+    assignedInspectors: [
+      {
+        _id: false,
+        name: { type: String, default: '', trim: true },
+        email: { type: String, default: '', trim: true, lowercase: true },
+      },
+    ],
     assignedBy: {
       type: String,
       default: '',
@@ -138,6 +145,35 @@ const taskSchema = new mongoose.Schema(
       default: '',
       trim: true,
     },
+    createdByRole: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    requiresTaskApproval: {
+      type: Boolean,
+      default: false,
+    },
+    taskApprovedAt: {
+      type: Date,
+      default: null,
+    },
+    taskApprovedBy: {
+      type: String,
+      default: '',
+      trim: true,
+      lowercase: true,
+    },
+    taskApprovedByName: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    taskApprovalNotes: {
+      type: String,
+      default: '',
+      trim: true,
+    },
     iirReport: {
       type: new mongoose.Schema(
         {
@@ -147,6 +183,7 @@ const taskSchema = new mongoose.Schema(
           sampledQty: { type: Number, default: 0 },
           acceptedQty: { type: Number, default: 0 },
           rejectedQty: { type: Number, default: 0 },
+          conditionallyApprovedQty: { type: Number, default: 0 },
           disposition: { type: String, default: 'Accepted' },
           ncrNumber: { type: String, default: '', trim: true },
           ncrId: { type: mongoose.Schema.Types.ObjectId, ref: 'Ncr', default: null },
@@ -168,6 +205,7 @@ const taskSchema = new mongoose.Schema(
             {
               qty: { type: Number, default: 0 },
               reason: { type: String, default: '', trim: true },
+              observedMeasurement: { type: String, default: '', trim: true },
             },
           ],
           checks: [

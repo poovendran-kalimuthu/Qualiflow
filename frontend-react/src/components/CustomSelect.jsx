@@ -1,19 +1,52 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, Search, X } from 'lucide-react';
+import { Check, ChevronDown, Search, X } from 'lucide-react';
 
-export function focusAdjacentField(fromElement, step = 1) {
-  if (!fromElement || typeof document === 'undefined') return;
-  const selector =
-    'input:not([disabled]):not([type="hidden"]):not(.custom-select-search-input):not(.iir-stepper-input), select:not([disabled]), textarea:not([disabled]), button.custom-select-trigger:not([disabled])';
-  const scope = fromElement.closest('.iir-sheet, form, .panel') || document.body;
-  const focusables = Array.from(scope.querySelectorAll(selector)).filter((el) => {
-    if (el.offsetParent === null) return false;
+function isOptionalFocusable(el) {
+  if (!el || typeof document === 'undefined') return false;
+  if (el.dataset?.optional === 'true') return true;
+  if (el.dataset?.required === 'true') return false;
+  if (el.hasAttribute?.('required') || el.getAttribute?.('aria-required') === 'true') {
+    return false;
+  }
+  const fieldWrap = el.closest?.('.auth-field, .iir-cell-field');
+  const labelEl =
+    (el.id && document.querySelector?.(`label[for="${el.id}"]`)) ||
+    fieldWrap?.querySelector?.('label');
+  const labelText = String(labelEl?.textContent || el.getAttribute?.('aria-label') || '').toLowerCase();
+  if (labelText.includes('optional')) return true;
+  if (labelText.includes('*')) return false;
+  if (el.closest?.('[data-enter-skip-optional="true"]')) {
     return true;
-  });
+  }
+  return false;
+}
+
+export function focusAdjacentField(fromElement, step = 1, options = {}) {
+  if (!fromElement || typeof document === 'undefined') return false;
+  const selector =
+    'input:not([disabled]):not([type="hidden"]):not(.custom-select-search-input):not(.iir-stepper-input), select:not([disabled]), textarea:not([disabled]), button.custom-select-trigger:not([disabled]), div.custom-select-trigger.is-multi:not(.is-disabled)';
+  const scope = fromElement.closest('.iir-sheet, form, .panel, .ncr-capa-panel') || document.body;
+  const focusables = Array.from(scope.querySelectorAll(selector)).filter(
+    (el) => el.offsetParent !== null
+  );
   const currentIdx = focusables.indexOf(fromElement);
-  const nextIdx = currentIdx + step;
-  if (currentIdx >= 0 && nextIdx >= 0 && nextIdx < focusables.length) {
+  if (currentIdx === -1) return false;
+
+  const skipOptional =
+    options.skipOptional ?? Boolean(fromElement.closest?.('[data-enter-skip-optional="true"]'));
+
+  let nextIdx = currentIdx + step;
+  while (
+    skipOptional &&
+    nextIdx >= 0 &&
+    nextIdx < focusables.length &&
+    isOptionalFocusable(focusables[nextIdx])
+  ) {
+    nextIdx += step;
+  }
+
+  if (nextIdx >= 0 && nextIdx < focusables.length) {
     const nextEl = focusables[nextIdx];
     requestAnimationFrame(() => {
       nextEl.focus();
@@ -21,15 +54,55 @@ export function focusAdjacentField(fromElement, step = 1) {
         nextEl.select();
       }
     });
+    return true;
   }
+
+  if (step > 0 && options.fallbackToSubmit) {
+    const form = fromElement.closest?.('form');
+    const submitBtn = form?.querySelector?.('button[type="submit"]:not([disabled])');
+    if (submitBtn && submitBtn.offsetParent !== null) {
+      if (options.submitOnLast && typeof form?.requestSubmit === 'function') {
+        form.requestSubmit(submitBtn);
+        return true;
+      }
+      requestAnimationFrame(() => submitBtn.focus());
+      return true;
+    }
+  }
+  return false;
 }
 
-export function focusNextField(fromElement) {
-  focusAdjacentField(fromElement, 1);
+export function focusNextField(fromElement, options = {}) {
+  return focusAdjacentField(fromElement, 1, options);
 }
 
-export function focusPreviousField(fromElement) {
-  focusAdjacentField(fromElement, -1);
+export function focusPreviousField(fromElement, options = {}) {
+  return focusAdjacentField(fromElement, -1, options);
+}
+
+export function handleFormEnterAdvance(e, options = {}) {
+  if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.altKey) return;
+  const target = e.target;
+  if (!target || target.tagName === 'TEXTAREA') return;
+  if (
+    target.closest?.('.custom-select-menu') ||
+    target.classList?.contains('custom-select-search-input') ||
+    target.classList?.contains('custom-select-combobox-input')
+  ) {
+    return;
+  }
+  if (target.tagName === 'BUTTON' || target.classList?.contains('custom-select-trigger')) {
+    return;
+  }
+  const form = target.closest?.('form');
+  const moved = focusAdjacentField(target, e.shiftKey ? -1 : 1, {
+    skipOptional: true,
+    fallbackToSubmit: Boolean(form),
+    ...options,
+  });
+  if (moved || form) {
+    e.preventDefault();
+  }
 }
 
 function normalizeOption(opt) {
@@ -54,14 +127,17 @@ export default function CustomSelect({
   searchable = true,
   allowCustom = false,
   inlineSearch = allowCustom,
+  multiple = false,
   advanceOnEnter = false,
+  required = false,
+  dataOptional = false,
   disabled = false,
   triggerClassName = '',
   defaultOpen = false,
   onChange,
   onClose,
 }) {
-  const isInline = Boolean(inlineSearch);
+  const isInline = !multiple && Boolean(inlineSearch);
   const [open, setOpen] = useState(Boolean(defaultOpen) && !disabled);
   const [searchTerm, setSearchTerm] = useState('');
   const [hasTyped, setHasTyped] = useState(false);
@@ -74,14 +150,27 @@ export default function CustomSelect({
   const searchInputRef = useRef(null);
 
   const normalized = useMemo(() => options.map(normalizeOption), [options]);
-  const stringValue = String(value ?? '');
+  const selectedValues = useMemo(
+    () => (multiple && Array.isArray(value) ? value.map((v) => String(v ?? '')) : []),
+    [multiple, value]
+  );
+  const selectedSet = useMemo(() => new Set(selectedValues), [selectedValues]);
+  const selectedMultiOptions = useMemo(
+    () =>
+      selectedValues.map(
+        (val) => normalized.find((opt) => opt.value === val) || { value: val, label: val, sublabel: '' }
+      ),
+    [normalized, selectedValues]
+  );
+
+  const stringValue = multiple ? '' : String(value ?? '');
   const selectedOption = useMemo(
-    () => normalized.find((opt) => opt.value === stringValue) || null,
-    [normalized, stringValue]
+    () => (multiple ? null : normalized.find((opt) => opt.value === stringValue) || null),
+    [multiple, normalized, stringValue]
   );
   const displayLabel = selectedOption
     ? selectedOption.label
-    : allowCustom && stringValue.trim()
+    : !multiple && allowCustom && stringValue.trim()
       ? stringValue
       : '';
 
@@ -178,13 +267,20 @@ export default function CustomSelect({
 
   const commitValue = useCallback(
     (nextValue, advanceStep = 0) => {
+      if (multiple) {
+        const nextList = selectedSet.has(nextValue)
+          ? selectedValues.filter((v) => v !== nextValue)
+          : [...selectedValues, nextValue];
+        onChange?.(nextList);
+        return;
+      }
       onChange?.(nextValue);
       closeMenu(false);
       if (advanceStep !== 0) {
         focusAdjacentField(triggerRef.current, advanceStep);
       }
     },
-    [onChange, closeMenu]
+    [multiple, selectedSet, selectedValues, onChange, closeMenu]
   );
 
   useEffect(() => {
@@ -287,6 +383,9 @@ export default function CustomSelect({
             aria-haspopup="listbox"
             aria-expanded={open}
             aria-autocomplete="list"
+            aria-required={required || undefined}
+            data-required={required ? 'true' : undefined}
+            data-optional={dataOptional ? 'true' : undefined}
             placeholder={placeholder}
             className="custom-select-combobox-input"
             value={hasTyped ? searchTerm : displayLabel}
@@ -374,6 +473,76 @@ export default function CustomSelect({
             />
           </button>
         </div>
+      ) : multiple ? (
+        <div
+          ref={triggerRef}
+          id={id}
+          role="button"
+          tabIndex={disabled ? -1 : 0}
+          aria-disabled={disabled}
+          aria-label={ariaLabel}
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          aria-required={required || undefined}
+          data-required={required ? 'true' : undefined}
+          data-optional={dataOptional ? 'true' : undefined}
+          className={`custom-select-trigger is-multi ${open ? 'is-open' : ''} ${
+            disabled ? 'is-disabled' : ''
+          } ${triggerClassName}`.trim()}
+          onClick={() => {
+            if (disabled) return;
+            if (open) {
+              closeMenu(true);
+            } else {
+              setSearchTerm('');
+              setHasTyped(false);
+              setOpen(true);
+            }
+          }}
+          onKeyDown={(e) => {
+            if (disabled) return;
+            if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
+              e.preventDefault();
+              if (!open) {
+                setSearchTerm('');
+                setHasTyped(false);
+                setOpen(true);
+              }
+            }
+          }}
+        >
+          <div className="custom-select-multi-tags">
+            {selectedMultiOptions.length > 0 ? (
+              selectedMultiOptions.map((opt) => (
+                <span key={opt.value} className="custom-select-tag">
+                  <span>{opt.label}</span>
+                  {!disabled && (
+                    <button
+                      type="button"
+                      className="custom-select-tag-remove"
+                      aria-label={`Remove ${opt.label}`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onChange?.(selectedValues.filter((v) => v !== opt.value));
+                      }}
+                    >
+                      <X size={11} strokeWidth={2.2} aria-hidden="true" />
+                    </button>
+                  )}
+                </span>
+              ))
+            ) : (
+              <span className="custom-select-value is-placeholder">{placeholder}</span>
+            )}
+          </div>
+          <ChevronDown
+            size={15}
+            strokeWidth={1.75}
+            className={`custom-select-chevron ${open ? 'is-rotated' : ''}`}
+            aria-hidden="true"
+          />
+        </div>
       ) : (
         <button
           ref={triggerRef}
@@ -383,6 +552,9 @@ export default function CustomSelect({
           aria-label={ariaLabel}
           aria-haspopup="listbox"
           aria-expanded={open}
+          aria-required={required || undefined}
+          data-required={required ? 'true' : undefined}
+          data-optional={dataOptional ? 'true' : undefined}
           className={`custom-select-trigger ${open ? 'is-open' : ''} ${triggerClassName}`.trim()}
           onClick={() => {
             if (disabled) return;
@@ -415,7 +587,7 @@ export default function CustomSelect({
             className="custom-select-menu"
             style={menuStyle}
             onMouseDown={(e) => {
-              if (isInline && !e.target.closest('.custom-select-search-input')) {
+              if ((isInline || multiple) && !e.target.closest('.custom-select-search-input')) {
                 e.preventDefault();
               }
             }}
@@ -460,6 +632,7 @@ export default function CustomSelect({
 
             <div
               role="listbox"
+              aria-multiselectable={multiple || undefined}
               aria-label={ariaLabel || placeholder}
               className="custom-select-options-list"
             >
@@ -467,7 +640,9 @@ export default function CustomSelect({
                 <div className="custom-select-empty">No matching options</div>
               ) : (
                 filteredOptions.map((opt, idx) => {
-                  const isSelected = opt.value === stringValue;
+                  const isSelected = multiple
+                    ? selectedSet.has(opt.value)
+                    : opt.value === stringValue;
                   const isHighlighted = idx === activeIndex;
                   return (
                     <button
@@ -483,7 +658,17 @@ export default function CustomSelect({
                       onMouseEnter={() => setActiveIndex(idx)}
                       onClick={() => commitValue(opt.value, 0)}
                     >
-                      <span>{opt.label}</span>
+                      <span className="custom-select-option-main">
+                        {multiple && (
+                          <span
+                            className={`custom-select-check ${isSelected ? 'is-checked' : ''}`}
+                            aria-hidden="true"
+                          >
+                            {isSelected && <Check size={11} strokeWidth={2.5} />}
+                          </span>
+                        )}
+                        <span>{opt.label}</span>
+                      </span>
                       {opt.sublabel && (
                         <span className="custom-select-sublabel">{opt.sublabel}</span>
                       )}
@@ -492,6 +677,32 @@ export default function CustomSelect({
                 })
               )}
             </div>
+
+            {multiple && (
+              <div className="custom-select-multi-footer">
+                <span className="custom-select-multi-count">
+                  {selectedValues.length} selected
+                </span>
+                <div className="custom-select-multi-actions">
+                  {selectedValues.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn-link-inline"
+                      onClick={() => onChange?.([])}
+                    >
+                      Clear
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="custom-select-done-btn"
+                    onClick={() => closeMenu(true)}
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            )}
           </div>,
           document.body
         )}

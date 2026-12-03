@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { IKIN_LOGO_DATA_URI } from './brandLogo.js';
+import { getSavedCapaActivities } from './capaHelpers.js';
 
 const PAGE_W = 210;
 const PAGE_H = 297;
@@ -495,49 +496,79 @@ function drawRejectionsTable(doc, startY, rejections, emptyText) {
     margin: { left: MARGIN, right: MARGIN, bottom: 19 },
     tableWidth: CONTENT_W,
     theme: 'grid',
-    head: [['#', 'Rejected Qty', 'Reason for Rejection']],
+    head: [['#', 'Rejected Qty', 'Reason for Rejection', 'Observed Measurement']],
     body:
       Array.isArray(rejections) && rejections.length > 0
         ? rejections.map((r, idx) => [
             String(idx + 1).padStart(2, '0'),
             `${r.qty ?? 0} pcs`,
             pdfText(r.reason || '-'),
+            pdfText(r.observedMeasurement || '-'),
           ])
-        : [['-', '-', emptyText]],
+        : [['-', '-', emptyText, '-']],
     headStyles: CLEAN_HEAD_STYLE,
     styles: CLEAN_BODY_STYLE,
     alternateRowStyles: { fillColor: COLORS.surface },
     columnStyles: {
       0: { cellWidth: 10, halign: 'center', textColor: COLORS.slate500 },
-      1: { cellWidth: 28, halign: 'center', fontStyle: 'bold', textColor: COLORS.failText },
-      2: { cellWidth: 144 },
+      1: { cellWidth: 26, halign: 'center', fontStyle: 'bold', textColor: COLORS.failText },
+      2: { cellWidth: 88 },
+      3: { cellWidth: 58 },
     },
   });
   return (doc.lastAutoTable?.finalY || startY) + 4.5;
 }
 
-function drawCapaTable(doc, startY, capa) {
+function drawCapaTable(doc, startY, record) {
+  const activities = getSavedCapaActivities(record);
+  const hasLinks = activities.some((a) => Boolean(a.rejectionReason));
+
   autoTable(doc, {
     startY,
     margin: { left: MARGIN, right: MARGIN, bottom: 17 },
     tableWidth: CONTENT_W,
     theme: 'grid',
-    head: [['Root Cause', 'Corrective Action', 'Preventive Action']],
-    body: [
-      [
-        pdfText(capa?.rootCause || '-'),
-        pdfText(capa?.correctiveAction || '-'),
-        pdfText(capa?.preventiveAction || '-'),
-      ],
+    head: [
+      hasLinks
+        ? ['#', 'Rejection / Scope', 'Root Cause', 'Corrective Action', 'Preventive Action']
+        : ['#', 'Root Cause', 'Corrective Action', 'Preventive Action'],
     ],
+    body:
+      activities.length > 0
+        ? activities.map((item, idx) =>
+            hasLinks
+              ? [
+                  String(idx + 1).padStart(2, '0'),
+                  pdfText(item.rejectionReason || 'General'),
+                  pdfText(item.rootCause || '-'),
+                  pdfText(item.correctiveAction || '-'),
+                  pdfText(item.preventiveAction || '-'),
+                ]
+              : [
+                  String(idx + 1).padStart(2, '0'),
+                  pdfText(item.rootCause || '-'),
+                  pdfText(item.correctiveAction || '-'),
+                  pdfText(item.preventiveAction || '-'),
+                ]
+          )
+        : [hasLinks ? ['-', '-', '-', '-', '-'] : ['-', '-', '-', '-']],
     headStyles: CLEAN_HEAD_STYLE,
     styles: CLEAN_BODY_STYLE,
     bodyStyles: { minCellHeight: 11.5 },
-    columnStyles: {
-      0: { cellWidth: 60 },
-      1: { cellWidth: 62 },
-      2: { cellWidth: 60 },
-    },
+    columnStyles: hasLinks
+      ? {
+          0: { cellWidth: 9, halign: 'center', textColor: COLORS.slate500 },
+          1: { cellWidth: 35 },
+          2: { cellWidth: 46 },
+          3: { cellWidth: 48 },
+          4: { cellWidth: 44 },
+        }
+      : {
+          0: { cellWidth: 9, halign: 'center', textColor: COLORS.slate500 },
+          1: { cellWidth: 57 },
+          2: { cellWidth: 60 },
+          3: { cellWidth: 56 },
+        },
   });
   return (doc.lastAutoTable?.finalY || startY) + 4.5;
 }
@@ -832,7 +863,13 @@ export function downloadNcrPdfReport(ncr) {
 
   const isClosed =
     ncr.grnClosed ||
-    ['DRN Issued', 'Accepted with Deviation', 'Approved', 'Closed'].includes(ncr.status);
+    [
+      'DRN Issued',
+      'Conditionally Approved',
+      'Accepted with Deviation',
+      'Approved',
+      'Closed',
+    ].includes(ncr.status);
   const statusTone =
     ncr.status === 'DRN Issued' ? 'fail' : isClosed ? 'pass' : 'warn';
 
@@ -872,13 +909,11 @@ export function downloadNcrPdfReport(ncr) {
   y = drawRejectionsTable(doc, y, ncr.rejections, 'No itemized rejection reasons recorded.');
 
   let nextSection = 4;
-  const hasCapa = Boolean(
-    ncr.capa?.rootCause || ncr.capa?.correctiveAction || ncr.capa?.preventiveAction
-  );
+  const hasCapa = getSavedCapaActivities(ncr).length > 0;
   if (hasCapa) {
     y = drawSectionHeading(doc, y, `0${nextSection}.`, 'CAPA (Corrective & Preventive Action)');
     nextSection += 1;
-    y = drawCapaTable(doc, y, ncr.capa);
+    y = drawCapaTable(doc, y, ncr);
   }
 
   y = drawSectionHeading(doc, y, `0${nextSection}.`, 'Inspector Remarks & QC Manager Decision');
@@ -952,7 +987,7 @@ export function downloadDrnPdfReport(drn) {
   y = drawRejectionsTable(doc, y, drn.rejections, 'No defect reasons attached.');
 
   y = drawSectionHeading(doc, y, '04.', 'CAPA (Corrective & Preventive Action)');
-  y = drawCapaTable(doc, y, drn.capa);
+  y = drawCapaTable(doc, y, drn);
 
   y = drawSectionHeading(doc, y, '05.', 'Remarks & QC Manager DRN Authorization');
   y = drawTwoColumnNotesTable(

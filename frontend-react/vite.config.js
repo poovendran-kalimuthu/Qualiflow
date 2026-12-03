@@ -9,6 +9,33 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
+      '/api/events': {
+        target: process.env.VITE_DEV_API_PROXY || 'http://127.0.0.1:5000',
+        changeOrigin: true,
+        timeout: 0,
+        proxyTimeout: 0,
+        configure(proxy) {
+          proxy.on('error', (_err, _req, res) => {
+            if (!res || res.headersSent) {
+              try {
+                res?.end?.();
+              } catch {
+                // Ignore already-closed SSE socket
+              }
+              return;
+            }
+            if (typeof res.writeHead === 'function') {
+              res.writeHead(503, { 'Content-Type': 'application/json' });
+              res.end(
+                JSON.stringify({
+                  apiOffline: true,
+                  error: 'Realtime event stream reconnecting...',
+                })
+              );
+            }
+          });
+        },
+      },
       '/api': {
         target: process.env.VITE_DEV_API_PROXY || 'http://127.0.0.1:5000',
         changeOrigin: true,

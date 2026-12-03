@@ -1,0 +1,232 @@
+import { useEffect } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ClipboardCheck,
+  Clock,
+  FileCheck2,
+  X,
+} from 'lucide-react';
+import { getTaskAssigneesLabel } from '../utils/taskAccess.js';
+import {
+  formatTimelineDate,
+  getTaskOverview,
+  getTaskTimeline,
+} from '../utils/taskTimeline.js';
+
+const TONE_PILL_CLASS = {
+  todo: 'kb-count-todo',
+  progress: 'kb-count-progress',
+  review: 'kb-count-review',
+  warn: 'kb-count-review',
+  complete: 'kb-count-complete',
+};
+
+const TONE_DOT_CLASS = {
+  todo: 'kb-dot-todo',
+  progress: 'kb-dot-progress',
+  review: 'kb-dot-review',
+  warn: 'kb-dot-review',
+  complete: 'kb-dot-complete',
+};
+
+export function TaskOverviewTimelineSection({ task, linkedNcr = null }) {
+  if (!task) return null;
+
+  const overview = getTaskOverview(task, linkedNcr);
+  const timeline = getTaskTimeline(task, linkedNcr);
+  const d = task.details || {};
+  const grnRef = linkedNcr?.grnNumber || d.grnNumber || d.poOrGrnNumber || '—';
+  const vendorRef = linkedNcr?.vendorName || d.vendorName || d.supplierName || '—';
+  const assigneesLabel = getTaskAssigneesLabel(task);
+  const dueLabel = task.dueDate ? String(task.dueDate).slice(0, 10) : '—';
+
+  return (
+    <div className="task-ot-wrap">
+      <section className={`task-overview-card is-${overview.tone}`} aria-label="Task Overview">
+        <div className="task-overview-head">
+          <div>
+            <span className="task-overview-kicker">Current Status Overview</span>
+            <div className="task-overview-status-row">
+              <span className={`kb-status-pill ${TONE_PILL_CLASS[overview.tone] || 'kb-count-todo'}`}>
+                <span className={`kb-col-dot ${TONE_DOT_CLASS[overview.tone] || 'kb-dot-todo'}`} />
+                <span>{overview.label}</span>
+              </span>
+              <span className="task-overview-owner">
+                Next / Owner: <strong>{overview.nextOwner}</strong>
+              </span>
+            </div>
+          </div>
+          <span className={`kb-priority-pill ${overview.grnClosed ? 'kb-tag-low' : 'kb-tag-medium'}`}>
+            {task.iirNumber || task.iirReport ? (overview.grnClosed ? 'GRN Closed' : 'GRN Open') : task.priority}
+          </span>
+        </div>
+
+        <p className="task-overview-summary">{overview.summary}</p>
+
+        <div className="task-overview-grid">
+          <div className="task-overview-cell">
+            <span>Category</span>
+            <strong>{task.subCategory ? `${task.category} · ${task.subCategory}` : task.category}</strong>
+          </div>
+          <div className="task-overview-cell">
+            <span>Assigned To</span>
+            <strong>{assigneesLabel}</strong>
+          </div>
+          <div className="task-overview-cell">
+            <span>Created By</span>
+            <strong>
+              {task.assignedByName || task.createdBy || '—'}
+              {task.createdByRole ? ` (${task.createdByRole})` : ''}
+            </strong>
+          </div>
+          <div className="task-overview-cell">
+            <span>Vendor / GRN</span>
+            <strong>
+              {vendorRef} · {grnRef}
+            </strong>
+          </div>
+          <div className="task-overview-cell">
+            <span>Quantities</span>
+            <strong>
+              {overview.receivedQty > 0
+                ? `${overview.acceptedQty} acc · ${overview.rejectedQty} rej / ${overview.receivedQty} pcs`
+                : 'No lot qty'}
+            </strong>
+          </div>
+          <div className="task-overview-cell">
+            <span>Due / Updated</span>
+            <strong>
+              {dueLabel !== '—' ? `Due ${dueLabel}` : formatTimelineDate(task.updatedAt || task.createdAt) || '—'}
+            </strong>
+          </div>
+        </div>
+      </section>
+
+      <section className="task-timeline-card" aria-label="Task Timeline">
+        <div className="task-timeline-head">
+          <Clock size={15} strokeWidth={1.9} aria-hidden="true" />
+          <h3>Task Activity Timeline</h3>
+          <span className="iir-count-tag">{timeline.length}</span>
+        </div>
+
+        <ol className="task-timeline-list">
+          {timeline.map((step, index) => (
+            <li key={step.id || index} className={`task-timeline-item is-${step.state}`}>
+              <span className="task-timeline-marker" aria-hidden="true">
+                {step.state === 'done' ? (
+                  <CheckCircle2 size={14} strokeWidth={2.2} />
+                ) : step.state === 'warn' ? (
+                  <AlertTriangle size={14} strokeWidth={2.2} />
+                ) : (
+                  <Clock size={14} strokeWidth={2} />
+                )}
+              </span>
+
+              <div className="task-timeline-content">
+                <div className="task-timeline-row">
+                  <strong>{step.title}</strong>
+                  <span className="task-timeline-time">
+                    {step.timestamp
+                      ? formatTimelineDate(step.timestamp)
+                      : step.state === 'current'
+                        ? 'Current Stage'
+                        : 'Pending'}
+                  </span>
+                </div>
+                <p className="task-timeline-detail">{step.detail}</p>
+                {step.actor && <span className="task-timeline-actor">{step.actor}</span>}
+              </div>
+            </li>
+          ))}
+        </ol>
+      </section>
+    </div>
+  );
+}
+
+export function TaskTimelineModal({ task, linkedNcr = null, onClose, onOpenIir }) {
+  useEffect(() => {
+    if (!task) return undefined;
+    const onKey = (e) => {
+      if (e.key === 'Escape') onClose?.();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [task, onClose]);
+
+  if (!task) return null;
+
+  return createPortal(
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Overview and timeline for ${task.taskCode}`}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose?.();
+      }}
+    >
+      <div className="modal-card tm-modal-card">
+        <div className="modal-header">
+          <div>
+            <div className="ncr-card-refs" style={{ marginBottom: 8 }}>
+              <span className="kb-code-pill">{task.taskCode}</span>
+              {task.iirNumber && <span className="tm-iir-badge">{task.iirNumber}</span>}
+              {(linkedNcr?.ncrNumber || task.iirReport?.ncrNumber) && (
+                <span className="tm-ncr-badge">
+                  {linkedNcr?.ncrNumber || task.iirReport?.ncrNumber}
+                </span>
+              )}
+              {(linkedNcr?.drnNumber || task.iirReport?.drnNumber) && (
+                <span className="tm-drn-badge">
+                  {linkedNcr?.drnNumber || task.iirReport?.drnNumber}
+                </span>
+              )}
+            </div>
+            <h3>{task.title}</h3>
+          </div>
+          <button
+            type="button"
+            className="modal-close-icon-btn"
+            aria-label="Close modal"
+            onClick={onClose}
+          >
+            <X size={16} strokeWidth={2} />
+          </button>
+        </div>
+
+        <div className="ncr-modal-body">
+          <TaskOverviewTimelineSection task={task} linkedNcr={linkedNcr} />
+        </div>
+
+        <div className="ncr-modal-footer">
+          <div className="iir-banner-actions">
+            {onOpenIir && (
+              <button
+                type="button"
+                className="btn btn-primary tm-btn-icon"
+                onClick={() => {
+                  onClose?.();
+                  onOpenIir(task);
+                }}
+              >
+                {task.status === 'Complete' ? (
+                  <FileCheck2 size={14} strokeWidth={1.85} aria-hidden="true" />
+                ) : (
+                  <ClipboardCheck size={14} strokeWidth={1.85} aria-hidden="true" />
+                )}
+                <span>{task.iirNumber ? 'Open Task / IIR' : 'Open Task Workspace'}</span>
+              </button>
+            )}
+          </div>
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}

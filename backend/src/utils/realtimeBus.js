@@ -52,10 +52,14 @@ export function registerSseClient(req, res) {
     }
   }, 15000);
 
-  req.on('close', () => {
+  const cleanup = () => {
     clearInterval(heartbeat);
     sseClients.delete(res);
-  });
+  };
+
+  req.on('close', cleanup);
+  req.on('aborted', cleanup);
+  res.on('error', cleanup);
 }
 
 export function closeAllSseClients() {

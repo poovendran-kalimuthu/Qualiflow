@@ -5,6 +5,7 @@ export async function requireDatabase(req, res, next) {
     const connected = await ensureDBConnected();
     if (!connected) {
       return res.status(503).json({
+        retryable: true,
         error:
           getLastDBError() || 'MongoDB is not connected. Start MongoDB or update MONGO_URI in .env.',
       });
@@ -12,6 +13,7 @@ export async function requireDatabase(req, res, next) {
     return next();
   } catch (error) {
     return res.status(503).json({
+      retryable: true,
       error:
         error?.message ||
         getLastDBError() ||

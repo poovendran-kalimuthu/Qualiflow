@@ -45,7 +45,7 @@ export const ROLE_PERMISSIONS = {
     users: { view: false, manage: false },
     tasks: {
       view: true,
-      create: false,
+      create: true,
       update: true,
       allowedStatuses: TASK_FULL_STATUSES,
       delete: false,

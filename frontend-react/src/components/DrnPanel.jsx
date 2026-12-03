@@ -32,7 +32,11 @@ export default function DrnPanel({
         (item.partNumber || '').toLowerCase().includes(term) ||
         (item.vendorName || '').toLowerCase().includes(term) ||
         (item.grnNumber || '').toLowerCase().includes(term) ||
-        (item.rejections || []).some((r) => (r.reason || '').toLowerCase().includes(term))
+        (item.rejections || []).some(
+          (r) =>
+            (r.reason || '').toLowerCase().includes(term) ||
+            (r.observedMeasurement || '').toLowerCase().includes(term)
+        )
     );
   }, [drnItems, search]);
 

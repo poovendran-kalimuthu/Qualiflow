@@ -15,6 +15,7 @@ import {
   downloadIirPdfReport,
   downloadNcrPdfReport,
 } from '../utils/iirPdfReport.js';
+import { formatCapaSummary, getSavedCapaActivities } from '../utils/capaHelpers.js';
 
 const TRACE_FILTERS = [
   { id: 'all', label: 'All Lots' },
@@ -114,7 +115,11 @@ export default function TraceabilityPanel({
         grnClosedAt,
         isSplit: Boolean(task.splitGroup?.total > 1),
         splitGroup: task.splitGroup || null,
-        isDeviation: ncr?.status === 'Accepted with Deviation' || rpt.disposition === 'Accepted with Deviation',
+        isDeviation:
+          ncr?.status === 'Accepted with Deviation' ||
+          rpt.disposition === 'Accepted with Deviation' ||
+          ncr?.status === 'Conditionally Approved' ||
+          rpt.disposition === 'Conditionally Approved',
         createdAt: task.createdAt,
         updatedAt: grnClosedAt || ncr?.updatedAt || rpt.updatedAt || task.updatedAt || task.createdAt,
       };
@@ -147,7 +152,8 @@ export default function TraceabilityPanel({
         grnClosedAt: ncr.grnClosedAt || null,
         isSplit: false,
         splitGroup: null,
-        isDeviation: ncr.status === 'Accepted with Deviation',
+        isDeviation:
+          ncr.status === 'Accepted with Deviation' || ncr.status === 'Conditionally Approved',
         createdAt: ncr.createdAt,
         updatedAt: ncr.grnClosedAt || ncr.updatedAt || ncr.createdAt,
       });
@@ -183,6 +189,7 @@ export default function TraceabilityPanel({
         rec.ncr?.deviationRef,
         rec.ncr?.capa?.rootCause,
         rec.ncr?.capa?.correctiveAction,
+        formatCapaSummary(rec.ncr),
         rec.ncr?.reviewedByName,
       ]
         .filter(Boolean)
@@ -369,9 +376,8 @@ export default function TraceabilityPanel({
             const rpt = task?.iirReport || {};
             const hasIir = Boolean(rec.iirNumber || task?.iirReport);
             const hasNcr = Boolean(rec.ncrNumber);
-            const hasCapa = Boolean(
-              ncr?.capa?.rootCause || ncr?.capa?.correctiveAction || ncr?.capa?.preventiveAction
-            );
+            const capaList = getSavedCapaActivities(ncr);
+            const hasCapa = capaList.length > 0;
             const hasDisposition = Boolean(
               rec.drnNumber || ncr?.grnClosed || rpt.grnClosed || task?.status === 'Complete'
             );
@@ -551,13 +557,17 @@ export default function TraceabilityPanel({
                           ? ncr?.deviationRef || 'Deviation'
                           : hasNcr
                             ? hasCapa
-                              ? 'CAPA Saved'
+                              ? `CAPA Saved (${capaList.length})`
                               : 'Pending CAPA'
                             : rpt.disposition || 'Standard Release'}
                     </strong>
                     <span className="trace-node-sub">
                       {ncr?.managerDecision ||
-                        (hasCapa ? ncr.capa.correctiveAction : hasNcr ? 'QC Review' : 'No defect action')}
+                        (hasCapa
+                          ? formatCapaSummary(ncr)
+                          : hasNcr
+                            ? 'QC Review'
+                            : 'No defect action')}
                     </span>
                     <span className="trace-node-time">
                       {fmtDate(ncr?.capa?.addedAt || ncr?.reviewedAt)}

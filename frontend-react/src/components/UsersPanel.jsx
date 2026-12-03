@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { UserPlus, X } from 'lucide-react';
 import Modal from './Modal.jsx';
-import CustomSelect from './CustomSelect.jsx';
+import CustomSelect, { handleFormEnterAdvance } from './CustomSelect.jsx';
 import { SyncStatusBadge, UsersSkeletonRows } from './SkeletonLoaders.jsx';
 
 const ALL_ROLES = ['Administration', 'QC Manager', 'QC Engineer', 'QC Inspector'];
@@ -565,7 +565,13 @@ export default function UsersPanel({
               </div>
             )}
 
-            <form className="modal-form-grid" autoComplete="off" onSubmit={handleSubmit}>
+            <form
+              className="modal-form-grid"
+              autoComplete="off"
+              data-enter-skip-optional="true"
+              onSubmit={handleSubmit}
+              onKeyDown={handleFormEnterAdvance}
+            >
               <div className="auth-field">
                 <label htmlFor="user-modal-name">User name</label>
                 <input
@@ -643,6 +649,8 @@ export default function UsersPanel({
                   value={form.role}
                   disabled={editingPrimaryAdmin}
                   options={modalRoleOptions}
+                  advanceOnEnter
+                  required
                   onChange={(nextVal) => setForm({ ...form, role: nextVal })}
                 />
               </div>

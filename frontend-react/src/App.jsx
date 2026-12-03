@@ -646,39 +646,86 @@ export default function App() {
 
   const dbConnected = health.database === 'connected';
   const canApprove = ['QC Manager', 'Administration'].includes(user?.role);
-  const ncrReviewCount = ncrs.filter((item) => item.status === 'Review').length;
+  const currentUserEmail = String(user?.email || '').trim().toLowerCase();
+  const ncrReviewCount = ncrs.filter((item) =>
+    ['Review', 'Pending Approval'].includes(item.status)
+  ).length;
   const drnCount = ncrs.filter(
     (item) => Boolean(item.drnNumber) || item.status === 'DRN Issued'
   ).length;
-  const taskReviewCount = tasks.filter((item) => item.status === 'Review').length;
+  const taskApprovalsPendingCount = tasks.filter(
+    (item) =>
+      Boolean(item.requiresTaskApproval) ||
+      Boolean(!item.iirNumber && !item.iirReport && item.status === 'Review')
+  ).length;
+  const ncrByTaskIdMap = new Map(ncrs.filter((n) => n.taskId).map((n) => [n.taskId, n]));
   const iirToGrnPending = canApprove
+    ? tasks.filter((item) => {
+        if (!item.iirNumber && !item.iirReport) return false;
+        if (item.iirReport?.grnClosed) return false;
+        if (item.status !== 'Complete') return false;
+        const linked = ncrByTaskIdMap.get(item._id);
+        const hasOpenNcr = Boolean(
+          linked &&
+            ['Review', 'Pending Approval'].includes(linked.status) &&
+            !linked.grnClosed
+        );
+        return !hasOpenNcr;
+      }).length
+    : 0;
+  const iirApprovalsPending = canApprove
     ? tasks.filter(
-        (item) =>
-          Boolean(item.iirNumber || item.iirReport) &&
-          (item.status === 'Review' || item.status === 'Complete') &&
-          !item.iirReport?.grnClosed
+        (item) => Boolean(item.iirNumber || item.iirReport) && item.status === 'Review'
       ).length
     : 0;
   const openGrnNcrs = canApprove ? ncrs.filter((item) => !item.grnClosed).length : 0;
-  const approvalsCount = canApprove ? taskReviewCount + iirToGrnPending + openGrnNcrs : 0;
+  const approvalsCount = canApprove
+    ? taskApprovalsPendingCount + iirToGrnPending + iirApprovalsPending + openGrnNcrs
+    : 0;
 
   function handleReviewNcrMutation(ncrId, body) {
     return runMutation(
       () => qmsApi.reviewNcr(ncrId, body),
       (res) => ({
         title: `${res?.data?.ncrNumber || 'NCR'} · ${
-          body.action === 'save_capa' ? 'CAPA Saved' : res?.data?.status || 'Updated'
+          body.action === 'save_capa'
+            ? 'CAPA Saved'
+            : body.action === 'update_details'
+              ? 'Details Updated'
+              : body.action === 'return_to_engineer'
+                ? 'Returned to Engineer'
+                : body.action === 'close_grn'
+                  ? 'GRN Closed'
+                  : res?.data?.status === 'Pending Approval'
+                    ? 'Pending NCR Approval'
+                    : res?.data?.status || 'Updated'
         }`,
         message:
           body.action === 'save_capa'
             ? 'Saved CAPA details on NCR.'
-            : body.action === 'move_to_drn'
-              ? `Issued ${res?.data?.drnNumber || 'DRN'} and closed GRN.`
-              : body.action === 'approve_to_iir'
-                ? 'Approved NCR back to IIR and closed GRN.'
-                : body.action === 'accept_with_deviation'
-                  ? 'Accepted with Deviation and closed GRN.'
-                  : 'NCR updated and linked GRN closed.',
+            : body.action === 'update_details'
+              ? 'Updated Part Name, Part Number, and Vendor Name.'
+              : body.action === 'return_to_engineer'
+                ? 'Returned NCR to QC Engineer for CAPA revision.'
+                : res?.data?.status === 'Pending Approval'
+                  ? `Submitted ${res?.data?.ncrNumber || 'NCR'} (${res?.data?.proposedDisposition || 'NCR'}) for QC Manager approval.`
+                  : body.action === 'move_to_drn' ||
+                      (body.action === 'approve_ncr' && res?.data?.status === 'DRN Issued')
+                    ? `Registered ${res?.data?.drnNumber || 'DRN'}. Sent to Approvals for GRN closure.`
+                    : body.action === 'approve_to_iir' ||
+                        (body.action === 'approve_ncr' && res?.data?.status === 'Approved')
+                      ? `Moved NCR to ${res?.data?.iirNumber || 'IIR'}. Sent to Approvals for GRN closure.`
+                      : body.action === 'close_grn'
+                        ? 'Disposition approved and linked GRN closed.'
+                        : body.action === 'conditionally_approved' ||
+                            (body.action === 'approve_ncr' &&
+                              res?.data?.status === 'Conditionally Approved')
+                          ? `Conditionally Approved (+${body.conditionalQty || res?.data?.conditionallyApprovedQty || 0} pcs added to ${res?.data?.iirNumber || 'IIR'}).`
+                          : body.action === 'accept_with_deviation' ||
+                              (body.action === 'approve_ncr' &&
+                                res?.data?.status === 'Accepted with Deviation')
+                            ? 'Accepted with Deviation and closed GRN.'
+                            : 'NCR updated.',
       }),
       true
     );
@@ -779,6 +826,7 @@ export default function App() {
             <div key="tasks" className="section-transition">
               <TasksPanel
                 items={tasks}
+                ncrs={ncrs}
                 users={canManageUsers ? users : assignees}
                 currentUser={user}
                 loading={loading}
@@ -851,6 +899,7 @@ export default function App() {
             <div key={`iir-${selectedTaskId}`} className="section-transition">
               <TaskIirPage
                 task={tasks.find((item) => item._id === selectedTaskId) || null}
+                ncrs={ncrs}
                 currentUser={user}
                 permissions={user.permissions?.tasks}
                 loading={loading}
@@ -960,6 +1009,19 @@ export default function App() {
                 onOpenNcrs={() => syncRouteState({ section: 'ncrs' })}
                 onOpenDrns={() => syncRouteState({ section: 'drns' })}
                 onApproveTask={(taskItem, managerReviewNotes) => {
+                  if (taskItem.requiresTaskApproval && taskItem.status !== 'Review') {
+                    return runMutation(
+                      () =>
+                        qmsApi.updateTask(taskItem._id, {
+                          taskApprovalDecision: 'approve',
+                          taskApprovalNotes: managerReviewNotes || '',
+                        }),
+                      {
+                        title: `${taskItem.taskCode} Task Approved`,
+                        message: `Approved "${taskItem.title}" for execution.`,
+                      }
+                    );
+                  }
                   const hasIirData = Boolean(
                     taskItem.iirReport &&
                       (taskItem.iirReport.sampledQty > 0 ||
@@ -985,13 +1047,21 @@ export default function App() {
                           managerReviewNotes: managerReviewNotes || '',
                         }),
                       {
-                        title: `${taskItem.taskCode} Approved`,
-                        message: `Approved ${taskItem.iirNumber || taskItem.taskCode} and marked Complete.`,
+                        title: `${taskItem.taskCode} IIR Approved`,
+                        message:
+                          Number(rpt.rejectedQty || 0) > 0
+                            ? `Approved ${taskItem.iirNumber || taskItem.taskCode} for ${rpt.acceptedQty || 0} accepted pcs (${rpt.rejectedQty} rejected pcs remain in NCR).`
+                            : `Approved ${taskItem.iirNumber || taskItem.taskCode} (${rpt.acceptedQty || 0} accepted pcs) and marked Complete.`,
                       }
                     );
                   }
                   return runMutation(
-                    () => qmsApi.updateTask(taskItem._id, { status: 'Complete' }),
+                    () =>
+                      qmsApi.updateTask(taskItem._id, {
+                        status: 'Complete',
+                        taskApprovalDecision: 'approve',
+                        taskApprovalNotes: managerReviewNotes || '',
+                      }),
                     {
                       title: `${taskItem.taskCode} Approved`,
                       message: `Marked "${taskItem.title}" Complete.`,
@@ -1032,7 +1102,10 @@ export default function App() {
                       }),
                     {
                       title: `${taskItem.iirNumber || taskItem.taskCode} · GRN Closed`,
-                      message: 'Approved IIR and closed GRN successfully.',
+                      message:
+                        taskItem.splitGroup?.total > 1
+                          ? `Closed GRN for split batch ${taskItem.splitGroup.batchId} (${taskItem.splitGroup.total} tasks).`
+                          : 'Approved IIR and closed GRN successfully.',
                     }
                   )
                 }
