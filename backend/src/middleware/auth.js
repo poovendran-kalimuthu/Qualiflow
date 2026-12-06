@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { getDBStatus } from '../config/db.js';
 import { getPermissionsForRole, normalizeEmail, resolveUserRole } from '../config/rbac.js';
+import { ensureRbacConfigLoaded } from '../controllers/rbacController.js';
 import { User } from '../models/User.js';
 
 const FALLBACK_SECRET = 'qualiflow-dev-jwt-secret-change-in-production';
@@ -43,22 +44,25 @@ export async function requireAuth(req, res, next) {
     let hasPassword = Boolean(decoded.hasPassword);
     let id = decoded.sub;
 
-    if (getDBStatus() === 'connected' && email) {
-      try {
-        const dbUser = await User.findOne({ email }).select('+passwordHash');
-        if (dbUser) {
-          role = resolveUserRole(dbUser.email, dbUser.role);
-          if (dbUser.role !== role) {
-            dbUser.role = role;
-            await dbUser.save();
+    if (getDBStatus() === 'connected') {
+      await ensureRbacConfigLoaded();
+      if (email) {
+        try {
+          const dbUser = await User.findOne({ email }).select('+passwordHash');
+          if (dbUser) {
+            role = resolveUserRole(dbUser.email, dbUser.role);
+            if (dbUser.role !== role) {
+              dbUser.role = role;
+              await dbUser.save();
+            }
+            id = dbUser._id.toString();
+            name = dbUser.name;
+            picture = dbUser.picture || '';
+            hasPassword = Boolean(dbUser.passwordHash);
           }
-          id = dbUser._id.toString();
-          name = dbUser.name;
-          picture = dbUser.picture || '';
-          hasPassword = Boolean(dbUser.passwordHash);
+        } catch (dbErr) {
+          console.warn(`[Qualiflow Auth] Non-fatal user sync error: ${dbErr.message}`);
         }
-      } catch (dbErr) {
-        console.warn(`[Qualiflow Auth] Non-fatal user sync error: ${dbErr.message}`);
       }
     }
 

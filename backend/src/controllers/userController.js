@@ -44,6 +44,12 @@ export async function createUser(req, res, next) {
     if (!designation) {
       return res.status(400).json({ error: 'Designation is required.' });
     }
+    const actorIsAdmin = req.user?.role === 'Administration';
+    if (!actorIsAdmin && (requestedRole === 'Administration' || normalizeEmail(email) === PRIMARY_ADMIN_EMAIL)) {
+      return res.status(403).json({
+        error: 'Only Administration can create an Administration account.',
+      });
+    }
     if (
       normalizeEmail(email) !== PRIMARY_ADMIN_EMAIL &&
       !CREATABLE_ROLES.includes(requestedRole)
@@ -107,6 +113,17 @@ export async function updateUserRole(req, res, next) {
       return res.status(404).json({ error: 'User not found.' });
     }
 
+    const actorIsAdmin = req.user?.role === 'Administration';
+    const targetIsAdmin =
+      normalizeEmail(userDoc.email) === PRIMARY_ADMIN_EMAIL ||
+      resolveUserRole(userDoc.email, userDoc.role) === 'Administration';
+
+    if (!actorIsAdmin && (targetIsAdmin || requestedRole === 'Administration')) {
+      return res.status(403).json({
+        error: 'Only Administration can modify Administration accounts or assign the Administration role.',
+      });
+    }
+
     if (normalizeEmail(userDoc.email) === PRIMARY_ADMIN_EMAIL && requestedRole !== 'Administration') {
       return res.status(403).json({
         error: `${PRIMARY_ADMIN_EMAIL} is locked as Administration.`,
@@ -138,13 +155,22 @@ export async function updateUser(req, res, next) {
       return res.status(404).json({ error: 'User not found.' });
     }
 
+    const actorIsAdmin = req.user?.role === 'Administration';
     const isPrimaryAdmin = normalizeEmail(userDoc.email) === PRIMARY_ADMIN_EMAIL;
+    const targetIsAdmin =
+      isPrimaryAdmin || resolveUserRole(userDoc.email, userDoc.role) === 'Administration';
     const name = (req.body?.name || req.body?.userName || '').trim();
     const email = normalizeEmail(req.body?.email ?? userDoc.email);
     const designation = (req.body?.designation ?? '').trim();
     const requestedRole = req.body?.role ?? userDoc.role;
     const rawDateOfJoining = req.body?.dateOfJoining;
     const password = req.body?.password || '';
+
+    if (!actorIsAdmin && (targetIsAdmin || requestedRole === 'Administration')) {
+      return res.status(403).json({
+        error: 'Only Administration can edit Administration accounts or assign the Administration role.',
+      });
+    }
 
     if (!name) {
       return res.status(400).json({ error: 'User name is required.' });
@@ -222,6 +248,12 @@ export async function deleteUser(req, res, next) {
 
     if (normalizeEmail(userDoc.email) === PRIMARY_ADMIN_EMAIL) {
       return res.status(403).json({ error: 'Primary Administration account cannot be deleted.' });
+    }
+    if (
+      req.user?.role !== 'Administration' &&
+      resolveUserRole(userDoc.email, userDoc.role) === 'Administration'
+    ) {
+      return res.status(403).json({ error: 'Only Administration can remove Administration accounts.' });
     }
     if (userDoc._id.toString() === req.user.id) {
       return res.status(400).json({ error: 'You cannot delete your own active session account.' });

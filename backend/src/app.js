@@ -6,6 +6,7 @@ import authRoutes from './routes/authRoutes.js';
 import userRoutes from './routes/userRoutes.js';
 import taskRoutes from './routes/taskRoutes.js';
 import ncrRoutes from './routes/ncrRoutes.js';
+import rbacRoutes from './routes/rbacRoutes.js';
 import healthRoutes from './routes/healthRoutes.js';
 import eventRoutes from './routes/eventRoutes.js';
 
@@ -41,6 +42,7 @@ app.use('/api/health', healthRoutes);
 app.use('/api/events', requireAuth, eventRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/users', requireAuth, userRoutes);
+app.use('/api/rbac', requireAuth, rbacRoutes);
 app.use('/api/tasks', requireAuth, taskRoutes);
 app.use('/api/ncrs', requireAuth, ncrRoutes);
 

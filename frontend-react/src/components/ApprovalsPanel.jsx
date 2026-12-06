@@ -73,7 +73,10 @@ export default function ApprovalsPanel({
   const [ncrErrorById, setNcrErrorById] = useState({});
   const [busyNcrId, setBusyNcrId] = useState('');
 
-  const isManagerOrAdmin = ['QC Manager', 'Administration'].includes(currentUser?.role);
+  const isManagerOrAdmin = Boolean(
+    currentUser?.permissions?.approvals?.approve ??
+      ['QC Manager', 'Administration'].includes(currentUser?.role)
+  );
   const term = search.trim().toLowerCase();
 
   // Map open/linked NCRs by taskId

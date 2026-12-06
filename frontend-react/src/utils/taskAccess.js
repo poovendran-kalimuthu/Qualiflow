@@ -63,14 +63,18 @@ export function isTaskAccepted(task) {
 
 export function canUserWorkOnTask(task, currentUser) {
   if (!task || !currentUser) return false;
+  const canApprove = Boolean(
+    currentUser.permissions?.approvals?.approve ??
+      ['QC Manager', 'Administration'].includes(currentUser.role)
+  );
   if (
     (task.status === 'Review' || task.requiresTaskApproval) &&
-    (currentUser.role === 'QC Manager' || currentUser.role === 'Administration')
+    canApprove
   ) {
     return true;
   }
   if (task.status === 'Review') {
-    return currentUser.role === 'QC Manager' || currentUser.role === 'Administration';
+    return canApprove;
   }
   if (!isTaskAssigned(task)) return true;
 

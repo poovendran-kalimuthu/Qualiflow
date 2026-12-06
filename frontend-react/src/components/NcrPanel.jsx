@@ -43,8 +43,15 @@ export default function NcrPanel({
   const [errorById, setErrorById] = useState({});
   const [busyId, setBusyId] = useState('');
 
-  const isManagerOrAdmin = ['QC Manager', 'Administration'].includes(currentUser?.role);
-  const canWorkNcr = ['QC Engineer', 'QC Manager', 'Administration'].includes(currentUser?.role);
+  const isManagerOrAdmin = Boolean(
+    currentUser?.permissions?.approvals?.approve ??
+      ['QC Manager', 'Administration'].includes(currentUser?.role)
+  );
+  const canWorkNcr = Boolean(
+    (currentUser?.permissions?.ncrs?.work ??
+      ['QC Engineer', 'QC Manager', 'Administration'].includes(currentUser?.role)) ||
+      isManagerOrAdmin
+  );
 
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase();

@@ -8,6 +8,7 @@ import {
 } from '../config/rbac.js';
 import { User } from '../models/User.js';
 import { signAuthToken } from '../middleware/auth.js';
+import { ensureRbacConfigLoaded } from './rbacController.js';
 
 function getGoogleClientId() {
   const clientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
@@ -79,6 +80,7 @@ export async function loginWithPassword(req, res, next) {
         error: 'MongoDB is disconnected. Connect MongoDB before signing in with email/password.',
       });
     }
+    await ensureRbacConfigLoaded();
 
     const email = normalizeEmail(req.body?.email);
     const password = req.body?.password || '';
@@ -161,6 +163,7 @@ export async function loginWithGoogle(req, res, next) {
     let userPayload;
 
     if (await ensureDBConnected()) {
+      await ensureRbacConfigLoaded();
       const existing = await User.findOne({ email }).select('+passwordHash');
       if (existing) {
         existing.googleId = payload.sub;

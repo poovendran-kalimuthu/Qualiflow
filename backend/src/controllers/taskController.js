@@ -119,13 +119,22 @@ function isTaskAccepted(task) {
   return Boolean(task.acceptedAt) || (Boolean(task.status) && task.status !== 'To Do');
 }
 
+function userHasApprovalAccess(user) {
+  if (!user) return false;
+  if (user.permissions?.approvals?.approve !== undefined) {
+    return Boolean(user.permissions.approvals.approve);
+  }
+  return ['QC Manager', 'Administration'].includes(user.role);
+}
+
 function canUserWorkOnTask(task, user) {
   if (!task || !user) return false;
-  if (user.role === 'QC Manager' || user.role === 'Administration') {
-    if (task.status === 'Review' || task.requiresTaskApproval) return true;
+  const canApprove = userHasApprovalAccess(user);
+  if (canApprove && (task.status === 'Review' || task.requiresTaskApproval)) {
+    return true;
   }
   if (task.status === 'Review') {
-    return user.role === 'QC Manager' || user.role === 'Administration';
+    return canApprove;
   }
   if (!isTaskAssigned(task)) return true;
 
@@ -669,9 +678,9 @@ export async function updateTask(req, res, next) {
 
     if (req.body?.taskApprovalDecision !== undefined) {
       const decision = String(req.body.taskApprovalDecision || '').trim().toLowerCase();
-      if (!['QC Manager', 'Administration'].includes(req.user?.role)) {
+      if (!userHasApprovalAccess(req.user)) {
         return res.status(403).json({
-          error: 'Only a QC Manager or Administrator can approve or return tasks.',
+          error: 'Access denied: your role does not have approval permission.',
         });
       }
       const actorEmail = normalizeEmail(req.user?.email || '');
@@ -901,9 +910,9 @@ export async function submitTaskIir(req, res, next) {
     }
 
     if (req.body?.action === 'close_grn') {
-      if (!['QC Manager', 'Administration'].includes(req.user?.role)) {
+      if (!userHasApprovalAccess(req.user)) {
         return res.status(403).json({
-          error: 'Only a QC Manager or Administrator can close GRN for an IIR.',
+          error: 'Access denied: your role does not have approval permission to close GRN.',
         });
       }
       const splitStatus = await getSplitBatchStatus(existing);
@@ -962,12 +971,12 @@ export async function submitTaskIir(req, res, next) {
     const action = ['draft', 'review', 'complete', 'return'].includes(req.body?.action)
       ? req.body.action
       : 'review';
-    const isManagerOrAdmin = ['QC Manager', 'Administration'].includes(req.user?.role);
+    const isManagerOrAdmin = userHasApprovalAccess(req.user);
     const targetAction = action === 'complete' && !isManagerOrAdmin ? 'review' : action;
 
     if (targetAction === 'complete' && !isManagerOrAdmin) {
       return res.status(403).json({
-        error: 'Only a QC Manager or Administrator can complete final IIR approval.',
+        error: 'Access denied: your role does not have permission to complete final IIR approval.',
       });
     }
 

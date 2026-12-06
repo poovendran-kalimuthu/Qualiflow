@@ -65,6 +65,8 @@ export default function UsersPanel({
   items,
   loading = false,
   currentUserEmail,
+  currentUserRole = 'Administration',
+  canManageUsers = true,
   roleFilter = '',
   currentPage = 1,
   onRoleFilterChange,
@@ -202,9 +204,11 @@ export default function UsersPanel({
     }
   }
 
+  const actorIsAdmin = currentUserRole === 'Administration';
   const editingPrimaryAdmin = editingUser?.email === 'poovendranhari@gmail.com';
   const modalRoleOptions =
-    editingPrimaryAdmin || (editingUser && editingUser.role === 'Administration')
+    actorIsAdmin &&
+    (editingPrimaryAdmin || (editingUser && editingUser.role === 'Administration'))
       ? ALL_ROLES
       : ASSIGNABLE_ROLES;
 
@@ -260,14 +264,16 @@ export default function UsersPanel({
             onChange={(nextVal) => setFilterRole(nextVal)}
           />
 
-          <button
-            type="button"
-            className="btn-um-add"
-            disabled={loading}
-            onClick={openCreateModal}
-          >
-            Add User
-          </button>
+          {canManageUsers && (
+            <button
+              type="button"
+              className="btn-um-add"
+              disabled={loading}
+              onClick={openCreateModal}
+            >
+              Add User
+            </button>
+          )}
         </div>
       </div>
 
@@ -333,18 +339,28 @@ export default function UsersPanel({
                         >
                           Clear filters
                         </button>
-                      ) : (
+                      ) : canManageUsers ? (
                         <button type="button" className="btn-um-add" onClick={openCreateModal}>
                           Add User
                         </button>
-                      )}
+                      ) : null}
                     </div>
                   </td>
                 </tr>
               ) : (
                 paginatedUsers.map((u) => {
                   const isPrimaryAdmin = u.email === 'poovendranhari@gmail.com';
+                  const isTargetAdmin = u.role === 'Administration';
                   const isSelf = u.email === currentUserEmail;
+                  const roleLocked =
+                    !canManageUsers || isPrimaryAdmin || (!actorIsAdmin && isTargetAdmin);
+                  const editLocked =
+                    !canManageUsers || (!actorIsAdmin && (isPrimaryAdmin || isTargetAdmin));
+                  const deleteLocked =
+                    !canManageUsers ||
+                    isPrimaryAdmin ||
+                    isSelf ||
+                    (!actorIsAdmin && isTargetAdmin);
                   const initials = (u.name || 'U')
                     .split(' ')
                     .map((p) => p[0])
@@ -402,13 +418,13 @@ export default function UsersPanel({
                       </td>
 
                       <td className="um-col-role">
-                        {isEditingRole && !isPrimaryAdmin ? (
+                        {isEditingRole && !roleLocked ? (
                           <CustomSelect
                             ariaLabel={`Modify role for ${u.email}`}
                             triggerClassName="um-inline-role-select"
                             value={u.role}
                             defaultOpen
-                            options={ALL_ROLES}
+                            options={actorIsAdmin ? ALL_ROLES : ASSIGNABLE_ROLES}
                             onClose={() => setRoleEditingId('')}
                             onChange={async (nextRole) => {
                               setRoleEditingId('');
@@ -429,14 +445,18 @@ export default function UsersPanel({
                           <button
                             type="button"
                             className="um-action-btn"
-                            disabled={isPrimaryAdmin}
+                            disabled={roleLocked}
                             onClick={() =>
                               setRoleEditingId((prev) => (prev === u.id ? '' : u.id))
                             }
                             title={
                               isPrimaryAdmin
                                 ? 'Primary Administration role is locked'
-                                : 'Modify user role'
+                                : !actorIsAdmin && isTargetAdmin
+                                  ? 'Only Administration can modify Administration accounts'
+                                  : !canManageUsers
+                                    ? 'User management changes disabled by Admin access control'
+                                    : 'Modify user role'
                             }
                           >
                             <GearIcon />
@@ -446,6 +466,12 @@ export default function UsersPanel({
                           <button
                             type="button"
                             className="um-action-btn"
+                            disabled={editLocked}
+                            title={
+                              !actorIsAdmin && isTargetAdmin
+                                ? 'Only Administration can edit Administration accounts'
+                                : 'Edit user'
+                            }
                             onClick={() => openEditModal(u)}
                           >
                             <EditIcon />
@@ -455,14 +481,18 @@ export default function UsersPanel({
                           <button
                             type="button"
                             className="um-action-btn um-action-remove"
-                            disabled={isPrimaryAdmin || isSelf}
+                            disabled={deleteLocked}
                             onClick={() => onDelete(u.id, u.email)}
                             title={
                               isPrimaryAdmin
                                 ? 'Primary Administration account cannot be removed'
                                 : isSelf
                                   ? 'Cannot remove active user'
-                                  : 'Remove user'
+                                  : !actorIsAdmin && isTargetAdmin
+                                    ? 'Only Administration can remove Administration accounts'
+                                    : !canManageUsers
+                                      ? 'User management changes disabled by Admin access control'
+                                      : 'Remove user'
                             }
                           >
                             <RemoveCircleIcon />

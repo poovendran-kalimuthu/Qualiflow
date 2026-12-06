@@ -130,11 +130,17 @@ export async function listNcrs(req, res, next) {
 export async function reviewNcr(req, res, next) {
   try {
     const role = req.user?.role;
-    const isManagerOrAdmin = role === 'QC Manager' || role === 'Administration';
-    const canWorkNcr = isManagerOrAdmin || role === 'QC Engineer';
+    const isManagerOrAdmin =
+      req.user?.permissions?.approvals?.approve !== undefined
+        ? Boolean(req.user.permissions.approvals.approve)
+        : role === 'QC Manager' || role === 'Administration';
+    const canWorkNcr =
+      req.user?.permissions?.ncrs?.work !== undefined
+        ? Boolean(req.user.permissions.ncrs.work) || isManagerOrAdmin
+        : isManagerOrAdmin || role === 'QC Engineer';
     if (!canWorkNcr) {
       return res.status(403).json({
-        error: 'Only a QC Engineer, QC Manager, or Administrator can work on NCR records.',
+        error: 'Access denied: your role cannot work on NCR records.',
       });
     }
 

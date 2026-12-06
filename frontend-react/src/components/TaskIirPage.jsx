@@ -568,7 +568,10 @@ export default function TaskIirPage({
 
   const isCompleted = task?.status === 'Complete';
   const isInReview = task?.status === 'Review';
-  const isManagerOrAdmin = ['QC Manager', 'Administration'].includes(currentUser?.role);
+  const isManagerOrAdmin = Boolean(
+    currentUser?.permissions?.approvals?.approve ??
+      ['QC Manager', 'Administration'].includes(currentUser?.role)
+  );
   const hasPermission = Boolean(permissions?.update);
   const accepted = task ? isTaskAccepted(task) : false;
   const isAssignee = task ? isTaskAssignee(task, currentUser) : false;

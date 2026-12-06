@@ -117,8 +117,17 @@ export default function Navbar({
   const [openMenu, setOpenMenu] = useState('');
   const navRef = useRef(null);
 
-  const canManageUsers = Boolean(user?.permissions?.users?.view);
-  const canApprove = ['QC Manager', 'Administration'].includes(user?.role);
+  const canViewUsers = Boolean(user?.permissions?.users?.view);
+  const canManageRbac = Boolean(
+    user?.permissions?.rbac?.manage || user?.permissions?.rbac?.view
+  );
+  const canApprove = Boolean(
+    user?.permissions?.approvals?.approve ??
+      ['QC Manager', 'Administration'].includes(user?.role)
+  );
+  const canViewTraceability = Boolean(
+    user?.permissions?.traceability?.view ?? canApprove
+  );
   const dbConnected = health?.database === 'connected';
 
   useEffect(() => {
@@ -180,8 +189,8 @@ export default function Navbar({
       id: 'rbac',
       icon: 'shield',
       tone: 'cyan',
-      title: 'Role Permissions',
-      description: 'Inspect RBAC access across Administration and QC roles',
+      title: 'Access Control (RBAC)',
+      description: 'Configure role permissions for QC Manager, Engineer & Inspector',
       action: () => onSelectSection('rbac'),
     },
     {
@@ -210,7 +219,7 @@ export default function Navbar({
             aria-label="ikin QMS Home"
             onClick={() => {
               setOpenMenu('');
-              onSelectSection(canManageUsers ? 'users' : 'tasks');
+              onSelectSection(canViewUsers ? 'users' : 'tasks');
             }}
           >
             <img src={ikinNavbarLogo} alt="ikin" className="top-navbar-logo" />
@@ -263,58 +272,58 @@ export default function Navbar({
             </button>
 
             {canApprove && (
-              <>
-                <button
-                  type="button"
-                  className={`top-nav-link ${activeSection === 'approvals' && !openMenu ? 'is-active' : ''}`}
-                  onClick={() => {
-                    setOpenMenu('');
-                    onSelectSection('approvals');
-                  }}
-                >
-                  <span>Approvals</span>
-                  {approvalsCount > 0 && <span className="nav-badge-count">{approvalsCount}</span>}
-                </button>
-
-                <button
-                  type="button"
-                  className={`top-nav-link ${activeSection === 'traceability' && !openMenu ? 'is-active' : ''}`}
-                  onClick={() => {
-                    setOpenMenu('');
-                    onSelectSection('traceability');
-                  }}
-                >
-                  <span>Traceability</span>
-                </button>
-              </>
+              <button
+                type="button"
+                className={`top-nav-link ${activeSection === 'approvals' && !openMenu ? 'is-active' : ''}`}
+                onClick={() => {
+                  setOpenMenu('');
+                  onSelectSection('approvals');
+                }}
+              >
+                <span>Approvals</span>
+                {approvalsCount > 0 && <span className="nav-badge-count">{approvalsCount}</span>}
+              </button>
             )}
 
-            {canManageUsers && (
-              <>
-                <button
-                  type="button"
-                  className={`top-nav-link ${activeSection === 'users' && !openMenu ? 'is-active' : ''}`}
-                  onClick={() => {
-                    setOpenMenu('');
-                    onSelectSection('users');
-                  }}
-                >
-                  <span>User Management</span>
-                </button>
+            {canViewTraceability && (
+              <button
+                type="button"
+                className={`top-nav-link ${activeSection === 'traceability' && !openMenu ? 'is-active' : ''}`}
+                onClick={() => {
+                  setOpenMenu('');
+                  onSelectSection('traceability');
+                }}
+              >
+                <span>Traceability</span>
+              </button>
+            )}
 
-                <button
-                  type="button"
-                  className={`top-nav-link ${
-                    openMenu === 'admin' || (activeSection === 'rbac' && !openMenu) ? 'is-open' : ''
-                  }`}
-                  onMouseEnter={() => setOpenMenu('admin')}
-                  onClick={() => setOpenMenu((prev) => (prev === 'admin' ? '' : 'admin'))}
-                  aria-expanded={openMenu === 'admin'}
-                >
-                  <span>Administration</span>
-                  <ChevronIcon open={openMenu === 'admin'} />
-                </button>
-              </>
+            {canViewUsers && (
+              <button
+                type="button"
+                className={`top-nav-link ${activeSection === 'users' && !openMenu ? 'is-active' : ''}`}
+                onClick={() => {
+                  setOpenMenu('');
+                  onSelectSection('users');
+                }}
+              >
+                <span>User Management</span>
+              </button>
+            )}
+
+            {canManageRbac && (
+              <button
+                type="button"
+                className={`top-nav-link ${
+                  openMenu === 'admin' || (activeSection === 'rbac' && !openMenu) ? 'is-open' : ''
+                }`}
+                onMouseEnter={() => setOpenMenu('admin')}
+                onClick={() => setOpenMenu((prev) => (prev === 'admin' ? '' : 'admin'))}
+                aria-expanded={openMenu === 'admin'}
+              >
+                <span>Administration</span>
+                <ChevronIcon open={openMenu === 'admin'} />
+              </button>
             )}
 
             <button
@@ -377,7 +386,7 @@ export default function Navbar({
         </div>
       </div>
 
-      {(openMenu === 'tasks' || (openMenu === 'admin' && canManageUsers)) && (
+      {(openMenu === 'tasks' || (openMenu === 'admin' && canManageRbac)) && (
         <div className="mega-menu" role="region" aria-label="Navigation submenu">
           <div className="mega-menu-body">
             <div className="mega-menu-grid">
@@ -448,27 +457,27 @@ export default function Navbar({
               >
                 Task Manager
               </button>
-              {canManageUsers && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu('');
-                      onSelectSection('users');
-                    }}
-                  >
-                    User Management
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu('');
-                      onSelectSection('rbac');
-                    }}
-                  >
-                    Role Permissions
-                  </button>
-                </>
+              {canViewUsers && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu('');
+                    onSelectSection('users');
+                  }}
+                >
+                  User Management
+                </button>
+              )}
+              {canManageRbac && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu('');
+                    onSelectSection('rbac');
+                  }}
+                >
+                  Access Control (RBAC)
+                </button>
               )}
               <button
                 type="button"

@@ -120,6 +120,11 @@ export const qmsApi = {
   deleteUser: (id) =>
     request(`/users/${id}`, { method: 'DELETE' }),
 
+  getRbac: () => request('/rbac'),
+  updateRbac: (permissions) =>
+    request('/rbac', { method: 'PUT', body: JSON.stringify({ permissions }) }),
+  resetRbac: () => request('/rbac/reset', { method: 'POST' }),
+
   listTasks: (params = {}) => {
     const qs = new URLSearchParams(params).toString();
     return request(`/tasks${qs ? `?${qs}` : ''}`);

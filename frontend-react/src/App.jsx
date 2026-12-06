@@ -65,6 +65,7 @@ export default function App() {
   const [ncrs, setNcrs] = useState([]);
   const [users, setUsers] = useState([]);
   const [assignees, setAssignees] = useState([]);
+  const [rbacConfig, setRbacConfig] = useState(null);
   const [error, setError] = useState('');
   const [toasts, setToasts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -77,7 +78,11 @@ export default function App() {
   const silentSyncTimerRef = useRef(null);
 
   const userId = user?.id || '';
-  const canManageUsers = Boolean(user?.permissions?.users?.view);
+  const canViewUsers = Boolean(user?.permissions?.users?.view);
+  const canManageUsers = Boolean(user?.permissions?.users?.manage);
+  const canManageRbac = Boolean(
+    user?.permissions?.rbac?.manage || user?.permissions?.rbac?.view
+  );
   const canCreateTasks = Boolean(user?.permissions?.tasks?.create);
 
   const dismissToast = useCallback((id) => {
@@ -103,13 +108,17 @@ export default function App() {
   );
 
   const resolveLandingRoute = useCallback((authedUser) => {
-    const canAdmin = Boolean(authedUser?.permissions?.users?.view);
+    const canViewUsersRole = Boolean(authedUser?.permissions?.users?.view);
+    const canRbacRole = Boolean(
+      authedUser?.permissions?.rbac?.manage || authedUser?.permissions?.rbac?.view
+    );
     const intended = intendedRouteRef.current;
     intendedRouteRef.current = null;
 
     if (intended && intended.section !== 'login' && intended.section !== 'default') {
       const allowedSection =
-        !canAdmin && (intended.section === 'users' || intended.section === 'rbac')
+        (!canViewUsersRole && intended.section === 'users') ||
+        (!canRbacRole && intended.section === 'rbac')
           ? 'tasks'
           : intended.section;
       return {
@@ -122,7 +131,7 @@ export default function App() {
     }
 
     return {
-      section: canAdmin ? 'users' : 'tasks',
+      section: canViewUsersRole ? 'users' : 'tasks',
       taskId: '',
       taskCategory: '',
       userRole: '',
@@ -159,18 +168,30 @@ export default function App() {
         let ncrsRes = null;
         let usersRes = null;
         let assigneesRes = null;
+        let rbacRes = null;
+        let meRes = null;
         if (healthRes.database === 'connected') {
           const taskReq = qmsApi.listTasks();
           const ncrReq = qmsApi.listNcrs().catch(() => ({ data: [] }));
-          const peopleReq = canManageUsers
+          const meReq = qmsApi.getMe().catch(() => null);
+          const peopleReq = canViewUsers
             ? qmsApi.listUsers()
             : canCreateTasks
               ? qmsApi.listAssignees()
               : Promise.resolve(null);
-          const [tRes, nRes, pRes] = await Promise.all([taskReq, ncrReq, peopleReq]);
+          const rbacReq = canManageRbac ? qmsApi.getRbac().catch(() => null) : Promise.resolve(null);
+          const [tRes, nRes, pRes, rRes, mRes] = await Promise.all([
+            taskReq,
+            ncrReq,
+            peopleReq,
+            rbacReq,
+            meReq,
+          ]);
           tasksRes = tRes;
           ncrsRes = nRes;
-          if (canManageUsers) {
+          rbacRes = rRes;
+          meRes = mRes;
+          if (canViewUsers) {
             usersRes = pRes;
           } else if (canCreateTasks) {
             assigneesRes = pRes;
@@ -183,6 +204,20 @@ export default function App() {
           if (workspaceLoadIdRef.current !== loadId) return;
         }
 
+        if (meRes?.data?.user) {
+          const latestUser = meRes.data.user;
+          setUser((prev) => {
+            if (!prev) return latestUser;
+            if (
+              prev.role === latestUser.role &&
+              JSON.stringify(prev.permissions) === JSON.stringify(latestUser.permissions) &&
+              prev.name === latestUser.name
+            ) {
+              return prev;
+            }
+            return latestUser;
+          });
+        }
         if (tasksRes) {
           setTasks(tasksRes.data || []);
         }
@@ -194,6 +229,9 @@ export default function App() {
         }
         if (assigneesRes) {
           setAssignees(assigneesRes.data || []);
+        }
+        if (rbacRes?.data) {
+          setRbacConfig(rbacRes.data);
         }
         lastSyncAtRef.current = Date.now();
 
@@ -233,7 +271,7 @@ export default function App() {
         }
       }
     },
-    [userId, canManageUsers, canCreateTasks, pushToast]
+    [userId, canViewUsers, canManageRbac, canCreateTasks, pushToast]
   );
 
   useEffect(() => {
@@ -392,9 +430,12 @@ export default function App() {
 
       let nextSection = parsed.section;
       if (nextSection === 'default' || nextSection === 'login') {
-        nextSection = canManageUsers ? 'users' : 'tasks';
+        nextSection = canViewUsers ? 'users' : 'tasks';
       }
-      if (!canManageUsers && (nextSection === 'users' || nextSection === 'rbac')) {
+      if (
+        (!canViewUsers && nextSection === 'users') ||
+        (!canManageRbac && nextSection === 'rbac')
+      ) {
         nextSection = 'tasks';
       }
 
@@ -409,7 +450,7 @@ export default function App() {
 
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [user, canManageUsers, loadWorkspace]);
+  }, [user, canViewUsers, canManageRbac, loadWorkspace]);
 
   // Keep /login URL when unauthenticated after initial auth check
   useEffect(() => {
@@ -566,6 +607,7 @@ export default function App() {
     setTasks([]);
     setUsers([]);
     setAssignees([]);
+    setRbacConfig(null);
     setSelectedTaskId('');
     setSelectedTaskCategory('');
     setUserFilterRole('');
@@ -645,7 +687,13 @@ export default function App() {
   }
 
   const dbConnected = health.database === 'connected';
-  const canApprove = ['QC Manager', 'Administration'].includes(user?.role);
+  const canApprove = Boolean(
+    user?.permissions?.approvals?.approve ??
+      ['QC Manager', 'Administration'].includes(user?.role)
+  );
+  const canViewTraceability = Boolean(
+    user?.permissions?.traceability?.view ?? canApprove
+  );
   const currentUserEmail = String(user?.email || '').trim().toLowerCase();
   const ncrReviewCount = ncrs.filter((item) =>
     ['Review', 'Pending Approval'].includes(item.status)
@@ -732,8 +780,10 @@ export default function App() {
   }
 
   const currentSection =
-    (!canManageUsers && (activeSection === 'users' || activeSection === 'rbac')) ||
-    (!canApprove && (activeSection === 'approvals' || activeSection === 'traceability'))
+    (!canViewUsers && activeSection === 'users') ||
+    (!canManageRbac && activeSection === 'rbac') ||
+    (!canApprove && activeSection === 'approvals') ||
+    (!canViewTraceability && activeSection === 'traceability')
       ? 'tasks'
       : activeSection;
 
@@ -827,7 +877,7 @@ export default function App() {
               <TasksPanel
                 items={tasks}
                 ncrs={ncrs}
-                users={canManageUsers ? users : assignees}
+                users={canViewUsers ? users : assignees}
                 currentUser={user}
                 loading={loading}
                 permissions={user.permissions?.tasks}
@@ -1114,7 +1164,7 @@ export default function App() {
             </div>
           )}
 
-          {currentSection === 'traceability' && canApprove && (
+          {currentSection === 'traceability' && canViewTraceability && (
             <div key="traceability" className="section-transition">
               <TraceabilityPanel
                 tasks={tasks}
@@ -1133,12 +1183,14 @@ export default function App() {
             </div>
           )}
 
-          {currentSection === 'users' && canManageUsers && (
+          {currentSection === 'users' && canViewUsers && (
             <div key="users" className="section-transition">
               <UsersPanel
                 items={users}
                 loading={loading}
                 currentUserEmail={user.email}
+                currentUserRole={user.role}
+                canManageUsers={canManageUsers}
                 roleFilter={userFilterRole}
                 currentPage={userPage}
                 onRoleFilterChange={(nextRole) =>
@@ -1194,9 +1246,38 @@ export default function App() {
             </div>
           )}
 
-          {currentSection === 'rbac' && canManageUsers && (
+          {currentSection === 'rbac' && canManageRbac && (
             <div key="rbac" className="section-transition">
-              <RbacMatrixPanel loading={loading} />
+              <RbacMatrixPanel
+                rbacConfig={rbacConfig}
+                loading={loading}
+                onSaveRbac={(permissions) =>
+                  runMutation(
+                    () => qmsApi.updateRbac(permissions),
+                    (res) => {
+                      if (res?.data) setRbacConfig(res.data);
+                      return {
+                        title: 'Access Control Updated',
+                        message: 'Role permissions saved and synced across active sessions.',
+                      };
+                    },
+                    true
+                  )
+                }
+                onResetRbac={() =>
+                  runMutation(
+                    () => qmsApi.resetRbac(),
+                    (res) => {
+                      if (res?.data) setRbacConfig(res.data);
+                      return {
+                        title: 'Access Control Reset',
+                        message: 'Restored default role permissions across ikin.',
+                      };
+                    },
+                    true
+                  )
+                }
+              />
             </div>
           )}
 
