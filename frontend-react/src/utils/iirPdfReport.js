@@ -625,13 +625,26 @@ export function downloadIirPdfReport(task, overrides = null) {
   const statusTone =
     task.status === 'Complete' ? 'pass' : task.status === 'Review' ? 'warn' : 'neutral';
 
+  const docCode =
+    task.category === 'Device Inspection'
+      ? 'FIR'
+      : task.category === 'Vendor-line Inspection'
+        ? 'VIR'
+        : 'IIR';
+  const reportName =
+    docCode === 'FIR'
+      ? 'Final / Device Inspection Report'
+      : docCode === 'VIR'
+        ? 'Vendor-line Inspection Report'
+        : 'Incoming Inspection Report';
+
   const doc = createReportDoc();
 
   let y = drawDocumentHeader(doc, {
-    kicker: 'ikin QMS  |  Incoming Inspection Report',
-    title: task.title || 'Incoming Inspection Report',
+    kicker: `ikin QMS  |  ${reportName}`,
+    title: task.title || reportName,
     subtitle: `Task Code: ${task.taskCode || '-'}  |  Accepted Lot Inspection Record`,
-    refLabel: 'IIR Reference',
+    refLabel: `${docCode} Reference`,
     refValue: task.iirNumber || 'Pending Acceptance',
     statusText,
     statusTone,
@@ -852,10 +865,10 @@ export function downloadIirPdfReport(task, overrides = null) {
     }
   );
 
-  const refKey = pdfText(task.iirNumber || task.taskCode || 'IIR_Draft');
-  addPageFooters(doc, `IIR Reference: ${refKey}`);
+  const refKey = pdfText(task.iirNumber || task.taskCode || `${docCode}_Draft`);
+  addPageFooters(doc, `${docCode} Reference: ${refKey}`);
   const safeFileName = refKey.replace(/[\\/:*?"<>|\s]+/g, '_');
-  doc.save(`${safeFileName}_IIR_Report.pdf`);
+  doc.save(`${safeFileName}_${docCode}_Report.pdf`);
 }
 
 export function downloadNcrPdfReport(ncr) {

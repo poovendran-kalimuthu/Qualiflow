@@ -30,7 +30,6 @@ import {
 
 const DISPOSITION_OPTIONS = [
   'Accepted',
-  'Conditionally Approved',
   'Accepted with Deviation',
   'Rejected / Hold',
 ];
@@ -452,8 +451,7 @@ export default function TaskIirPage({
   const [sampledQty, setSampledQty] = useState('');
   const [acceptedQty, setAcceptedQty] = useState('');
   const [rejectedQty, setRejectedQty] = useState('0');
-  const [disposition, setDisposition] = useState('Accepted');
-  const [hasManualDisposition, setHasManualDisposition] = useState(false);
+  const [disposition, setDisposition] = useState('');
   const [ncrNumber, setNcrNumber] = useState('');
   const [rejections, setRejections] = useState([]);
   const [checks, setChecks] = useState([]);
@@ -539,8 +537,7 @@ export default function TaskIirPage({
     setSampledQty(report.sampledQty > 0 ? String(report.sampledQty) : '');
     setAcceptedQty(savedAcceptedValid ? String(savedAcceptedVal) : '');
     setRejectedQty(String(initialRejectedVal));
-    setDisposition(report.disposition || 'Accepted');
-    setHasManualDisposition(Boolean(report.disposition && report.disposition !== 'Accepted'));
+    setDisposition(report.disposition || '');
     setNcrNumber(report.ncrNumber || '');
     setRejections(
       Array.isArray(report.rejections)
@@ -667,22 +664,6 @@ export default function TaskIirPage({
       totalRejectedQty: 0,
     }
   );
-
-  useEffect(() => {
-    if (!canWork || hasManualDisposition) return;
-    if (overallCalc.failParams > 0 || rejectedNum > 0) {
-      setDisposition('Rejected / Hold');
-    } else if (overallCalc.evaluatedSamples > 0 || sampledNum > 0) {
-      setDisposition('Accepted');
-    }
-  }, [
-    canWork,
-    hasManualDisposition,
-    overallCalc.failParams,
-    overallCalc.evaluatedSamples,
-    rejectedNum,
-    sampledNum,
-  ]);
 
   if (loading && !task) {
     return <IirSkeletonSheet />;
@@ -1187,6 +1168,10 @@ export default function TaskIirPage({
         setFormError(`Accepted Qty (${acceptedNum}) cannot exceed Sampled Qty (${sampledNum}).`);
         return;
       }
+      if (!String(disposition || '').trim()) {
+        setFormError('Select Disposition manually before submitting.');
+        return;
+      }
       for (let i = 0; i < cleanRejections.length; i += 1) {
         const rejRow = cleanRejections[i];
         if (!Number.isFinite(rejRow.qty) || rejRow.qty <= 0) {
@@ -1568,7 +1553,13 @@ export default function TaskIirPage({
           </div>
         </header>
 
-        {(isCompleted || isInReview || isLocked || needsAcceptance || (!accepted && !isCompleted) || formError) && (
+        {(isCompleted ||
+          isInReview ||
+          (!isInReview && !isCompleted && accepted && Boolean(task.iirReport?.reviewedAt)) ||
+          isLocked ||
+          needsAcceptance ||
+          (!accepted && !isCompleted) ||
+          formError) && (
           <div className="iir-sheet-alerts">
             {isCompleted && (
               <div className="notice-info" role="status">
@@ -1638,6 +1629,18 @@ export default function TaskIirPage({
                     </button>
                   )}
                 </div>
+              </div>
+            )}
+
+            {!isInReview && !isCompleted && accepted && task.iirReport?.reviewedAt && (
+              <div className="iir-lock-banner" role="status">
+                <span>
+                  <strong>Returned for Revision</strong>
+                  {task.iirReport?.reviewedByName ? ` by ${task.iirReport.reviewedByName}` : ''}
+                  {task.iirReport?.managerReviewNotes
+                    ? `: ${task.iirReport.managerReviewNotes}`
+                    : ' — update inspection details and resubmit.'}
+                </span>
               </div>
             )}
 
@@ -2448,39 +2451,16 @@ export default function TaskIirPage({
             </div>
 
             <div className="iir-cell-field">
-              <label htmlFor="iir-disposition">Disposition</label>
+              <label htmlFor="iir-disposition">Disposition * (Manual)</label>
               <CustomSelect
                 id="iir-disposition"
                 ariaLabel="Overall Disposition"
                 disabled={!canWork}
                 value={disposition}
+                placeholder="Select disposition"
                 options={DISPOSITION_OPTIONS}
                 advanceOnEnter
-                onChange={(val) => {
-                  setHasManualDisposition(true);
-                  setDisposition(val);
-                }}
-              />
-            </div>
-
-            <div className="iir-cell-field">
-              <label htmlFor="iir-ncr">NCR Reference</label>
-              <input
-                id="iir-ncr"
-                type="text"
-                autoComplete="off"
-                data-optional="true"
-                disabled={!canWork}
-                placeholder={
-                  rejectedNum > 0
-                    ? 'Auto-created on submit (NCR/...)'
-                    : canWork
-                      ? 'Auto if rejected > 0'
-                      : '—'
-                }
-                value={ncrNumber}
-                onChange={(e) => setNcrNumber(e.target.value)}
-                onKeyDown={handleEnterAdvance}
+                onChange={(val) => setDisposition(val)}
               />
             </div>
           </div>

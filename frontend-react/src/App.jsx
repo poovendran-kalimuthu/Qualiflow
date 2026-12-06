@@ -991,7 +991,10 @@ export default function App() {
                       if (body.action === 'return') {
                         return {
                           title: 'Returned to Inspector',
-                          message: 'Inspection report returned to In Progress for revision.',
+                          message:
+                            res?.removedNcrCount > 0
+                              ? 'Inspection report returned to In Progress and linked NCR removed.'
+                              : 'Inspection report returned to In Progress for revision.',
                         };
                       }
                       return {
@@ -1130,17 +1133,20 @@ export default function App() {
                         sampledQty: rpt.sampledQty || 0,
                         acceptedQty: rpt.acceptedQty || 0,
                         rejectedQty: rpt.rejectedQty || 0,
-                        disposition: rpt.disposition || 'Accepted',
-                        ncrNumber: rpt.ncrNumber || '',
+                        disposition: rpt.disposition || '',
+                        ncrNumber: '',
                         rejections: rpt.rejections || [],
                         checks: rpt.checks || [],
                         remarks: rpt.remarks || '',
                         managerReviewNotes: managerReviewNotes || '',
                       }),
-                    {
+                    (res) => ({
                       title: `${taskItem.taskCode} Returned`,
-                      message: 'Returned task to QC Inspector (In Progress).',
-                    }
+                      message:
+                        res?.removedNcrCount > 0
+                          ? 'Returned IIR to QC Inspector (In Progress) and removed the linked NCR.'
+                          : 'Returned IIR to QC Inspector (In Progress).',
+                    })
                   );
                 }}
                 onReleaseGrn={(taskItem, managerReviewNotes) =>

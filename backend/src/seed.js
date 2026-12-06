@@ -711,7 +711,7 @@ async function seed() {
     acceptedAt: hoursAgo(48),
     acceptedBy: inspectorKarthik.email,
     acceptedByName: inspectorKarthik.name,
-    iirNumber: `IIR/${fy}/7`,
+    iirNumber: `FIR/${fy}/1`,
     details: {
       deviceModel: 'QF-Monitor v2',
       inspectionDescription: 'Intermediate QC',
@@ -773,7 +773,7 @@ async function seed() {
     dispositionPath: 'Conditionally Approved',
     grnClosed: true,
     grnClosedAt: hoursAgo(12),
-    managerDecision: `Conditionally Approved (+6 pcs added to IIR/${fy}/7) & GRN Closed`,
+    managerDecision: `Conditionally Approved (+6 pcs added to FIR/${fy}/1) & GRN Closed`,
     managerNotes: 'Verified sealing fit; conditionally approved all 6 pcs back into same IIR.',
     capa: {
       rootCause: capa9.map((c) => c.rootCause).join(' | '),
@@ -856,7 +856,7 @@ async function seed() {
     acceptedAt: hoursAgo(72),
     acceptedBy: managerEmail,
     acceptedByName: managerName,
-    iirNumber: `IIR/${fy}/8`,
+    iirNumber: `VIR/${fy}/1`,
     details: {
       vendorName: 'Orion Electronics Ltd.',
       productionLine: 'Line B · Chennai',
@@ -923,7 +923,7 @@ async function seed() {
     acceptedAt: hoursAgo(96),
     acceptedBy: inspectorDivya.email,
     acceptedByName: inspectorDivya.name,
-    iirNumber: `IIR/${fy}/9`,
+    iirNumber: `IIR/${fy}/7`,
     details: {
       partName: 'Stainless Steel Flange Plate',
       vendorName: 'Apex Precision Metals',
@@ -1050,7 +1050,7 @@ async function seed() {
     acceptedAt: hoursAgo(22),
     acceptedBy: inspectorDivya.email,
     acceptedByName: inspectorDivya.name,
-    iirNumber: `IIR/${fy}/10`,
+    iirNumber: `IIR/${fy}/8`,
     details: {
       partName: 'Copper Busbar Terminal Block',
       vendorName: 'Voltcraft Connectors Pvt Ltd',
@@ -1214,7 +1214,9 @@ async function seed() {
   });
 
   // Set sequence counters cleanly so subsequent auto-numbering continues smoothly
-  await IirCounter.findOneAndUpdate({ _id: `IIR/${fy}` }, { $set: { seq: 10 } }, { upsert: true });
+  await IirCounter.findOneAndUpdate({ _id: `IIR/${fy}` }, { $set: { seq: 8 } }, { upsert: true });
+  await IirCounter.findOneAndUpdate({ _id: `FIR/${fy}` }, { $set: { seq: 1 } }, { upsert: true });
+  await IirCounter.findOneAndUpdate({ _id: `VIR/${fy}` }, { $set: { seq: 1 } }, { upsert: true });
   await NcrCounter.findOneAndUpdate({ _id: `NCR/${fy}` }, { $set: { seq: 6 } }, { upsert: true });
   await DrnCounter.findOneAndUpdate({ _id: `DRN/${fy}` }, { $set: { seq: 2 } }, { upsert: true });
 

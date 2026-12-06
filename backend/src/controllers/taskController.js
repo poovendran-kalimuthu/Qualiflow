@@ -26,9 +26,20 @@ function getFinancialYearCode(date = new Date()) {
   return `${String(startYear).padStart(2, '0')}-${String(endYear).padStart(2, '0')}`;
 }
 
-async function generateNextIirNumber(date = new Date()) {
+const INSPECTION_REF_PREFIX_BY_CATEGORY = {
+  'Inward Inspection': 'IIR',
+  'Device Inspection': 'FIR',
+  'Vendor-line Inspection': 'VIR',
+};
+
+function getInspectionRefPrefix(category = '') {
+  return INSPECTION_REF_PREFIX_BY_CATEGORY[category] || 'IIR';
+}
+
+async function generateNextIirNumber(date = new Date(), category = 'Inward Inspection') {
   const fy = getFinancialYearCode(date);
-  const prefix = `IIR/${fy}`;
+  const docPrefix = getInspectionRefPrefix(category);
+  const prefix = `${docPrefix}/${fy}`;
 
   const existingCounter = await IirCounter.findById(prefix);
   if (!existingCounter) {
@@ -831,7 +842,7 @@ export async function acceptTask(req, res, next) {
     }
 
     if (!existing.iirNumber) {
-      existing.iirNumber = await generateNextIirNumber(existing.acceptedAt);
+      existing.iirNumber = await generateNextIirNumber(existing.acceptedAt, existing.category);
     }
 
     if (existing.status === 'To Do') {
@@ -926,7 +937,10 @@ export async function submitTaskIir(req, res, next) {
       const actorEmail = normalizeEmail(req.user?.email || '');
       const actorName = String(req.user?.name || actorEmail).trim();
       if (!existing.iirNumber) {
-        existing.iirNumber = await generateNextIirNumber(existing.acceptedAt || new Date());
+        existing.iirNumber = await generateNextIirNumber(
+          existing.acceptedAt || new Date(),
+          existing.category
+        );
       }
       const now = new Date();
       const prevReport = existing.iirReport?.toObject ? existing.iirReport.toObject() : existing.iirReport || {};
@@ -976,9 +990,9 @@ export async function submitTaskIir(req, res, next) {
     const isManagerOrAdmin = userHasApprovalAccess(req.user);
     const targetAction = action === 'complete' && !isManagerOrAdmin ? 'review' : action;
 
-    if (targetAction === 'complete' && !isManagerOrAdmin) {
+    if ((targetAction === 'complete' || targetAction === 'return') && !isManagerOrAdmin) {
       return res.status(403).json({
-        error: 'Access denied: your role does not have permission to complete final IIR approval.',
+        error: 'Access denied: your role does not have permission to approve or return submitted IIRs.',
       });
     }
 
@@ -995,9 +1009,11 @@ export async function submitTaskIir(req, res, next) {
       rawAcceptedInput === '' || rawAcceptedInput === undefined || rawAcceptedInput === null
         ? 0
         : Number(rawAcceptedInput);
-    const disposition = VALID_IIR_DISPOSITIONS.includes(req.body?.disposition)
-      ? req.body.disposition
-      : 'Accepted';
+    const rawDisposition = String(req.body?.disposition ?? '').trim();
+    if ((targetAction === 'review' || targetAction === 'complete') && !VALID_IIR_DISPOSITIONS.includes(rawDisposition)) {
+      return res.status(400).json({ error: 'Select a valid Disposition manually before submitting.' });
+    }
+    const disposition = VALID_IIR_DISPOSITIONS.includes(rawDisposition) ? rawDisposition : '';
     const ncrNumber = String(req.body?.ncrNumber || '').trim();
     const remarks = String(req.body?.remarks || '').trim();
     const managerReviewNotes = String(req.body?.managerReviewNotes || '').trim();
@@ -1232,14 +1248,23 @@ export async function submitTaskIir(req, res, next) {
     }
 
     if (!existing.iirNumber) {
-      existing.iirNumber = await generateNextIirNumber(existing.acceptedAt || new Date());
+      existing.iirNumber = await generateNextIirNumber(
+        existing.acceptedAt || new Date(),
+        existing.category
+      );
     }
 
     let createdNcr = null;
-    let resolvedNcrNumber = ncrNumber || existing.iirReport?.ncrNumber || '';
-    let resolvedNcrId = existing.iirReport?.ncrId || null;
+    let deletedNcrCount = 0;
+    let resolvedNcrNumber =
+      targetAction === 'return' ? '' : ncrNumber || existing.iirReport?.ncrNumber || '';
+    let resolvedNcrId =
+      targetAction === 'return' ? null : existing.iirReport?.ncrId || null;
 
-    if (
+    if (targetAction === 'return') {
+      const ncrDelRes = await Ncr.deleteMany({ taskId: existing._id });
+      deletedNcrCount = Number(ncrDelRes?.deletedCount || 0);
+    } else if (
       (targetAction === 'review' || targetAction === 'complete') &&
       effectiveRejectedQty > 0
     ) {
@@ -1269,29 +1294,52 @@ export async function submitTaskIir(req, res, next) {
       disposition,
       ncrNumber: resolvedNcrNumber,
       ncrId: resolvedNcrId,
-      drnNumber: prevReport.drnNumber || '',
-      grnClosed: Boolean(prevReport.grnClosed),
-      grnClosedAt: prevReport.grnClosedAt || undefined,
+      drnNumber: targetAction === 'return' ? '' : prevReport.drnNumber || '',
+      grnClosed: targetAction === 'return' ? false : Boolean(prevReport.grnClosed),
+      grnClosedAt:
+        targetAction === 'return' ? undefined : prevReport.grnClosedAt || undefined,
       reviewAssignedRole:
-        targetAction === 'review' ? 'QC Manager' : prevReport.reviewAssignedRole || '',
+        targetAction === 'review'
+          ? 'QC Manager'
+          : targetAction === 'return'
+            ? ''
+            : prevReport.reviewAssignedRole || '',
       submittedForReviewAt:
-        targetAction === 'review' ? new Date() : prevReport.submittedForReviewAt || undefined,
+        targetAction === 'review'
+          ? new Date()
+          : targetAction === 'return'
+            ? undefined
+            : prevReport.submittedForReviewAt || undefined,
       submittedForReviewBy:
-        targetAction === 'review' ? actorEmail : prevReport.submittedForReviewBy || '',
+        targetAction === 'review'
+          ? actorEmail
+          : targetAction === 'return'
+            ? ''
+            : prevReport.submittedForReviewBy || '',
       submittedForReviewByName:
-        targetAction === 'review' ? actorName : prevReport.submittedForReviewByName || '',
+        targetAction === 'review'
+          ? actorName
+          : targetAction === 'return'
+            ? ''
+            : prevReport.submittedForReviewByName || '',
       inspectorCompletedAt:
         targetAction === 'review'
           ? new Date()
-          : prevReport.inspectorCompletedAt || (targetAction === 'complete' ? new Date() : undefined),
+          : targetAction === 'return'
+            ? undefined
+            : prevReport.inspectorCompletedAt || (targetAction === 'complete' ? new Date() : undefined),
       inspectorCompletedBy:
         targetAction === 'review'
           ? actorEmail
-          : prevReport.inspectorCompletedBy || (targetAction === 'complete' ? actorEmail : ''),
+          : targetAction === 'return'
+            ? ''
+            : prevReport.inspectorCompletedBy || (targetAction === 'complete' ? actorEmail : ''),
       inspectorCompletedByName:
         targetAction === 'review'
           ? actorName
-          : prevReport.inspectorCompletedByName || (targetAction === 'complete' ? actorName : ''),
+          : targetAction === 'return'
+            ? ''
+            : prevReport.inspectorCompletedByName || (targetAction === 'complete' ? actorName : ''),
       managerReviewNotes:
         targetAction === 'complete' || targetAction === 'return'
           ? managerReviewNotes
@@ -1332,13 +1380,25 @@ export async function submitTaskIir(req, res, next) {
     }
 
     await existing.save();
+    if (deletedNcrCount > 0) {
+      publishQmsEvent({
+        scope: 'ncrs',
+        action: 'iir_return_cleanup',
+        entityId: existing._id,
+        actorEmail,
+      });
+    }
     publishQmsEvent({
       scope: createdNcr ? 'ncrs' : 'tasks',
       action: `iir_${targetAction}`,
       entityId: existing._id,
       actorEmail,
     });
-    return res.json({ data: existing, ...(createdNcr ? { ncr: createdNcr } : {}) });
+    return res.json({
+      data: existing,
+      ...(createdNcr ? { ncr: createdNcr } : {}),
+      ...(deletedNcrCount > 0 ? { removedNcrCount: deletedNcrCount } : {}),
+    });
   } catch (error) {
     return next(error);
   }
