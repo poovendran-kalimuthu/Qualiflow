@@ -148,7 +148,9 @@ function shouldRequireTaskApproval({
   assignedInspectors = [],
 }) {
   const cleanCreatorRole = resolveUserRole(actorEmail, creatorRole);
-  if (['QC Inspector', 'QC Engineer'].includes(cleanCreatorRole)) {
+  if (
+    ['QC Inspector', 'QC Engineer', 'QC Engineer Vendor Line'].includes(cleanCreatorRole)
+  ) {
     return true;
   }
   const cleanActor = normalizeEmail(actorEmail);

@@ -21,7 +21,12 @@ export async function listUsers(req, res, next) {
   }
 }
 
-const CREATABLE_ROLES = ['QC Manager', 'QC Engineer', 'QC Inspector'];
+const CREATABLE_ROLES = [
+  'QC Manager',
+  'QC Engineer',
+  'QC Engineer Vendor Line',
+  'QC Inspector',
+];
 
 export async function createUser(req, res, next) {
   try {

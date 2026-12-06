@@ -49,7 +49,9 @@ export default function NcrPanel({
   );
   const canWorkNcr = Boolean(
     (currentUser?.permissions?.ncrs?.work ??
-      ['QC Engineer', 'QC Manager', 'Administration'].includes(currentUser?.role)) ||
+      ['QC Engineer', 'QC Engineer Vendor Line', 'QC Manager', 'Administration'].includes(
+        currentUser?.role
+      )) ||
       isManagerOrAdmin
   );
 

@@ -137,7 +137,7 @@ export async function reviewNcr(req, res, next) {
     const canWorkNcr =
       req.user?.permissions?.ncrs?.work !== undefined
         ? Boolean(req.user.permissions.ncrs.work) || isManagerOrAdmin
-        : isManagerOrAdmin || role === 'QC Engineer';
+        : isManagerOrAdmin || role === 'QC Engineer' || role === 'QC Engineer Vendor Line';
     if (!canWorkNcr) {
       return res.status(403).json({
         error: 'Access denied: your role cannot work on NCR records.',

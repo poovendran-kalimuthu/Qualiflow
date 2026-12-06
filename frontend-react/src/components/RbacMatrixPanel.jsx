@@ -6,6 +6,7 @@ const ROLE_META = [
   { role: 'Administration', pill: 'um-role-admin', locked: true },
   { role: 'QC Manager', pill: 'um-role-manager', locked: false },
   { role: 'QC Engineer', pill: 'um-role-engineer', locked: false },
+  { role: 'QC Engineer Vendor Line', pill: 'um-role-vendor-engineer', locked: false },
   { role: 'QC Inspector', pill: 'um-role-inspector', locked: false },
 ];
 

@@ -1791,6 +1791,11 @@ tbody tr:hover {
   color: #ffffff;
 }
 
+.um-role-vendor-engineer {
+  background: #0d9488;
+  color: #ffffff;
+}
+
 .um-role-inspector {
   background: #334155;
   color: #ffffff;

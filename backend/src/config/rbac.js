@@ -2,10 +2,16 @@ export const ROLES = [
   'Administration',
   'QC Manager',
   'QC Engineer',
+  'QC Engineer Vendor Line',
   'QC Inspector',
 ];
 
-export const EDITABLE_ROLES = ['QC Manager', 'QC Engineer', 'QC Inspector'];
+export const EDITABLE_ROLES = [
+  'QC Manager',
+  'QC Engineer',
+  'QC Engineer Vendor Line',
+  'QC Inspector',
+];
 
 export const PRIMARY_ADMIN_EMAIL = 'poovendranhari@gmail.com';
 export const DEFAULT_ROLE = 'QC Inspector';
@@ -99,6 +105,20 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     rbac: { view: false, manage: false },
   },
   'QC Engineer': {
+    users: { view: false, manage: false },
+    tasks: {
+      view: true,
+      create: true,
+      update: true,
+      allowedStatuses: TASK_FULL_STATUSES,
+      delete: true,
+    },
+    ncrs: { work: true },
+    approvals: { view: false, approve: false },
+    traceability: { view: false },
+    rbac: { view: false, manage: false },
+  },
+  'QC Engineer Vendor Line': {
     users: { view: false, manage: false },
     tasks: {
       view: true,

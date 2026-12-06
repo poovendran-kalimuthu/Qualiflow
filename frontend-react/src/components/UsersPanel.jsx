@@ -4,14 +4,26 @@ import Modal from './Modal.jsx';
 import CustomSelect, { handleFormEnterAdvance } from './CustomSelect.jsx';
 import { SyncStatusBadge, UsersSkeletonRows } from './SkeletonLoaders.jsx';
 
-const ALL_ROLES = ['Administration', 'QC Manager', 'QC Engineer', 'QC Inspector'];
-const ASSIGNABLE_ROLES = ['QC Manager', 'QC Engineer', 'QC Inspector'];
+const ALL_ROLES = [
+  'Administration',
+  'QC Manager',
+  'QC Engineer',
+  'QC Engineer Vendor Line',
+  'QC Inspector',
+];
+const ASSIGNABLE_ROLES = [
+  'QC Manager',
+  'QC Engineer',
+  'QC Engineer Vendor Line',
+  'QC Inspector',
+];
 const PAGE_SIZE = 8;
 
 const ROLE_PILL_CLASS = {
   Administration: 'um-role-admin',
   'QC Manager': 'um-role-manager',
   'QC Engineer': 'um-role-engineer',
+  'QC Engineer Vendor Line': 'um-role-vendor-engineer',
   'QC Inspector': 'um-role-inspector',
 };
 

@@ -825,7 +825,9 @@ export default function ApprovalsPanel({
                           <span>{statusLabel}</span>
                         </span>
                         {!isIirTab &&
-                          (['QC Inspector', 'QC Engineer'].includes(task.createdByRole) ? (
+                          (['QC Inspector', 'QC Engineer', 'QC Engineer Vendor Line'].includes(
+                            task.createdByRole
+                          ) ? (
                             <span className="tm-split-badge">By {task.createdByRole}</span>
                           ) : selfAssigned ? (
                             <span className="tm-split-badge">Self-Assigned</span>

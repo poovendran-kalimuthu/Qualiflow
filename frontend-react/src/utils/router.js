@@ -20,6 +20,7 @@ const VALID_ROLES = new Set([
   'Administration',
   'QC Manager',
   'QC Engineer',
+  'QC Engineer Vendor Line',
   'QC Inspector',
 ]);
 
