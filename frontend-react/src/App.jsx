@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getEventsStreamUrl, getStoredToken, qmsApi, setStoredToken } from './api/client.js';
 import { buildAppUrl, getPageTitle, parseAppRoute } from './utils/router.js';
+import { canApproveSubmittedIir } from './utils/taskAccess.js';
+import { subscribeToast } from './utils/toastBus.js';
 import LoginScreen from './components/LoginScreen.jsx';
 import PasswordModal from './components/PasswordModal.jsx';
 import ConfirmModal from './components/ConfirmModal.jsx';
@@ -13,6 +15,10 @@ import ApprovalsPanel from './components/ApprovalsPanel.jsx';
 import TraceabilityPanel from './components/TraceabilityPanel.jsx';
 import NcrPanel from './components/NcrPanel.jsx';
 import DrnPanel from './components/DrnPanel.jsx';
+import NcrReviewPage from './components/NcrReviewPage.jsx';
+import IirRegisterPanel from './components/IirRegisterPanel.jsx';
+import GrnRegisterPanel from './components/GrnRegisterPanel.jsx';
+import DirPanel from './components/DirPanel.jsx';
 import UsersPanel from './components/UsersPanel.jsx';
 import RbacMatrixPanel from './components/RbacMatrixPanel.jsx';
 import {
@@ -57,12 +63,14 @@ export default function App() {
     initialRoute.current.taskCategory
   );
   const [selectedTaskId, setSelectedTaskId] = useState(initialRoute.current.taskId || '');
+  const [selectedNcrId, setSelectedNcrId] = useState(initialRoute.current.ncrId || '');
   const [userFilterRole, setUserFilterRole] = useState(initialRoute.current.userRole);
   const [userPage, setUserPage] = useState(initialRoute.current.userPage);
 
   const [health, setHealth] = useState({ status: 'checking', database: 'unknown' });
   const [tasks, setTasks] = useState([]);
   const [ncrs, setNcrs] = useState([]);
+  const [dirs, setDirs] = useState([]);
   const [users, setUsers] = useState([]);
   const [assignees, setAssignees] = useState([]);
   const [rbacConfig, setRbacConfig] = useState(null);
@@ -71,6 +79,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [realtimeConnected, setRealtimeConnected] = useState(false);
   const timersRef = useRef(new Map());
+  const lastToastRef = useRef({ key: '', at: 0 });
   const workspaceLoadIdRef = useRef(0);
   const lastSyncAtRef = useRef(0);
   const lastMutationAtRef = useRef(0);
@@ -96,16 +105,25 @@ export default function App() {
 
   const pushToast = useCallback(
     ({ type = 'success', title, message = '', duration = 4000 }) => {
-      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const key = `${type}|${String(message || title || '').trim()}`;
+      const now = Date.now();
+      if (key && key === lastToastRef.current.key && now - lastToastRef.current.at < 450) {
+        return;
+      }
+      lastToastRef.current = { key, at: now };
+      const resolvedDuration = duration ?? (type === 'error' ? 5000 : 4000);
+      const id = `${now}-${Math.random().toString(36).slice(2, 7)}`;
       setToasts((prev) => [...prev.slice(-3), { id, type, title, message }]);
       const timer = setTimeout(() => {
         timersRef.current.delete(id);
         setToasts((prev) => prev.filter((item) => item.id !== id));
-      }, duration);
+      }, resolvedDuration);
       timersRef.current.set(id, timer);
     },
     []
   );
+
+  useEffect(() => subscribeToast(pushToast), [pushToast]);
 
   const resolveLandingRoute = useCallback((authedUser) => {
     const canViewUsersRole = Boolean(authedUser?.permissions?.users?.view);
@@ -166,6 +184,7 @@ export default function App() {
 
         let tasksRes = null;
         let ncrsRes = null;
+        let dirsRes = null;
         let usersRes = null;
         let assigneesRes = null;
         let rbacRes = null;
@@ -173,6 +192,7 @@ export default function App() {
         if (healthRes.database === 'connected') {
           const taskReq = qmsApi.listTasks();
           const ncrReq = qmsApi.listNcrs().catch(() => ({ data: [] }));
+          const dirReq = qmsApi.listDirs().catch(() => ({ data: [] }));
           const meReq = qmsApi.getMe().catch(() => null);
           const peopleReq = canViewUsers
             ? qmsApi.listUsers()
@@ -180,15 +200,17 @@ export default function App() {
               ? qmsApi.listAssignees()
               : Promise.resolve(null);
           const rbacReq = canManageRbac ? qmsApi.getRbac().catch(() => null) : Promise.resolve(null);
-          const [tRes, nRes, pRes, rRes, mRes] = await Promise.all([
+          const [tRes, nRes, dRes, pRes, rRes, mRes] = await Promise.all([
             taskReq,
             ncrReq,
+            dirReq,
             peopleReq,
             rbacReq,
             meReq,
           ]);
           tasksRes = tRes;
           ncrsRes = nRes;
+          dirsRes = dRes;
           rbacRes = rRes;
           meRes = mRes;
           if (canViewUsers) {
@@ -223,6 +245,9 @@ export default function App() {
         }
         if (ncrsRes) {
           setNcrs(ncrsRes.data || []);
+        }
+        if (dirsRes) {
+          setDirs(dirsRes.data || []);
         }
         if (usersRes) {
           setUsers(usersRes.data || []);
@@ -371,6 +396,7 @@ export default function App() {
       const resolved = {
         section: targetSection,
         taskId: nextState.taskId ?? '',
+        ncrId: nextState.ncrId ?? '',
         taskCategory: nextState.taskCategory ?? '',
         userRole: nextState.userRole ?? '',
         userPage: nextState.userPage ?? 1,
@@ -380,10 +406,13 @@ export default function App() {
       const isSectionChange =
         resolved.section !== activeSection ||
         (resolved.section === 'tasks' && resolved.taskCategory !== selectedTaskCategory) ||
-        (resolved.section === 'task-iir' && resolved.taskId !== selectedTaskId);
+        (resolved.section === 'task-iir' && resolved.taskId !== selectedTaskId) ||
+        ((resolved.section === 'ncr-review' || resolved.section === 'drn-review') &&
+          resolved.ncrId !== selectedNcrId);
 
       setActiveSection(resolved.section);
       setSelectedTaskId(resolved.taskId);
+      setSelectedNcrId(resolved.ncrId);
       setSelectedTaskCategory(resolved.taskCategory);
       setUserFilterRole(resolved.userRole);
       setUserPage(resolved.userPage);
@@ -399,11 +428,25 @@ export default function App() {
       }
       document.title = getPageTitle(resolved.section, resolved.taskCategory);
 
-      if (isSectionChange && userId && resolved.section !== 'task-iir') {
+      if (
+        isSectionChange &&
+        userId &&
+        resolved.section !== 'task-iir' &&
+        resolved.section !== 'ncr-review' &&
+        resolved.section !== 'drn-review'
+      ) {
         loadWorkspace(false, { minimumMs: 500 });
       }
     },
-    [canManageUsers, activeSection, selectedTaskCategory, selectedTaskId, userId, loadWorkspace]
+    [
+      canManageUsers,
+      activeSection,
+      selectedTaskCategory,
+      selectedTaskId,
+      selectedNcrId,
+      userId,
+      loadWorkspace,
+    ]
   );
 
   useEffect(() => {
@@ -605,6 +648,8 @@ export default function App() {
     setStoredToken('');
     setUser(null);
     setTasks([]);
+    setNcrs([]);
+    setDirs([]);
     setUsers([]);
     setAssignees([]);
     setRbacConfig(null);
@@ -701,6 +746,32 @@ export default function App() {
   const drnCount = ncrs.filter(
     (item) => Boolean(item.drnNumber) || item.status === 'DRN Issued'
   ).length;
+  const isInspectionRecord = (item) =>
+    Boolean(item.iirNumber) ||
+    Boolean(
+      item.iirReport &&
+        (item.iirReport.sampledQty > 0 || item.iirReport.checks?.length > 0)
+    );
+  const iirCount = tasks.filter(
+    (item) => item.category === 'Inward Inspection' && isInspectionRecord(item)
+  ).length;
+  const firCount = tasks.filter(
+    (item) => item.category === 'Device Inspection' && isInspectionRecord(item)
+  ).length;
+  const virCount = tasks.filter(
+    (item) => item.category === 'Vendor-line Inspection' && isInspectionRecord(item)
+  ).length;
+  const totalInspectionCount = iirCount + firCount + virCount;
+  const grnCount = tasks.filter((item) => {
+    const d = item.details || {};
+    const hasGrnRef = Boolean(String(d.grnNumber || d.poOrGrnNumber || '').trim());
+    const grnClosed = Boolean(item.iirReport?.grnClosed);
+    return (
+      hasGrnRef ||
+      grnClosed ||
+      (item.category === 'Inward Inspection' && Boolean(item.iirNumber || item.iirReport))
+    );
+  }).length;
   const taskApprovalsPendingCount = tasks.filter(
     (item) =>
       Boolean(item.requiresTaskApproval) ||
@@ -721,15 +792,59 @@ export default function App() {
         return !hasOpenNcr;
       }).length
     : 0;
-  const iirApprovalsPending = canApprove
-    ? tasks.filter(
-        (item) => Boolean(item.iirNumber || item.iirReport) && item.status === 'Review'
+  const iirApprovalsPending = tasks.filter(
+    (item) =>
+      Boolean(item.iirNumber || item.iirReport) &&
+      item.status === 'Review' &&
+      canApproveSubmittedIir(item, user)
+  ).length;
+  const hasAssignedIirApprovals = iirApprovalsPending > 0;
+  const canOpenApprovals = canApprove || hasAssignedIirApprovals;
+  const openGrnNcrs = canApprove ? ncrs.filter((item) => !item.grnClosed).length : 0;
+  const pendingDirApprovalsCount = canApprove
+    ? dirs.filter(
+        (d) => d.status === 'Pending Approval' || d.editRequest?.status === 'Pending'
       ).length
     : 0;
-  const openGrnNcrs = canApprove ? ncrs.filter((item) => !item.grnClosed).length : 0;
+  const staffDirAttentionCount = dirs.filter(
+    (d) =>
+      String(d.staffEmail || '').trim().toLowerCase() === currentUserEmail &&
+      (d.status === 'Returned' || Boolean(d.editUnlocked))
+  ).length;
+  const dirPendingCount = canApprove ? pendingDirApprovalsCount : staffDirAttentionCount;
   const approvalsCount = canApprove
-    ? taskApprovalsPendingCount + iirToGrnPending + iirApprovalsPending + openGrnNcrs
-    : 0;
+    ? taskApprovalsPendingCount +
+      iirToGrnPending +
+      iirApprovalsPending +
+      openGrnNcrs +
+      pendingDirApprovalsCount
+    : iirApprovalsPending;
+
+  function handleReviewDirMutation(dirId, body) {
+    return runMutation(
+      () => qmsApi.reviewDir(dirId, body),
+      (res) => ({
+        title: `${res?.data?.dirNumber || 'DIR'} · ${
+          body.action === 'approve'
+            ? 'Approved'
+            : body.action === 'return'
+              ? 'Returned to Staff'
+              : body.action === 'grant_edit'
+                ? 'Edit Permission Granted'
+                : 'Edit Request Rejected'
+        }`,
+        message:
+          body.action === 'approve'
+            ? `Approved Daily Work Log for ${res?.data?.staffName || 'staff'} (${res?.data?.reportDate || ''}).`
+            : body.action === 'return'
+              ? 'Returned Daily Work Log to staff for correction.'
+              : body.action === 'grant_edit'
+                ? 'Granted edit permission and unlocked DIR fields for correction.'
+                : 'Rejected edit request on DIR.',
+      }),
+      true
+    );
+  }
 
   function handleReviewNcrMutation(ncrId, body) {
     return runMutation(
@@ -782,12 +897,19 @@ export default function App() {
   const currentSection =
     (!canViewUsers && activeSection === 'users') ||
     (!canManageRbac && activeSection === 'rbac') ||
-    (!canApprove && activeSection === 'approvals') ||
+    (!canOpenApprovals && activeSection === 'approvals') ||
     (!canViewTraceability && activeSection === 'traceability')
       ? 'tasks'
       : activeSection;
 
-  const navActiveSection = currentSection === 'task-iir' ? 'tasks' : currentSection;
+  const navActiveSection =
+    currentSection === 'task-iir'
+      ? 'tasks'
+      : currentSection === 'ncr-review'
+        ? 'ncrs'
+        : currentSection === 'drn-review'
+          ? 'drns'
+          : currentSection;
 
   return (
     <div className="app-frame">
@@ -801,7 +923,14 @@ export default function App() {
         activeSection={navActiveSection}
         ncrReviewCount={ncrReviewCount}
         drnCount={drnCount}
+        iirCount={iirCount}
+        firCount={firCount}
+        virCount={virCount}
+        grnCount={grnCount}
+        dirCount={dirs.length}
+        dirPendingCount={dirPendingCount}
         approvalsCount={approvalsCount}
+        canOpenApprovals={canOpenApprovals}
         onSelectSection={(sec) => syncRouteState({ section: sec })}
         onSelectTaskCategory={(cat) =>
           syncRouteState({ section: 'tasks', taskCategory: cat })
@@ -823,7 +952,14 @@ export default function App() {
           tasksCount={tasks.length}
           ncrReviewCount={ncrReviewCount}
           drnCount={drnCount}
+          iirCount={iirCount}
+          firCount={firCount}
+          virCount={virCount}
+          grnCount={grnCount}
+          dirCount={dirs.length}
+          dirPendingCount={dirPendingCount}
           approvalsCount={approvalsCount}
+          canOpenApprovals={canOpenApprovals}
         />
 
         <main className="workspace-main">
@@ -893,7 +1029,9 @@ export default function App() {
                           }
                         : {
                             title: 'Task created',
-                            message: `Created "${body.title}" under ${body.category}${body.subCategory ? ` · ${body.subCategory}` : ''}.`,
+                            message: res?.data?.iirNumber
+                              ? `Created "${body.title}" (${res.data.iirNumber}) under ${body.category}${body.subCategory ? ` · ${body.subCategory}` : ''}.`
+                              : `Created "${body.title}" under ${body.category}${body.subCategory ? ` · ${body.subCategory}` : ''}.`,
                           },
                     true
                   )
@@ -928,6 +1066,41 @@ export default function App() {
                       }),
                   });
                 }}
+                onForceDeleteMany={
+                  user?.role === 'Administration'
+                    ? (selectedIds, onDone) => {
+                        const count = Array.isArray(selectedIds) ? selectedIds.length : 0;
+                        if (count === 0) return;
+                        const selectedCodes = tasks
+                          .filter((t) => selectedIds.includes(t._id))
+                          .map((t) => t.taskCode)
+                          .slice(0, 6);
+                        const suffix = count > 6 ? `, +${count - 6} more` : '';
+                        setConfirmState({
+                          title: `Force Delete ${count} Task${count === 1 ? '' : 's'}`,
+                          message: `Permanently force delete ${count} selected task${
+                            count === 1 ? '' : 's'
+                          } (${selectedCodes.join(', ')}${suffix}) regardless of status/acceptance, along with any linked NCR or DRN records? This cannot be undone.`,
+                          confirmLabel: `Force Delete (${count})`,
+                          danger: true,
+                          onConfirm: async () => {
+                            await runMutation(
+                              () => qmsApi.forceDeleteTasks(selectedIds),
+                              (res) => ({
+                                title: `Force deleted ${res?.deletedCount || count} task${
+                                  (res?.deletedCount || count) === 1 ? '' : 's'
+                                }`,
+                                message:
+                                  res?.message ||
+                                  `Removed ${count} selected task${count === 1 ? '' : 's'}.`,
+                              })
+                            );
+                            onDone?.();
+                          },
+                        });
+                      }
+                    : undefined
+                }
                 onStatusChange={(id, status) =>
                   runMutation(() => qmsApi.updateTask(id, { status }), {
                     title: 'Task updated',
@@ -1024,6 +1197,9 @@ export default function App() {
                 }
                 onReviewNcr={handleReviewNcrMutation}
                 onOpenDrns={() => syncRouteState({ section: 'drns' })}
+                onOpenNcrReview={(ncrItem) =>
+                  syncRouteState({ section: 'ncr-review', ncrId: ncrItem._id })
+                }
               />
             </div>
           )}
@@ -1041,15 +1217,218 @@ export default function App() {
                   })
                 }
                 onOpenNcrRegister={() => syncRouteState({ section: 'ncrs' })}
+                onOpenDrnReview={(drnItem) =>
+                  syncRouteState({ section: 'drn-review', ncrId: drnItem._id })
+                }
               />
             </div>
           )}
 
-          {currentSection === 'approvals' && canApprove && (
+          {(currentSection === 'ncr-review' || currentSection === 'drn-review') && (
+            <div key={`${currentSection}-${selectedNcrId}`} className="section-transition">
+              <NcrReviewPage
+                record={ncrs.find((item) => item._id === selectedNcrId) || null}
+                mode={currentSection === 'drn-review' ? 'drn' : 'ncr'}
+                currentUser={user}
+                loading={loading}
+                onBack={() =>
+                  syncRouteState({
+                    section: currentSection === 'drn-review' ? 'drns' : 'ncrs',
+                  })
+                }
+                onReviewNcr={handleReviewNcrMutation}
+                onOpenLinkedIir={(linkedTaskId) =>
+                  syncRouteState({
+                    section: 'task-iir',
+                    taskId: linkedTaskId,
+                    taskCategory: selectedTaskCategory,
+                  })
+                }
+                onSwitchRegister={() =>
+                  syncRouteState({
+                    section: currentSection === 'drn-review' ? 'ncrs' : 'drns',
+                  })
+                }
+              />
+            </div>
+          )}
+
+          {currentSection === 'iirs' && (
+            <div key="iirs" className="section-transition">
+              <IirRegisterPanel
+                tasks={tasks}
+                ncrs={ncrs}
+                loading={loading}
+                categoryMode="iir"
+                onOpenIir={(taskItem) =>
+                  syncRouteState({
+                    section: 'task-iir',
+                    taskId: taskItem._id,
+                    taskCategory: selectedTaskCategory,
+                  })
+                }
+              />
+            </div>
+          )}
+
+          {currentSection === 'firs' && (
+            <div key="firs" className="section-transition">
+              <IirRegisterPanel
+                tasks={tasks}
+                ncrs={ncrs}
+                loading={loading}
+                categoryMode="fir"
+                onOpenIir={(taskItem) =>
+                  syncRouteState({
+                    section: 'task-iir',
+                    taskId: taskItem._id,
+                    taskCategory: selectedTaskCategory,
+                  })
+                }
+              />
+            </div>
+          )}
+
+          {currentSection === 'virs' && (
+            <div key="virs" className="section-transition">
+              <IirRegisterPanel
+                tasks={tasks}
+                ncrs={ncrs}
+                loading={loading}
+                categoryMode="vir"
+                onOpenIir={(taskItem) =>
+                  syncRouteState({
+                    section: 'task-iir',
+                    taskId: taskItem._id,
+                    taskCategory: selectedTaskCategory,
+                  })
+                }
+              />
+            </div>
+          )}
+
+          {currentSection === 'grns' && (
+            <div key="grns" className="section-transition">
+              <GrnRegisterPanel
+                tasks={tasks}
+                ncrs={ncrs}
+                loading={loading}
+                onOpenIir={(taskItem) =>
+                  syncRouteState({
+                    section: 'task-iir',
+                    taskId: taskItem._id,
+                    taskCategory: selectedTaskCategory,
+                  })
+                }
+                onOpenNcrRegister={() => syncRouteState({ section: 'ncrs' })}
+              />
+            </div>
+          )}
+
+          {currentSection === 'dirs' && (
+            <div key="dirs" className="section-transition">
+              <DirPanel
+                dirs={dirs}
+                users={canViewUsers ? users : assignees}
+                currentUser={user}
+                loading={loading}
+                onSaveDir={(dirId, body) =>
+                  runMutation(
+                    () => (dirId ? qmsApi.updateDir(dirId, body) : qmsApi.createDir(body)),
+                    (res) => ({
+                      title: `${res?.data?.dirNumber || 'DIR'} · ${
+                        body.action === 'submit' ? 'Submitted for Approval' : 'Draft Saved'
+                      }`,
+                      message:
+                        body.action === 'submit'
+                          ? `Submitted ${res?.data?.dirNumber || 'Daily Work Log'} for QC Manager approval.`
+                          : `Saved Daily Work Log draft for ${body.reportDate}.`,
+                    }),
+                    true
+                  )
+                }
+                onRequestEdit={(dirId, body) =>
+                  runMutation(
+                    () => qmsApi.requestDirEdit(dirId, body),
+                    (res) => ({
+                      title: `${res?.data?.dirNumber || 'DIR'} · Edit Requested`,
+                      message: 'Edit permission request sent to QC Manager / Administration.',
+                    }),
+                    true
+                  )
+                }
+                onReviewDir={handleReviewDirMutation}
+                onDeleteDir={(dirDoc, onDone) => {
+                  if (!dirDoc?._id) return;
+                  const adminForce =
+                    user?.role === 'Administration' && dirDoc.status !== 'Draft';
+                  setConfirmState({
+                    title: adminForce
+                      ? `Force Delete ${dirDoc.dirNumber}`
+                      : `Delete ${dirDoc.dirNumber}`,
+                    message: adminForce
+                      ? `Permanently force delete ${dirDoc.dirNumber} (${dirDoc.reportDate} · ${dirDoc.staffName}, status: ${dirDoc.status})? This cannot be undone.`
+                      : `Delete Daily Inspection Report ${dirDoc.dirNumber} (${dirDoc.reportDate} · ${dirDoc.staffName})? This cannot be undone.`,
+                    confirmLabel: adminForce ? 'Force Delete DIR' : 'Delete DIR',
+                    danger: true,
+                    onConfirm: async () => {
+                      await runMutation(() => qmsApi.deleteDir(dirDoc._id), {
+                        title: adminForce
+                          ? `${dirDoc.dirNumber} Force Deleted`
+                          : `${dirDoc.dirNumber} Deleted`,
+                        message: `Removed Daily Work Log ${dirDoc.dirNumber}.`,
+                      });
+                      onDone?.();
+                    },
+                  });
+                }}
+                onForceDeleteDirs={
+                  user?.role === 'Administration'
+                    ? (selectedIds, onDone) => {
+                        const count = Array.isArray(selectedIds) ? selectedIds.length : 0;
+                        if (count === 0) return;
+                        const selectedNumbers = dirs
+                          .filter((d) => selectedIds.includes(d._id))
+                          .map((d) => d.dirNumber)
+                          .slice(0, 6);
+                        const suffix = count > 6 ? `, +${count - 6} more` : '';
+                        setConfirmState({
+                          title: `Force Delete ${count} DIR${count === 1 ? '' : 's'}`,
+                          message: `Permanently force delete ${count} selected Daily Inspection Report${
+                            count === 1 ? '' : 's'
+                          } (${selectedNumbers.join(', ')}${suffix}) regardless of approval status? This cannot be undone.`,
+                          confirmLabel: `Force Delete ${count} DIR${count === 1 ? '' : 's'}`,
+                          danger: true,
+                          onConfirm: async () => {
+                            await runMutation(
+                              () => qmsApi.forceDeleteDirs(selectedIds),
+                              (res) => ({
+                                title: `Force deleted ${res?.deletedCount || count} DIR${
+                                  (res?.deletedCount || count) === 1 ? '' : 's'
+                                }`,
+                                message:
+                                  res?.message ||
+                                  `Removed ${count} selected Daily Inspection Report${
+                                    count === 1 ? '' : 's'
+                                  }.`,
+                              })
+                            );
+                            onDone?.();
+                          },
+                        });
+                      }
+                    : undefined
+                }
+              />
+            </div>
+          )}
+
+          {currentSection === 'approvals' && canOpenApprovals && (
             <div key="approvals" className="section-transition">
               <ApprovalsPanel
                 tasks={tasks}
                 ncrs={ncrs}
+                dirs={dirs}
                 currentUser={user}
                 loading={loading}
                 onOpenIir={(taskItem) =>
@@ -1061,6 +1440,14 @@ export default function App() {
                 }
                 onOpenNcrs={() => syncRouteState({ section: 'ncrs' })}
                 onOpenDrns={() => syncRouteState({ section: 'drns' })}
+                onOpenDirs={() => syncRouteState({ section: 'dirs' })}
+                onReviewDir={handleReviewDirMutation}
+                onOpenNcrReview={(ncrItem, mode) =>
+                  syncRouteState({
+                    section: mode === 'drn' ? 'drn-review' : 'ncr-review',
+                    ncrId: ncrItem._id,
+                  })
+                }
                 onApproveTask={(taskItem, managerReviewNotes) => {
                   if (taskItem.requiresTaskApproval && taskItem.status !== 'Review') {
                     return runMutation(
@@ -1176,6 +1563,12 @@ export default function App() {
                 tasks={tasks}
                 ncrs={ncrs}
                 loading={loading}
+                onOpenTasks={(taskItem) =>
+                  syncRouteState({
+                    section: 'tasks',
+                    taskCategory: taskItem?.category || '',
+                  })
+                }
                 onOpenIir={(taskItem) =>
                   syncRouteState({
                     section: 'task-iir',
@@ -1183,8 +1576,15 @@ export default function App() {
                     taskCategory: selectedTaskCategory,
                   })
                 }
+                onOpenGrns={() => syncRouteState({ section: 'grns' })}
                 onOpenNcrs={() => syncRouteState({ section: 'ncrs' })}
                 onOpenDrns={() => syncRouteState({ section: 'drns' })}
+                onOpenNcrReview={(ncrItem, mode) =>
+                  syncRouteState({
+                    section: mode === 'drn' ? 'drn-review' : 'ncr-review',
+                    ncrId: ncrItem._id,
+                  })
+                }
               />
             </div>
           )}

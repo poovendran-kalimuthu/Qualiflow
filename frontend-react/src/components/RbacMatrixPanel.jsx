@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Lock, RotateCcw, Save, ShieldCheck } from 'lucide-react';
 import { RbacSkeletonRows, SyncStatusBadge } from './SkeletonLoaders.jsx';
+import { reportAlert } from '../utils/toastBus.js';
 
 const ROLE_META = [
   { role: 'Administration', pill: 'um-role-admin', locked: true },
@@ -135,7 +136,7 @@ export default function RbacMatrixPanel({
     try {
       await onSaveRbac(draft);
     } catch (err) {
-      setError(err.message || 'Failed to update access control.');
+      reportAlert(setError, err.message || 'Failed to update access control.', 'Access Control');
     } finally {
       setSaving(false);
     }
@@ -148,7 +149,7 @@ export default function RbacMatrixPanel({
     try {
       await onResetRbac();
     } catch (err) {
-      setError(err.message || 'Failed to reset access control.');
+      reportAlert(setError, err.message || 'Failed to reset access control.', 'Access Control');
     } finally {
       setResetting(false);
     }

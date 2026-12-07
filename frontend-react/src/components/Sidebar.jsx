@@ -19,6 +19,15 @@ function Icon({ name }) {
   };
 
   switch (name) {
+    case 'dirs':
+      return (
+        <svg {...common}>
+          <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2" />
+          <rect x="9" y="3" width="6" height="4" rx="1" />
+          <path d="M9 12h6" />
+          <path d="M9 16h4" />
+        </svg>
+      );
     case 'drns':
       return (
         <svg {...common}>
@@ -26,6 +35,22 @@ function Icon({ name }) {
           <path d="M14 2v6h6" />
           <path d="m10 13 4 4" />
           <path d="m14 13-4 4" />
+        </svg>
+      );
+    case 'iirs':
+      return (
+        <svg {...common}>
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <path d="M14 2v6h6" />
+          <path d="m9 15 2 2 4-4" />
+        </svg>
+      );
+    case 'grns':
+      return (
+        <svg {...common}>
+          <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
+          <path d="m3.3 7 8.7 5 8.7-5" />
+          <path d="M12 22V12" />
         </svg>
       );
     case 'ncrs':
@@ -122,14 +147,43 @@ export default function Sidebar({
   tasksCount = 0,
   ncrReviewCount = 0,
   drnCount = 0,
+  iirCount = 0,
+  firCount = 0,
+  virCount = 0,
+  grnCount = 0,
+  dirCount = 0,
+  dirPendingCount = 0,
   approvalsCount = 0,
+  canOpenApprovals,
 }) {
   const [collapsed, setCollapsed] = useState(false);
+  const [registersExpanded, setRegistersExpanded] = useState(true);
   const [usersExpanded, setUsersExpanded] = useState(true);
   const [openFlyout, setOpenFlyout] = useState('');
 
+  const registerItems = [
+    { id: 'iirs', label: 'IIR Register', count: iirCount },
+    { id: 'firs', label: 'FIR Register', count: firCount },
+    { id: 'virs', label: 'VIR Register', count: virCount },
+    { id: 'grns', label: 'GRN Register', count: grnCount },
+    { id: 'ncrs', label: 'NCR Register', count: ncrReviewCount, alert: true },
+    { id: 'drns', label: 'DRN Register', count: drnCount },
+    {
+      id: 'dirs',
+      label: 'DIR Register',
+      count: dirPendingCount || dirCount,
+      alert: dirPendingCount > 0,
+    },
+  ];
+  const isRegisterSection = registerItems.some((item) => item.id === activeSection);
+  const registersAttentionCount = ncrReviewCount + dirPendingCount;
+
   const canManageUsers = Boolean(user?.permissions?.users?.view);
-  const canApprove = ['QC Manager', 'Administration'].includes(user?.role);
+  const canApprove = Boolean(
+    user?.permissions?.approvals?.approve ??
+      ['QC Manager', 'Administration'].includes(user?.role)
+  );
+  const showApprovalsLink = canOpenApprovals !== undefined ? canOpenApprovals : canApprove;
   const initials = (user?.name || 'Q')
     .split(' ')
     .map((part) => part[0])
@@ -202,77 +256,126 @@ export default function Sidebar({
             )}
           </button>
 
-          <button
-            type="button"
-            className={`sidebar-item ${activeSection === 'ncrs' ? 'active' : ''}`}
-            onClick={() => handleNavClick('ncrs')}
-            title={collapsed ? 'NCR Register' : undefined}
+          <div
+            className="sidebar-submenu-wrap"
+            onMouseLeave={() => {
+              if (collapsed && openFlyout === 'registers') setOpenFlyout('');
+            }}
           >
-            <span className="sidebar-item-icon">
-              <Icon name="ncrs" />
-            </span>
-            {!collapsed && (
-              <>
-                <span className="sidebar-item-label">NCR Register</span>
-                {ncrReviewCount > 0 && (
-                  <span className="sidebar-item-count is-alert">{ncrReviewCount}</span>
-                )}
-              </>
-            )}
-          </button>
+            <button
+              type="button"
+              className={`sidebar-item ${isRegisterSection ? 'active' : ''}`}
+              onClick={() => {
+                if (collapsed) {
+                  setOpenFlyout((prev) => (prev === 'registers' ? '' : 'registers'));
+                } else {
+                  setRegistersExpanded((prev) => !prev);
+                }
+              }}
+              onMouseEnter={() => {
+                if (collapsed) setOpenFlyout('registers');
+              }}
+              aria-expanded={collapsed ? openFlyout === 'registers' : registersExpanded}
+              title={collapsed ? 'Registers' : undefined}
+            >
+              <span className="sidebar-item-icon">
+                <Icon name="iirs" />
+              </span>
+              {!collapsed && (
+                <>
+                  <span className="sidebar-item-label">Registers</span>
+                  {registersAttentionCount > 0 && (
+                    <span className="sidebar-item-count is-alert">
+                      {registersAttentionCount}
+                    </span>
+                  )}
+                  <span className="sidebar-plusminus">{registersExpanded ? '−' : '+'}</span>
+                </>
+              )}
+            </button>
 
-          <button
-            type="button"
-            className={`sidebar-item ${activeSection === 'drns' ? 'active' : ''}`}
-            onClick={() => handleNavClick('drns')}
-            title={collapsed ? 'DRN Register' : undefined}
-          >
-            <span className="sidebar-item-icon">
-              <Icon name="drns" />
-            </span>
-            {!collapsed && (
-              <>
-                <span className="sidebar-item-label">DRN Register</span>
-                {drnCount > 0 && <span className="sidebar-item-count">{drnCount}</span>}
-              </>
+            {!collapsed && registersExpanded && (
+              <div className="sidebar-sublist">
+                {registerItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`sidebar-subitem ${activeSection === item.id ? 'active' : ''}`}
+                    onClick={() => handleNavClick(item.id)}
+                  >
+                    <span className="sidebar-subdot" />
+                    <span style={{ flex: 1, textAlign: 'left' }}>{item.label}</span>
+                    {item.count > 0 && (
+                      <span
+                        className={`sidebar-item-count ${item.alert ? 'is-alert' : ''}`}
+                      >
+                        {item.count}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
             )}
-          </button>
+
+            {collapsed && openFlyout === 'registers' && (
+              <div className="sidebar-flyout" role="menu" aria-label="Registers menu">
+                {registerItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`sidebar-flyout-item ${activeSection === item.id ? 'active' : ''}`}
+                    onClick={() => handleNavClick(item.id)}
+                  >
+                    <span className="sidebar-subdot" />
+                    <span style={{ flex: 1, textAlign: 'left' }}>{item.label}</span>
+                    {item.count > 0 && (
+                      <span
+                        className={`sidebar-item-count ${item.alert ? 'is-alert' : ''}`}
+                      >
+                        {item.count}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {showApprovalsLink && (
+            <button
+              type="button"
+              className={`sidebar-item ${activeSection === 'approvals' ? 'active' : ''}`}
+              onClick={() => handleNavClick('approvals')}
+              title={collapsed ? 'Approvals' : undefined}
+            >
+              <span className="sidebar-item-icon">
+                <Icon name="approvals" />
+              </span>
+              {!collapsed && (
+                <>
+                  <span className="sidebar-item-label">Approvals</span>
+                  {approvalsCount > 0 && (
+                    <span className="sidebar-item-count is-alert">{approvalsCount}</span>
+                  )}
+                </>
+              )}
+            </button>
+          )}
 
           {canApprove && (
-            <>
-              <button
-                type="button"
-                className={`sidebar-item ${activeSection === 'approvals' ? 'active' : ''}`}
-                onClick={() => handleNavClick('approvals')}
-                title={collapsed ? 'Approvals' : undefined}
-              >
-                <span className="sidebar-item-icon">
-                  <Icon name="approvals" />
-                </span>
-                {!collapsed && (
-                  <>
-                    <span className="sidebar-item-label">Approvals</span>
-                    {approvalsCount > 0 && (
-                      <span className="sidebar-item-count is-alert">{approvalsCount}</span>
-                    )}
-                  </>
-                )}
-              </button>
-
-              <button
-                type="button"
-                className={`sidebar-item ${activeSection === 'traceability' ? 'active' : ''}`}
-                onClick={() => handleNavClick('traceability')}
-                title={collapsed ? 'Traceability' : undefined}
-              >
-                <span className="sidebar-item-icon">
-                  <Icon name="traceability" />
-                </span>
-                {!collapsed && (
-                  <span className="sidebar-item-label">Traceability</span>
-                )}
-              </button>
-            </>
+            <button
+              type="button"
+              className={`sidebar-item ${activeSection === 'traceability' ? 'active' : ''}`}
+              onClick={() => handleNavClick('traceability')}
+              title={collapsed ? 'Traceability' : undefined}
+            >
+              <span className="sidebar-item-icon">
+                <Icon name="traceability" />
+              </span>
+              {!collapsed && (
+                <span className="sidebar-item-label">Traceability</span>
+              )}
+            </button>
           )}
         </div>
 

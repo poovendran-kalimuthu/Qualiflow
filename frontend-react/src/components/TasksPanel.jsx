@@ -33,6 +33,7 @@ import Modal from './Modal.jsx';
 import CustomSelect, { handleFormEnterAdvance } from './CustomSelect.jsx';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
 import { TaskTimelineModal } from './TaskTimelineOverview.jsx';
+import { reportAlert } from '../utils/toastBus.js';
 import { downloadIirPdfReport } from '../utils/iirPdfReport.js';
 import { getTaskOverview } from '../utils/taskTimeline.js';
 import {
@@ -156,22 +157,11 @@ export const TASK_CATEGORIES = [
     subtitle: 'Supplier production line & pre-dispatch inspection',
     pathLabel: 'Vendor - line QC Path',
     tone: 'amber',
-    subCategories: [
-      'Vendor Visit Inspection',
-      'CAPA Visit',
-    ],
+    showTaskCode: false,
+    titleOptions: ['Sample QC', 'In-Process QC', 'Finished Goods QC'],
+    subCategories: [],
     fields: [
       { key: 'vendorName', label: 'Vendor Name', type: 'text', placeholder: 'e.g. Orion Electronics Ltd.', required: true },
-      { key: 'productionLine', label: 'Production Line / Plant', type: 'text', placeholder: 'e.g. Line B · Chennai', required: true },
-      { key: 'batchOrWorkOrder', label: 'Batch / Work Order #', type: 'text', placeholder: 'e.g. WO-9910', required: true },
-      {
-        key: 'auditType',
-        label: 'Inspection Type',
-        type: 'select',
-        options: ['First Article (FAI)', 'In-Line Process Audit', 'Pre-Dispatch Lot Check'],
-        defaultValue: 'In-Line Process Audit',
-        required: false,
-      },
       { key: 'lineContact', label: 'Vendor Line Contact', type: 'text', placeholder: 'e.g. R. Karthik', required: false },
     ],
   },
@@ -267,6 +257,40 @@ const INWARD_COMPONENT_FORM_CONFIG = {
   ],
 };
 
+function buildDeviceInspectionFormConfig(inspectionOptions = []) {
+  return {
+    showTitle: false,
+    showDueDate: false,
+    showTaskCode: false,
+    showNotes: false,
+    multiAssign: true,
+    assignRequired: true,
+    fields: [
+      {
+        key: 'deviceModel',
+        label: 'Device / Model',
+        type: 'text',
+        placeholder: 'e.g. QF-Sensor Pro v3',
+        required: true,
+      },
+      {
+        key: 'inspectionDescription',
+        label: 'Inspection Description',
+        type: 'select',
+        options: inspectionOptions,
+        defaultValue: inspectionOptions[0] || '',
+        required: true,
+      },
+    ],
+  };
+}
+
+const DEVICE_STREAMLINED_SUBCATEGORIES = new Set([
+  'Intermediate QC',
+  'Final QC',
+  'Final Visual Inspection',
+]);
+
 const SUBCATEGORY_FORM_CONFIG = {
   'Mechanical components Inward': INWARD_COMPONENT_FORM_CONFIG,
   'Electrical & Electronics components Inward': INWARD_COMPONENT_FORM_CONFIG,
@@ -295,13 +319,6 @@ const SUBCATEGORY_FORM_CONFIG = {
         label: 'Vendor Name',
         type: 'text',
         placeholder: 'e.g. Orion Electronics Ltd.',
-        required: true,
-      },
-      {
-        key: 'grnNumber',
-        label: 'GRN (Optional)',
-        type: 'text',
-        placeholder: 'e.g. GRN-2026-412',
         required: false,
       },
       {
@@ -314,31 +331,9 @@ const SUBCATEGORY_FORM_CONFIG = {
       },
     ],
   },
-  'Intermediate QC': {
-    showTitle: false,
-    showDueDate: false,
-    showTaskCode: false,
-    showNotes: false,
-    multiAssign: true,
-    assignRequired: true,
-    fields: [
-      {
-        key: 'deviceModel',
-        label: 'Device / Model',
-        type: 'text',
-        placeholder: 'e.g. QF-Sensor Pro v3',
-        required: true,
-      },
-      {
-        key: 'inspectionDescription',
-        label: 'Inspection Description',
-        type: 'select',
-        options: ['Assembly Line', 'Intermediate QC'],
-        defaultValue: 'Assembly Line',
-        required: true,
-      },
-    ],
-  },
+  'Intermediate QC': buildDeviceInspectionFormConfig(['Assembly Line', 'Intermediate QC']),
+  'Final QC': buildDeviceInspectionFormConfig(['Final Inspection']),
+  'Final Visual Inspection': buildDeviceInspectionFormConfig(['Appearance Look']),
 };
 
 function getTaskFormConfig(categoryId, subCategory) {
@@ -357,8 +352,9 @@ function getTaskFormConfig(categoryId, subCategory) {
   const cat = TASK_CATEGORIES.find((c) => c.id === categoryId) || TASK_CATEGORIES[0];
   return {
     showTitle: true,
+    titleOptions: cat.titleOptions || null,
     showDueDate: true,
-    showTaskCode: true,
+    showTaskCode: cat.showTaskCode ?? true,
     showNotes: true,
     multiAssign: false,
     assignRequired: false,
@@ -424,7 +420,7 @@ function formatDetailsSummary(task) {
       .join(' · ');
   }
   if (task.category === 'Device Inspection') {
-    if (d.inspectionDescription || task.subCategory === 'Intermediate QC') {
+    if (d.inspectionDescription || DEVICE_STREAMLINED_SUBCATEGORIES.has(task.subCategory)) {
       return [d.deviceModel, d.inspectionDescription].filter(Boolean).join(' · ');
     }
     return [d.deviceModel, d.serialNumber, d.testRigId].filter(Boolean).join(' · ');
@@ -476,7 +472,7 @@ function getCardDetailPairs(task) {
     ];
   }
   if (task.category === 'Device Inspection') {
-    if (d.inspectionDescription || task.subCategory === 'Intermediate QC') {
+    if (d.inspectionDescription || DEVICE_STREAMLINED_SUBCATEGORIES.has(task.subCategory)) {
       return [
         { label: 'Device / Model', value: d.deviceModel || '—' },
         { label: 'Inspection', value: d.inspectionDescription || '—' },
@@ -549,13 +545,17 @@ export default function TasksPanel({
   onUpdate,
   onAccept,
   onDelete,
+  onForceDeleteMany,
   onStatusChange,
   onOpenIir,
 }) {
+  const isAdmin = currentUser?.role === 'Administration';
   const [modalOpen, setModalOpen] = useState(false);
   const [modalStep, setModalStep] = useState('confirm');
   const [editingTask, setEditingTask] = useState(null);
   const [timelineTaskId, setTimelineTaskId] = useState('');
+  const [bulkDeleteMode, setBulkDeleteMode] = useState(false);
+  const [selectedTaskIds, setSelectedTaskIds] = useState([]);
   const [selectedCategory, setSelectedCategory] = useState(
     initialCategory || 'Inward Inspection'
   );
@@ -604,6 +604,25 @@ export default function TasksPanel({
       setSelectedSubCategory(getDefaultSubCategory(initialCategory));
     }
   }, [initialCategory]);
+
+  useEffect(() => {
+    const existingIds = new Set(items.map((t) => t._id));
+    setSelectedTaskIds((prev) => prev.filter((id) => existingIds.has(id)));
+  }, [items]);
+
+  useEffect(() => {
+    if (!modalOpen || modalStep !== 'form') return undefined;
+    const frameId = requestAnimationFrame(() => {
+      const firstField = document.querySelector(
+        '.modal-form-grid input:not([disabled]):not([type="hidden"]), .modal-form-grid .custom-select-trigger:not([disabled])'
+      );
+      firstField?.focus?.({ preventScroll: true });
+      if (firstField?.tagName === 'INPUT' && typeof firstField.select === 'function') {
+        firstField.select();
+      }
+    });
+    return () => cancelAnimationFrame(frameId);
+  }, [modalOpen, modalStep, selectedCategory, selectedSubCategory]);
 
   const canCreate = Boolean(permissions?.create);
   const canUpdate = Boolean(permissions?.update);
@@ -723,6 +742,14 @@ export default function TasksPanel({
 
   function handleConfirmCategoryPath() {
     setModalError('');
+    if (activeCategoryConfig.subCategories.length === 0) {
+      setSelectedSubCategory('');
+      setForm(createEmptyForm(activeCategoryConfig.id, ''));
+      setSplitEnabled(false);
+      setSplitRows(createEmptySplitRows());
+      setModalStep('form');
+      return;
+    }
     setSelectedSubCategory((prev) =>
       activeCategoryConfig.subCategories.includes(prev)
         ? prev
@@ -733,7 +760,11 @@ export default function TasksPanel({
 
   function handleConfirmSubCategoryPath() {
     if (!activeSubCategory) {
-      setModalError(`Please select a sub-category for ${activeCategoryConfig.label}.`);
+      reportAlert(
+        setModalError,
+        `Please select a sub-category for ${activeCategoryConfig.label}.`,
+        'Task Setup Required'
+      );
       return;
     }
     setModalError('');
@@ -780,7 +811,11 @@ export default function TasksPanel({
   function handleEvenSplit() {
     setModalError('');
     if (!hasValidTotalQty) {
-      setModalError(`Enter ${qtyField?.label || 'Quantity'} (> 0) above first.`);
+      reportAlert(
+        setModalError,
+        `Enter ${qtyField?.label || 'Quantity'} (> 0) above first.`,
+        'Split Quantity'
+      );
       return;
     }
     setSplitRows((prev) => {
@@ -841,25 +876,33 @@ export default function TasksPanel({
     e.preventDefault();
     setModalError('');
     if (activeFormConfig.showTitle && !form.title.trim()) {
-      setModalError('Task title is required.');
+      reportAlert(setModalError, 'Task title is required.', 'Task Validation');
       return;
     }
 
-    if (!form.subCategory) {
-      setModalError(`Sub-category is required for ${activeCategoryConfig.label}.`);
+    if (activeCategoryConfig.subCategories.length > 0 && !form.subCategory) {
+      reportAlert(
+        setModalError,
+        `Sub-category is required for ${activeCategoryConfig.label}.`,
+        'Task Validation'
+      );
       return;
     }
 
     for (const field of activeFormConfig.fields) {
       const rawValue = String(form.details?.[field.key] || '').trim();
       if (field.required && !rawValue) {
-        setModalError(`${field.label} is required for ${form.subCategory}.`);
+        reportAlert(
+          setModalError,
+          `${field.label} is required for ${form.subCategory}.`,
+          'Task Validation'
+        );
         return;
       }
       if (field.type === 'number' && rawValue) {
         const numericVal = Number(rawValue);
         if (!Number.isFinite(numericVal) || numericVal <= 0) {
-          setModalError(`${field.label} must be greater than 0.`);
+          reportAlert(setModalError, `${field.label} must be greater than 0.`, 'Task Validation');
           return;
         }
       }
@@ -870,7 +913,11 @@ export default function TasksPanel({
       (!Array.isArray(form.assignedInspectors) || form.assignedInspectors.length === 0) &&
       !String(form.assignedTo || '').trim()
     ) {
-      setModalError(`Select at least one QC inspector for ${form.subCategory}.`);
+      reportAlert(
+        setModalError,
+        `Select at least one QC inspector for ${form.subCategory}.`,
+        'Task Validation'
+      );
       return;
     }
 
@@ -893,11 +940,19 @@ export default function TasksPanel({
     let splitPayload = null;
     if (canSplitQty && splitEnabled) {
       if (!hasValidTotalQty) {
-        setModalError(`Enter a valid ${qtyField.label} (> 0) before splitting quantities.`);
+        reportAlert(
+          setModalError,
+          `Enter a valid ${qtyField.label} (> 0) before splitting quantities.`,
+          'Split Quantity'
+        );
         return;
       }
       if (splitRows.length < 2) {
-        setModalError('Add at least 2 QC inspectors to split quantities.');
+        reportAlert(
+          setModalError,
+          'Add at least 2 QC inspectors to split quantities.',
+          'Split Quantity'
+        );
         return;
       }
       const seenAssignees = new Set();
@@ -908,18 +963,30 @@ export default function TasksPanel({
         const cleanEmail = String(entry?.assignedToEmail || '').trim().toLowerCase();
         const cleanName = String(entry?.assignedTo || '').trim();
         if (!cleanEmail && !cleanName) {
-          setModalError(`Select a QC inspector for split row #${i + 1}.`);
+          reportAlert(
+            setModalError,
+            `Select a QC inspector for split row #${i + 1}.`,
+            'Split Quantity'
+          );
           return;
         }
         const uniqueKey = cleanEmail || cleanName.toLowerCase();
         if (seenAssignees.has(uniqueKey)) {
-          setModalError(`Inspector "${cleanName || cleanEmail}" can only appear once.`);
+          reportAlert(
+            setModalError,
+            `Inspector "${cleanName || cleanEmail}" can only appear once.`,
+            'Split Quantity'
+          );
           return;
         }
         seenAssignees.add(uniqueKey);
         const qtyNum = Number(entry?.qty);
         if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
-          setModalError(`Enter a valid quantity (> 0) for ${cleanName || `row #${i + 1}`}.`);
+          reportAlert(
+            setModalError,
+            `Enter a valid quantity (> 0) for ${cleanName || `row #${i + 1}`}.`,
+            'Split Quantity'
+          );
           return;
         }
         splitSum += qtyNum;
@@ -930,8 +997,10 @@ export default function TasksPanel({
         });
       }
       if (Math.abs(splitSum - totalLotQtyNum) > 1e-6) {
-        setModalError(
-          `Split quantities total (${splitSum}) must equal ${qtyField.label} (${totalLotQtyNum}).`
+        reportAlert(
+          setModalError,
+          `Split quantities total (${splitSum}) must equal ${qtyField.label} (${totalLotQtyNum}).`,
+          'Split Quantity'
         );
         return;
       }
@@ -940,6 +1009,7 @@ export default function TasksPanel({
 
     setSubmitting(true);
     try {
+      const { assignedInspectors: _unusedInspectors, ...baseCreatePayload } = form;
       if (editingTask) {
         await onUpdate(editingTask._id, {
           title: derivedTitle,
@@ -956,7 +1026,7 @@ export default function TasksPanel({
         });
       } else {
         await onCreate({
-          ...form,
+          ...baseCreatePayload,
           title: derivedTitle,
           dueDate: activeFormConfig.showDueDate ? form.dueDate : '',
           taskCode: activeFormConfig.showTaskCode ? form.taskCode : '',
@@ -996,17 +1066,44 @@ export default function TasksPanel({
     const canWork = canUpdate && hasWorkAccess;
     const canEdit = canUpdate && isAssigner;
     const canDelete = canAssignerDeleteTask(task, currentUser);
-    const canDownloadReport = Boolean(task.iirNumber || task.iirReport);
-    const isRestricted = isTaskAssigned(task) && !hasWorkAccess;
+    const canDownloadReport = Boolean(
+      (task.iirNumber && task.status !== 'To Do') || task.iirReport
+    );
+    const isRestricted = (isTaskAssigned(task) || accepted) && !hasWorkAccess;
     const linkedNcr = ncrByTaskId.get(task._id) || null;
     const overview = getTaskOverview(task, linkedNcr);
     const hasMenuActions = true;
     const assignerLabel = task.assignedByName || task.assignedBy || task.createdBy || '';
+    const isSelectedForDelete =
+      isAdmin && bulkDeleteMode && selectedTaskIds.includes(task._id);
 
     return (
-      <article key={task._id} className="kb-card">
+      <article
+        key={task._id}
+        className={`kb-card ${isSelectedForDelete ? 'is-selected-for-delete' : ''}`.trim()}
+      >
         <div className="kb-card-top">
           <div className="kb-card-tags">
+            {isAdmin && bulkDeleteMode && (
+              <label
+                className="kb-select-check-label"
+                title={`Select ${task.taskCode} for force delete`}
+              >
+                <input
+                  type="checkbox"
+                  className="kb-select-checkbox"
+                  aria-label={`Select ${task.taskCode}`}
+                  checked={isSelectedForDelete}
+                  onChange={() =>
+                    setSelectedTaskIds((prev) =>
+                      prev.includes(task._id)
+                        ? prev.filter((id) => id !== task._id)
+                        : [...prev, task._id]
+                    )
+                  }
+                />
+              </label>
+            )}
             <span className={`tm-cat-pill ${CATEGORY_PILL_CLASS[task.category] || ''}`}>
               {getCategoryDisplayLabel(task.category)}
             </span>
@@ -1155,7 +1252,16 @@ export default function TasksPanel({
               </span>
             )}
             {task.iirNumber && (
-              <span className="tm-iir-badge" title="Assigned IIR Number">
+              <span
+                className="tm-iir-badge"
+                title={
+                  task.category === 'Device Inspection'
+                    ? 'Assigned FIR Number'
+                    : task.category === 'Vendor-line Inspection'
+                      ? 'Assigned VIR Number'
+                      : 'Assigned IIR Number'
+                }
+              >
                 {task.iirNumber}
               </span>
             )}
@@ -1288,7 +1394,7 @@ export default function TasksPanel({
                 onClick={() => onOpenIir?.(task)}
                 title={
                   task.status === 'Review'
-                    ? 'Open QC Manager Review for IIR & NCR'
+                    ? 'Open Approver Review for IIR & NCR'
                     : 'Open QC Workspace to Complete IIR'
                 }
               >
@@ -1300,7 +1406,11 @@ export default function TasksPanel({
                 type="button"
                 className="kb-locked-pill is-pending kb-review-view-btn"
                 onClick={() => onOpenIir?.(task)}
-                title="Submitted for QC Manager review — click to view IIR"
+                title={`Submitted for ${
+                  (task.assignedByRole === 'QC Inspector'
+                    ? task.taskApprovedByName || task.taskApprovedBy
+                    : assignerLabel) || 'assigned Manager/Engineer'
+                } review — click to view IIR`}
               >
                 <span>QC Review · View</span>
               </button>
@@ -1308,8 +1418,11 @@ export default function TasksPanel({
               isRestricted && (
                 <span
                   className="kb-locked-pill"
-                  title={`Only ${task.assignedTo || 'the assigned person'} and ${assignerLabel || 'the task assigner'
-                    } can work on this task`}
+                  title={
+                    accepted
+                      ? `Accepted by ${task.acceptedByName || task.acceptedBy}. Only that person can complete this inspection`
+                      : `Only ${task.assignedTo || 'the assigned person'} can complete this inspection`
+                  }
                 >
                   <Lock size={11} strokeWidth={1.85} aria-hidden="true" />
                   <span>Assigned only</span>
@@ -1376,6 +1489,25 @@ export default function TasksPanel({
             )
           )}
 
+          {isAdmin && typeof onForceDeleteMany === 'function' && items.length > 0 && (
+            <button
+              type="button"
+              className={`btn tm-btn-icon ${bulkDeleteMode ? 'btn-danger-solid' : 'btn-ghost'}`}
+              disabled={loading}
+              title="Administration only: select multiple tasks to force delete"
+              onClick={() => {
+                setBulkDeleteMode((prev) => {
+                  const next = !prev;
+                  if (!next) setSelectedTaskIds([]);
+                  return next;
+                });
+              }}
+            >
+              <Trash2 size={14} strokeWidth={1.85} aria-hidden="true" />
+              <span>{bulkDeleteMode ? 'Close Selection' : 'Force Delete'}</span>
+            </button>
+          )}
+
           {canCreate && (
             <button
               type="button"
@@ -1389,6 +1521,64 @@ export default function TasksPanel({
           )}
         </div>
       </div>
+
+      {isAdmin && bulkDeleteMode && !loading && filtered.length > 0 && (() => {
+        const filteredIds = filtered.map((t) => t._id);
+        const selectedSet = new Set(selectedTaskIds);
+        const allFilteredSelected =
+          filteredIds.length > 0 && filteredIds.every((id) => selectedSet.has(id));
+        return (
+          <div className="kb-bulk-bar" role="region" aria-label="Admin Force Delete Tasks">
+            <div className="kb-bulk-left">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => {
+                  if (allFilteredSelected) {
+                    setSelectedTaskIds((prev) => prev.filter((id) => !filteredIds.includes(id)));
+                  } else {
+                    setSelectedTaskIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
+                  }
+                }}
+              >
+                {allFilteredSelected
+                  ? 'Deselect All Visible'
+                  : `Select All Visible (${filtered.length})`}
+              </button>
+              <span className="kb-bulk-count">
+                <strong>{selectedTaskIds.length}</strong> selected · removes accepted/completed
+                tasks &amp; linked NCRs
+              </span>
+            </div>
+            <div className="kb-bulk-actions">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => {
+                  setSelectedTaskIds([]);
+                  setBulkDeleteMode(false);
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger-solid tm-btn-icon"
+                disabled={selectedTaskIds.length === 0}
+                onClick={() =>
+                  onForceDeleteMany?.(selectedTaskIds, () => {
+                    setSelectedTaskIds([]);
+                    setBulkDeleteMode(false);
+                  })
+                }
+              >
+                <Trash2 size={14} strokeWidth={1.9} aria-hidden="true" />
+                <span>Force Delete ({selectedTaskIds.length})</span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Flat Cards Grid (With Priority & Status) */}
       {loading ? (
@@ -1448,22 +1638,26 @@ export default function TasksPanel({
                     {modalStep !== 'confirm' && <Check size={12} strokeWidth={2.25} aria-hidden="true" />}
                     1. Category
                   </span>
-                  <ChevronRight size={13} strokeWidth={1.75} aria-hidden="true" />
-                  <span
-                    className={
-                      modalStep === 'subcategory'
-                        ? 'is-current'
-                        : modalStep === 'form'
-                          ? 'is-done'
-                          : ''
-                    }
-                  >
-                    {modalStep === 'form' && <Check size={12} strokeWidth={2.25} aria-hidden="true" />}
-                    2. Sub-category
-                  </span>
+                  {activeCategoryConfig.subCategories.length > 0 && (
+                    <>
+                      <ChevronRight size={13} strokeWidth={1.75} aria-hidden="true" />
+                      <span
+                        className={
+                          modalStep === 'subcategory'
+                            ? 'is-current'
+                            : modalStep === 'form'
+                              ? 'is-done'
+                              : ''
+                        }
+                      >
+                        {modalStep === 'form' && <Check size={12} strokeWidth={2.25} aria-hidden="true" />}
+                        2. Sub-category
+                      </span>
+                    </>
+                  )}
                   <ChevronRight size={13} strokeWidth={1.75} aria-hidden="true" />
                   <span className={modalStep === 'form' ? 'is-current' : ''}>
-                    3. Task Form
+                    {activeCategoryConfig.subCategories.length > 0 ? '3. Task Form' : '2. Task Form'}
                   </span>
                 </div>
               )}
@@ -1540,7 +1734,11 @@ export default function TasksPanel({
                   className="btn btn-primary tm-btn-icon"
                   onClick={handleConfirmCategoryPath}
                 >
-                  <span>Choose Sub-category</span>
+                  <span>
+                    {activeCategoryConfig.subCategories.length === 0
+                      ? 'Continue to Form'
+                      : 'Choose Sub-category'}
+                  </span>
                   <ArrowRight size={15} strokeWidth={1.85} aria-hidden="true" />
                 </button>
               </div>
@@ -1646,19 +1844,24 @@ export default function TasksPanel({
             return (
               <form
                 className="modal-form-grid"
+                noValidate
                 autoComplete="off"
-                data-enter-skip-optional="true"
+                data-enter-skip-optional="false"
                 onSubmit={handleSubmit}
-                onKeyDown={handleFormEnterAdvance}
+                onKeyDown={(e) => handleFormEnterAdvance(e, { skipOptional: false })}
               >
                 <div className="tm-selected-path-banner">
                   <span className="tm-path-crumb">
                     <ActiveCatIcon size={15} strokeWidth={1.75} aria-hidden="true" />
                     <strong>{activeCategoryConfig.label}</strong>
-                    <ChevronRight size={13} strokeWidth={1.75} aria-hidden="true" />
-                    <strong>{form.subCategory}</strong>
+                    {form.subCategory && (
+                      <>
+                        <ChevronRight size={13} strokeWidth={1.75} aria-hidden="true" />
+                        <strong>{form.subCategory}</strong>
+                      </>
+                    )}
                   </span>
-                  {!editingTask && (
+                  {!editingTask && activeCategoryConfig.subCategories.length > 0 && (
                     <button
                       type="button"
                       className="btn-link-inline"
@@ -1674,16 +1877,33 @@ export default function TasksPanel({
 
                 {activeFormConfig.showTitle && (
                   <div className="auth-field tm-col-span-2">
-                    <label htmlFor="modal-task-title">Task Title</label>
-                    <input
-                      id="modal-task-title"
-                      type="text"
-                      autoComplete="off"
-                      placeholder={`e.g. ${form.subCategory} Check`}
-                      value={form.title}
-                      onChange={(e) => setForm({ ...form, title: e.target.value })}
-                      required
-                    />
+                    <label htmlFor="modal-task-title">
+                      Task Title
+                      <span className="tm-required-star" aria-hidden="true"> *</span>
+                    </label>
+                    {Array.isArray(activeFormConfig.titleOptions) ? (
+                      <CustomSelect
+                        id="modal-task-title"
+                        ariaLabel="Task Title"
+                        value={form.title}
+                        placeholder="Select task title"
+                        options={activeFormConfig.titleOptions}
+                        searchable={false}
+                        advanceOnEnter
+                        required
+                        onChange={(nextTitle) => setForm({ ...form, title: nextTitle })}
+                      />
+                    ) : (
+                      <input
+                        id="modal-task-title"
+                        type="text"
+                        autoComplete="off"
+                        placeholder={`e.g. ${form.subCategory} Check`}
+                        value={form.title}
+                        onChange={(e) => setForm({ ...form, title: e.target.value })}
+                        required
+                      />
+                    )}
                   </div>
                 )}
 
@@ -1691,7 +1911,11 @@ export default function TasksPanel({
                   <div key={field.key} className="auth-field">
                     <label htmlFor={`detail-${field.key}`}>
                       {field.label}
-                      {field.required ? ' *' : ''}
+                      {field.required ? (
+                        <span className="tm-required-star" aria-hidden="true"> *</span>
+                      ) : (
+                        <span className="tm-optional-tag">(Optional)</span>
+                      )}
                     </label>
                     {field.type === 'select' ? (
                       <CustomSelect
@@ -1701,7 +1925,6 @@ export default function TasksPanel({
                         options={field.options}
                         advanceOnEnter
                         required={field.required}
-                        dataOptional={!field.required}
                         onChange={(nextVal) => updateDetailField(field.key, nextVal)}
                       />
                     ) : (
@@ -1714,7 +1937,6 @@ export default function TasksPanel({
                         value={form.details?.[field.key] ?? ''}
                         onChange={(e) => updateDetailField(field.key, e.target.value)}
                         required={field.required}
-                        data-optional={!field.required ? 'true' : undefined}
                       />
                     )}
                   </div>
@@ -1724,7 +1946,14 @@ export default function TasksPanel({
                   <div className="auth-field tm-col-span-2">
                     <div className="tm-assign-header">
                       <label htmlFor="modal-task-assignee">
-                        {splitEnabled ? 'Split Quantity Across QC Inspectors' : 'Assigned To'}
+                        {splitEnabled ? (
+                          'Split Quantity Across QC Inspectors'
+                        ) : (
+                          <>
+                            Assigned To
+                            <span className="tm-optional-tag">(Optional)</span>
+                          </>
+                        )}
                       </label>
                       <div className="tm-assign-mode-tabs" role="group" aria-label="Assignment mode">
                         <button
@@ -1753,7 +1982,6 @@ export default function TasksPanel({
                           value={form.assignedToEmail}
                           placeholder="Select inspector or engineer"
                           advanceOnEnter
-                          dataOptional
                           options={[
                             { value: '', label: 'Unassigned' },
                             ...inspectorSortedUsers.map((u) => ({
@@ -1768,6 +1996,9 @@ export default function TasksPanel({
                               ...form,
                               assignedTo: matched ? matched.name : '',
                               assignedToEmail: matched ? matched.email : '',
+                              assignedInspectors: matched
+                                ? [{ name: matched.name, email: matched.email }]
+                                : [],
                             });
                           }}
                         />
@@ -1778,9 +2009,17 @@ export default function TasksPanel({
                           autoComplete="off"
                           placeholder="Inspector or Engineer name"
                           value={form.assignedTo}
-                          onChange={(e) =>
-                            setForm({ ...form, assignedTo: e.target.value, assignedToEmail: '' })
-                          }
+                          onChange={(e) => {
+                            const nextName = e.target.value;
+                            setForm({
+                              ...form,
+                              assignedTo: nextName,
+                              assignedToEmail: '',
+                              assignedInspectors: nextName.trim()
+                                ? [{ name: nextName.trim(), email: '' }]
+                                : [],
+                            });
+                          }}
                         />
                       )
                     ) : (
@@ -1970,7 +2209,10 @@ export default function TasksPanel({
                   </div>
                 ) : (
                   <div className="auth-field">
-                    <label htmlFor="modal-task-assignee">Assigned To</label>
+                    <label htmlFor="modal-task-assignee">
+                      Assigned To
+                      <span className="tm-optional-tag">(Optional)</span>
+                    </label>
                     {users.length > 0 ? (
                       <CustomSelect
                         id="modal-task-assignee"
@@ -1978,7 +2220,6 @@ export default function TasksPanel({
                         value={form.assignedToEmail}
                         placeholder="Select inspector or engineer"
                         advanceOnEnter
-                        dataOptional
                         options={[
                           { value: '', label: 'Unassigned' },
                           ...inspectorSortedUsers.map((u) => ({
@@ -1993,6 +2234,9 @@ export default function TasksPanel({
                             ...form,
                             assignedTo: matched ? matched.name : '',
                             assignedToEmail: matched ? matched.email : '',
+                            assignedInspectors: matched
+                              ? [{ name: matched.name, email: matched.email }]
+                              : [],
                           });
                         }}
                       />
@@ -2003,9 +2247,17 @@ export default function TasksPanel({
                         autoComplete="off"
                         placeholder="Inspector or Engineer name"
                         value={form.assignedTo}
-                        onChange={(e) =>
-                          setForm({ ...form, assignedTo: e.target.value, assignedToEmail: '' })
-                        }
+                        onChange={(e) => {
+                          const nextName = e.target.value;
+                          setForm({
+                            ...form,
+                            assignedTo: nextName,
+                            assignedToEmail: '',
+                            assignedInspectors: nextName.trim()
+                              ? [{ name: nextName.trim(), email: '' }]
+                              : [],
+                          });
+                        }}
                       />
                     )}
                   </div>
@@ -2013,12 +2265,14 @@ export default function TasksPanel({
 
                 {activeFormConfig.showDueDate && (
                   <div className="auth-field">
-                    <label htmlFor="modal-task-due">Due Date</label>
+                    <label htmlFor="modal-task-due">
+                      Due Date
+                      <span className="tm-optional-tag">(Optional)</span>
+                    </label>
                     <input
                       id="modal-task-due"
                       type="date"
                       autoComplete="off"
-                      data-optional="true"
                       value={form.dueDate}
                       onChange={(e) => setForm({ ...form, dueDate: e.target.value })}
                     />
@@ -2027,12 +2281,14 @@ export default function TasksPanel({
 
                 {activeFormConfig.showTaskCode && (
                   <div className="auth-field">
-                    <label htmlFor="modal-task-code">Task Code (optional)</label>
+                    <label htmlFor="modal-task-code">
+                      Task Code
+                      <span className="tm-optional-tag">(Optional)</span>
+                    </label>
                     <input
                       id="modal-task-code"
                       type="text"
                       autoComplete="off"
-                      data-optional="true"
                       placeholder="Auto-generated (TSK-...)"
                       value={form.taskCode}
                       onChange={(e) => setForm({ ...form, taskCode: e.target.value })}
@@ -2064,12 +2320,14 @@ export default function TasksPanel({
 
                 {activeFormConfig.showNotes && (
                   <div className="auth-field tm-col-span-2">
-                    <label htmlFor="modal-task-notes">Inspection Notes / Scope</label>
+                    <label htmlFor="modal-task-notes">
+                      Inspection Notes / Scope
+                      <span className="tm-optional-tag">(Optional)</span>
+                    </label>
                     <input
                       id="modal-task-notes"
                       type="text"
                       autoComplete="off"
-                      data-optional="true"
                       placeholder="Acceptance criteria or remarks..."
                       value={form.description}
                       onChange={(e) => setForm({ ...form, description: e.target.value })}
@@ -2095,7 +2353,9 @@ export default function TasksPanel({
                       className="btn btn-ghost tm-btn-icon"
                       onClick={() => {
                         setModalError('');
-                        setModalStep('subcategory');
+                        setModalStep(
+                          activeCategoryConfig.subCategories.length > 0 ? 'subcategory' : 'confirm'
+                        );
                       }}
                     >
                       <ArrowLeft size={15} strokeWidth={1.85} aria-hidden="true" />

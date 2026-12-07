@@ -17,6 +17,9 @@ import {
 } from 'lucide-react';
 import CustomSelect, { handleFormEnterAdvance } from './CustomSelect.jsx';
 import { getSavedCapaActivities } from '../utils/capaHelpers.js';
+import { reportAlert } from '../utils/toastBus.js';
+import ConditionalApprovalSection from './ConditionalApprovalSection.jsx';
+import { getConditionalApprovalSummary } from '../utils/conditionalApprovalHelpers.js';
 
 const CATEGORY_DISPLAY_LABELS = {
   'Inward Inspection': 'Inward Inspection',
@@ -303,6 +306,9 @@ export function QualityRecordCard({
             <span className="kb-detail-label">Accepted</span>
             <span className="kb-detail-value">
               {record.acceptedQty ?? 0} / {record.receivedQty ?? 0} pcs
+              {Number(record.conditionallyApprovedQty || 0) > 0
+                ? ` (+${record.conditionallyApprovedQty} cond.)`
+                : ''}
             </span>
           </div>
           <div className="kb-detail-item">
@@ -448,7 +454,10 @@ export function QualityRecordDetailModal({
   if (!record) return null;
 
   const isDrnMode = mode === 'drn';
-  const canEditCapa = !isDrnMode && canWorkNcr && !record.grnClosed;
+  const hasIssuedDrn = Boolean(record.drnNumber) || record.status === 'DRN Issued';
+  const hasRemainingRejected = Number(record.rejectedQty || 0) > 0;
+  const canEditCapa =
+    !isDrnMode && canWorkNcr && !record.grnClosed && !hasIssuedDrn && hasRemainingRejected;
   const canEditPartVendor = !isDrnMode && canWorkNcr && Boolean(onSaveDetails);
   const awaitingNcrApproval = !record.grnClosed && record.status === 'Pending Approval';
   const awaitingGrnApproval =
@@ -464,7 +473,7 @@ export function QualityRecordDetailModal({
     const partNumber = String(detailDraft.partNumber || '').trim();
     const vendorName = String(detailDraft.vendorName || '').trim();
     if (!partName || !vendorName) {
-      setDetailError('Part Name and Vendor Name are required.');
+      reportAlert(setDetailError, 'Part Name and Vendor Name are required.', 'Record Details');
       return;
     }
     setSavingDetails(true);
@@ -472,7 +481,11 @@ export function QualityRecordDetailModal({
       await onSaveDetails?.({ partName, partNumber, vendorName });
       setEditingDetails(false);
     } catch (err) {
-      setDetailError(err.message || 'Failed to update Part / Vendor details.');
+      reportAlert(
+        setDetailError,
+        err.message || 'Failed to update Part / Vendor details.',
+        'Record Details'
+      );
     } finally {
       setSavingDetails(false);
     }
@@ -589,6 +602,7 @@ export function QualityRecordDetailModal({
           {canEditPartVendor && editingDetails && (
             <form
               className="ncr-edit-details-card"
+              noValidate
               data-enter-skip-optional="true"
               onSubmit={handleSaveDetailSubmit}
               onKeyDown={handleFormEnterAdvance}
@@ -670,24 +684,43 @@ export function QualityRecordDetailModal({
               </div>
             </form>
           )}
-          <div className="ncr-qty-row">
-            <div className="ncr-qty-chip">
-              <span>Received</span>
-              <strong>{record.receivedQty ?? 0}</strong>
-            </div>
-            <div className="ncr-qty-chip">
-              <span>Sampled</span>
-              <strong>{record.sampledQty ?? 0}</strong>
-            </div>
-            <div className="ncr-qty-chip is-pass">
-              <span>Accepted (IIR)</span>
-              <strong>{record.acceptedQty ?? 0}</strong>
-            </div>
-            <div className="ncr-qty-chip is-fail">
-              <span>{isDrnMode ? 'Rejected (DRN)' : 'Rejected (NCR)'}</span>
-              <strong>{record.rejectedQty ?? 0}</strong>
-            </div>
-          </div>
+          {(() => {
+            const condSummary = getConditionalApprovalSummary({ ncr: record });
+            const inspAcc = condSummary.hasConditionalApproval
+              ? condSummary.inspectorAcceptedQty
+              : record.acceptedQty ?? 0;
+            const inspRej = condSummary.hasConditionalApproval
+              ? condSummary.inspectorRejectedQty
+              : record.rejectedQty ?? 0;
+            return (
+              <div className="ncr-qty-row">
+                <div className="ncr-qty-chip">
+                  <span>Received</span>
+                  <strong>{record.receivedQty ?? 0}</strong>
+                </div>
+                <div className="ncr-qty-chip">
+                  <span>Sampled</span>
+                  <strong>{record.sampledQty ?? 0}</strong>
+                </div>
+                <div className="ncr-qty-chip is-pass">
+                  <span>
+                    {condSummary.hasConditionalApproval ? 'Inspector Accepted' : 'Accepted (IIR)'}
+                  </span>
+                  <strong>{inspAcc}</strong>
+                </div>
+                <div className="ncr-qty-chip is-fail">
+                  <span>
+                    {isDrnMode
+                      ? 'Rejected (DRN)'
+                      : condSummary.hasConditionalApproval
+                        ? 'Inspector Rejected (NCR)'
+                        : 'Rejected (NCR)'}
+                  </span>
+                  <strong>{inspRej}</strong>
+                </div>
+              </div>
+            );
+          })()}
 
           {Array.isArray(record.rejections) && record.rejections.length > 0 && (
             <div className="ncr-reasons-box">
@@ -715,6 +748,15 @@ export function QualityRecordDetailModal({
             <p className="ncr-remarks-line">
               <strong>Inspector Remarks:</strong> {record.remarks}
             </p>
+          )}
+
+          {getConditionalApprovalSummary({ ncr: record }).hasConditionalApproval && (
+            <ConditionalApprovalSection
+              ncr={record}
+              iirReport={{ iirNumber: record.iirNumber }}
+              context="ncr"
+              compact
+            />
           )}
 
           {canEditCapa ? (
@@ -865,22 +907,9 @@ export function QualityRecordDetailModal({
 
               <div className="ncr-capa-meta-row">
                 <div className="iir-cell-field">
-                  <label htmlFor={`ncr-modal-dev-${record._id}`}>
-                    Deviation Ref (if accepting)
-                  </label>
-                  <input
-                    id={`ncr-modal-dev-${record._id}`}
-                    type="text"
-                    autoComplete="off"
-                    placeholder="e.g. DEV-26-004 (optional)"
-                    value={deviationRef}
-                    onChange={(e) => onChangeDeviationRef?.(e.target.value)}
-                  />
-                </div>
-
-                <div className="iir-cell-field">
                   <label htmlFor={`ncr-modal-cond-qty-${record._id}`}>
-                    Conditional Approval Qty (Adds to {record.iirNumber || 'Same IIR'})
+                    Conditional Approval Qty (Adds to {record.iirNumber || 'Same IIR'} · Max{' '}
+                    {record.rejectedQty ?? 0})
                   </label>
                   <input
                     id={`ncr-modal-cond-qty-${record._id}`}
@@ -888,9 +917,7 @@ export function QualityRecordDetailModal({
                     min="1"
                     max={record.rejectedQty > 0 ? record.rejectedQty : undefined}
                     autoComplete="off"
-                    placeholder={
-                      record.rejectedQty > 0 ? String(record.rejectedQty) : 'Qty to add'
-                    }
+                    placeholder={record.rejectedQty > 0 ? String(record.rejectedQty) : '0'}
                     value={conditionalQty}
                     onChange={(e) => onChangeConditionalQty?.(e.target.value)}
                   />
@@ -917,17 +944,7 @@ export function QualityRecordDetailModal({
               </div>
 
               <div className="ncr-review-bar">
-                <div className="ncr-review-actions">
-                  <button
-                    type="button"
-                    className="btn btn-ghost tm-btn-icon"
-                    disabled={busy}
-                    onClick={() => onNcrAction?.('save_capa')}
-                  >
-                    <Save size={14} strokeWidth={1.8} aria-hidden="true" />
-                    <span>Save CAPA</span>
-                  </button>
-
+                <div className="ncr-review-actions" style={{ justifyContent: 'flex-end', width: '100%' }}>
                   {isManagerOrAdmin ? (
                     <>
                       {awaitingNcrApproval && (
@@ -936,14 +953,22 @@ export function QualityRecordDetailModal({
                             type="button"
                             className="btn btn-primary tm-btn-icon"
                             disabled={busy}
-                            title={`Approve NCR (${record.proposedDisposition || 'Proceed'})`}
+                            title={`Approve NCR (${record.proposedDisposition === 'DRN' ? 'Reject & Move to DRN' : record.proposedDisposition || 'Proceed'})`}
                             onClick={() => onNcrAction?.('approve_ncr')}
                           >
                             <CheckCircle2 size={14} strokeWidth={1.9} aria-hidden="true" />
                             <span>
                               {busy
                                 ? 'Approving...'
-                                : `Approve NCR${record.proposedDisposition ? ` (${record.proposedDisposition})` : ''}`}
+                                : `Approve NCR${
+                                    record.proposedDisposition
+                                      ? ` (${
+                                          record.proposedDisposition === 'DRN'
+                                            ? 'Reject & Move to DRN'
+                                            : record.proposedDisposition
+                                        })`
+                                      : ''
+                                  }`}
                             </span>
                           </button>
 
@@ -963,23 +988,12 @@ export function QualityRecordDetailModal({
                       <button
                         type="button"
                         className="btn ncr-btn-drn tm-btn-icon"
-                        disabled={busy}
-                        title="Register DRN and send to Approvals for GRN closure"
+                        disabled={busy || Number(record.rejectedQty || 0) <= 0}
+                        title="Reject remaining units, issue DRN, and send to Approvals for GRN closure"
                         onClick={() => onNcrAction?.('move_to_drn')}
                       >
                         <FileWarning size={14} strokeWidth={1.85} aria-hidden="true" />
-                        <span>{busy ? 'Processing...' : 'Register DRN'}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        className="btn btn-primary tm-btn-icon"
-                        disabled={busy}
-                        title="Move NCR back to IIR and send to Approvals for GRN closure"
-                        onClick={() => onNcrAction?.('approve_to_iir')}
-                      >
-                        <ClipboardCheck size={14} strokeWidth={1.85} aria-hidden="true" />
-                        <span>{busy ? 'Processing...' : 'Move to IIR'}</span>
+                        <span>{busy ? 'Processing...' : 'Reject & Move to DRN'}</span>
                       </button>
 
                       {awaitingGrnApproval && (
@@ -998,22 +1012,12 @@ export function QualityRecordDetailModal({
                       <button
                         type="button"
                         className="btn ncr-btn-conditional tm-btn-icon"
-                        disabled={busy}
+                        disabled={busy || Number(record.rejectedQty || 0) <= 0}
                         title={`Add conditionally approved quantity directly back to ${record.iirNumber || 'the same IIR'}`}
                         onClick={() => onNcrAction?.('conditionally_approved')}
                       >
                         <CheckCircle2 size={14} strokeWidth={1.9} aria-hidden="true" />
                         <span>{busy ? 'Approving...' : 'Conditionally Approved'}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        className="btn btn-ghost tm-btn-icon"
-                        disabled={busy}
-                        onClick={() => onNcrAction?.('accept_with_deviation')}
-                      >
-                        <CheckCircle2 size={14} strokeWidth={1.85} aria-hidden="true" />
-                        <span>{busy ? 'Closing...' : 'Accept with Deviation'}</span>
                       </button>
                     </>
                   ) : (
@@ -1021,45 +1025,23 @@ export function QualityRecordDetailModal({
                       <button
                         type="button"
                         className="btn ncr-btn-drn tm-btn-icon"
-                        disabled={busy}
-                        title="Complete NCR and submit for QC Manager approval (Register DRN)"
+                        disabled={busy || Number(record.rejectedQty || 0) <= 0}
+                        title="Complete NCR and submit for QC Manager approval (Reject & Move to DRN)"
                         onClick={() => onNcrAction?.('move_to_drn')}
                       >
                         <FileWarning size={14} strokeWidth={1.85} aria-hidden="true" />
-                        <span>{busy ? 'Submitting...' : 'Submit: Register DRN'}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        className="btn btn-primary tm-btn-icon"
-                        disabled={busy}
-                        title="Complete NCR and submit for QC Manager approval (Move to IIR)"
-                        onClick={() => onNcrAction?.('approve_to_iir')}
-                      >
-                        <ClipboardCheck size={14} strokeWidth={1.85} aria-hidden="true" />
-                        <span>{busy ? 'Submitting...' : 'Submit: Move to IIR'}</span>
+                        <span>{busy ? 'Submitting...' : 'Submit: Reject & Move to DRN'}</span>
                       </button>
 
                       <button
                         type="button"
                         className="btn ncr-btn-conditional tm-btn-icon"
-                        disabled={busy}
+                        disabled={busy || Number(record.rejectedQty || 0) <= 0}
                         title="Complete NCR and submit for QC Manager approval (Conditionally Approved)"
                         onClick={() => onNcrAction?.('conditionally_approved')}
                       >
                         <CheckCircle2 size={14} strokeWidth={1.9} aria-hidden="true" />
                         <span>{busy ? 'Submitting...' : 'Submit: Conditionally Approved'}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        className="btn btn-ghost tm-btn-icon"
-                        disabled={busy}
-                        title="Complete NCR and submit for QC Manager approval (Accept with Deviation)"
-                        onClick={() => onNcrAction?.('accept_with_deviation')}
-                      >
-                        <CheckCircle2 size={14} strokeWidth={1.85} aria-hidden="true" />
-                        <span>{busy ? 'Submitting...' : 'Submit: Accept with Deviation'}</span>
                       </button>
                     </>
                   )}

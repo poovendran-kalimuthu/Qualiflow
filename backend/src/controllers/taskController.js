@@ -138,18 +138,63 @@ function userHasApprovalAccess(user) {
   return ['QC Manager', 'Administration'].includes(user.role);
 }
 
+function isTaskAcceptedByUser(task, user) {
+  if (!task || !user) return false;
+  const acceptedBy = normalizeEmail(task.acceptedBy || '');
+  if (!acceptedBy) return false;
+  return acceptedBy === normalizeEmail(user.email || '');
+}
+
+function canApproveSubmittedIir(task, user) {
+  if (!task || !user) return false;
+  if (user.role === 'Administration') return true;
+
+  const canApproveRole =
+    Boolean(user.permissions?.approvals?.approve) ||
+    ['QC Manager', 'QC Engineer', 'QC Engineer Vendor Line', 'Administration'].includes(
+      user.role
+    );
+  if (!canApproveRole) return false;
+
+  const assignerEmail = normalizeEmail(task.assignedBy || task.createdBy || '');
+  const assignerIsInspector = task.assignedByRole === 'QC Inspector';
+  const designatedApproverEmail = assignerIsInspector
+    ? normalizeEmail(task.taskApprovedBy || '')
+    : assignerEmail;
+
+  if (designatedApproverEmail) {
+    return normalizeEmail(user.email || '') === designatedApproverEmail;
+  }
+
+  return userHasApprovalAccess(user);
+}
+
+function buildTaskAccessDeniedError(task, actionLabel = 'work on this task') {
+  if (task?.status === 'Review') {
+    const approverLabel =
+      (task.assignedByRole === 'QC Inspector'
+        ? task.taskApprovedByName || task.taskApprovedBy
+        : task.assignedByName || task.assignedBy) || 'the assigned Manager/Engineer';
+    return `Access denied: only ${approverLabel} or Administration can ${actionLabel}.`;
+  }
+  if (String(task?.acceptedBy || '').trim()) {
+    return `Access denied: only ${task.acceptedByName || task.acceptedBy} (who accepted this task) can ${actionLabel}.`;
+  }
+  return `Access denied: only ${task?.assignedTo || 'the assigned person'} can ${actionLabel}.`;
+}
+
 function canUserWorkOnTask(task, user) {
   if (!task || !user) return false;
-  const canApprove = userHasApprovalAccess(user);
-  if (canApprove && (task.status === 'Review' || task.requiresTaskApproval)) {
-    return true;
-  }
+  if (task.status === 'Complete') return false;
   if (task.status === 'Review') {
-    return canApprove;
+    return canApproveSubmittedIir(task, user);
+  }
+  if (String(task.acceptedBy || '').trim()) {
+    return isTaskAcceptedByUser(task, user);
   }
   if (!isTaskAssigned(task)) return true;
 
-  return isTaskAssignee(task, user) || isTaskAssigner(task, user);
+  return isTaskAssignee(task, user);
 }
 
 function shouldRequireTaskApproval({
@@ -211,7 +256,7 @@ async function resolveAssignee(rawName = '', rawEmail = '') {
 
 async function resolveTaskAssignmentPayload(body = {}) {
   const rawList = Array.isArray(body?.assignedInspectors) ? body.assignedInspectors : null;
-  if (rawList !== null) {
+  if (rawList !== null && rawList.length > 0) {
     const seen = new Set();
     const assignees = [];
     for (const entry of rawList) {
@@ -251,9 +296,15 @@ async function resolveTaskAssignmentPayload(body = {}) {
   };
 }
 
-const INTERMEDIATE_QC_DESCRIPTIONS = ['Assembly Line', 'Intermediate QC'];
+const DEVICE_INSPECTION_DESCRIPTIONS_BY_SUBCATEGORY = {
+  'Intermediate QC': ['Assembly Line', 'Intermediate QC'],
+  'Final QC': ['Final Inspection'],
+  'Final Visual Inspection': ['Appearance Look'],
+};
 
-const SUBCATEGORY_REQUIRED_ASSIGNMENT = new Set(['Intermediate QC']);
+const SUBCATEGORY_REQUIRED_ASSIGNMENT = new Set(
+  Object.keys(DEVICE_INSPECTION_DESCRIPTIONS_BY_SUBCATEGORY)
+);
 
 const CATEGORY_SCHEMA = {
   'Inward Inspection': [
@@ -272,9 +323,6 @@ const CATEGORY_SCHEMA = {
   ],
   'Vendor-line Inspection': [
     { key: 'vendorName', label: 'Vendor Name', required: true },
-    { key: 'productionLine', label: 'Production Line / Plant', required: true },
-    { key: 'batchOrWorkOrder', label: 'Batch / Work Order #', required: true },
-    { key: 'auditType', label: 'Inspection Type', required: false },
     { key: 'lineContact', label: 'Vendor Line Contact', required: false },
   ],
 };
@@ -290,9 +338,13 @@ const INWARD_COMPONENT_FIELDS = [
 const INWARD_SUBASSEMBLY_FIELDS = [
   { key: 'assemblyName', label: 'Assembly Name', required: true },
   { key: 'deviceName', label: 'Device Name', required: true },
-  { key: 'vendorName', label: 'Vendor Name', required: true },
-  { key: 'grnNumber', label: 'GRN', required: false },
+  { key: 'vendorName', label: 'Vendor Name', required: false },
   { key: 'receivedQty', label: 'Received Quantity', required: true },
+];
+
+const DEVICE_STREAMLINED_FIELDS = [
+  { key: 'deviceModel', label: 'Device / Model', required: true },
+  { key: 'inspectionDescription', label: 'Inspection Description', required: true },
 ];
 
 const SUBCATEGORY_SCHEMA = {
@@ -300,10 +352,9 @@ const SUBCATEGORY_SCHEMA = {
   'Electrical & Electronics components Inward': INWARD_COMPONENT_FIELDS,
   'Bought - out (Consumables)': INWARD_COMPONENT_FIELDS,
   'Sub - Assembly QC': INWARD_SUBASSEMBLY_FIELDS,
-  'Intermediate QC': [
-    { key: 'deviceModel', label: 'Device / Model', required: true },
-    { key: 'inspectionDescription', label: 'Inspection Description', required: true },
-  ],
+  'Intermediate QC': DEVICE_STREAMLINED_FIELDS,
+  'Final QC': DEVICE_STREAMLINED_FIELDS,
+  'Final Visual Inspection': DEVICE_STREAMLINED_FIELDS,
 };
 
 function sanitizeCategoryDetails(category, subCategory, rawDetails = {}) {
@@ -316,12 +367,17 @@ function sanitizeCategoryDetails(category, subCategory, rawDetails = {}) {
       return { error: `${field.label} is required for ${subCategory || category}.` };
     }
     if (field.key === 'inspectionDescription' && strVal) {
-      const matchedDesc = INTERMEDIATE_QC_DESCRIPTIONS.find(
+      const allowedDescriptions =
+        DEVICE_INSPECTION_DESCRIPTIONS_BY_SUBCATEGORY[subCategory] ||
+        Object.values(DEVICE_INSPECTION_DESCRIPTIONS_BY_SUBCATEGORY).flat();
+      const matchedDesc = allowedDescriptions.find(
         (opt) => opt.toLowerCase() === strVal.toLowerCase()
       );
       if (!matchedDesc) {
         return {
-          error: `Inspection Description must be one of: ${INTERMEDIATE_QC_DESCRIPTIONS.join(', ')}.`,
+          error: `Inspection Description${
+            subCategory ? ` for ${subCategory}` : ''
+          } must be one of: ${allowedDescriptions.join(', ')}.`,
         };
       }
       strVal = matchedDesc;
@@ -440,7 +496,7 @@ export async function createTask(req, res, next) {
     }
 
     const validSubCategories = TASK_SUBCATEGORIES_BY_CATEGORY[category] || [];
-    if (!validSubCategories.includes(subCategory)) {
+    if (validSubCategories.length > 0 && !validSubCategories.includes(subCategory)) {
       return res.status(400).json({
         error: `Sub-category for ${category} must be one of: ${validSubCategories.join(', ')}.`,
       });
@@ -560,8 +616,13 @@ export async function createTask(req, res, next) {
         }
 
         const entryInspectors = [{ name: entry.assignedTo, email: entry.assignedToEmail }];
+        const splitFirNumber =
+          category === 'Device Inspection'
+            ? await generateNextIirNumber(new Date(), category)
+            : '';
         const created = await Task.create({
           taskCode: candidateCode,
+          ...(splitFirNumber ? { iirNumber: splitFirNumber } : {}),
           title: derivedTitle,
           category,
           subCategory,
@@ -622,9 +683,14 @@ export async function createTask(req, res, next) {
     }
 
     const hasAssignees = isTaskAssigned({ assignedTo, assignedToEmail, assignedInspectors });
+    const initialIirNumber =
+      category === 'Device Inspection'
+        ? await generateNextIirNumber(new Date(), category)
+        : '';
 
     const created = await Task.create({
       taskCode: baseCode,
+      ...(initialIirNumber ? { iirNumber: initialIirNumber } : {}),
       title: derivedTitle,
       category,
       subCategory,
@@ -666,26 +732,47 @@ export async function updateTask(req, res, next) {
       return res.status(404).json({ error: 'Task not found.' });
     }
 
-    if (!canUserWorkOnTask(existing, req.user)) {
-      return res.status(403).json({
-        error: `Access denied: only ${existing.assignedTo || 'the assigned person'} and the task assigner can work on this task.`,
-      });
-    }
-
+    const isTaskApprovalRequest = req.body?.taskApprovalDecision !== undefined;
     const editKeys = [
       'title',
       'subCategory',
       'priority',
       'assignedTo',
       'assignedToEmail',
+      'assignedInspectors',
       'description',
       'dueDate',
       'details',
     ];
     const isEditRequest = editKeys.some((key) => req.body?.[key] !== undefined);
+    const isOnlyStatusLessTaskApproval =
+      isTaskApprovalRequest && !req.body?.status && !isEditRequest;
+    const isPreAcceptanceAssignerEdit =
+      isEditRequest &&
+      !existing.acceptedAt &&
+      !String(existing.acceptedBy || '').trim() &&
+      isTaskAssigner(existing, req.user) &&
+      !req.body?.status;
+
+    if (
+      !isOnlyStatusLessTaskApproval &&
+      !isPreAcceptanceAssignerEdit &&
+      !canUserWorkOnTask(existing, req.user)
+    ) {
+      return res.status(403).json({
+        error: buildTaskAccessDeniedError(existing, 'work on this task'),
+      });
+    }
+
     if (isEditRequest && !isTaskAssigner(existing, req.user)) {
       return res.status(403).json({
         error: 'Access denied: only the task assigner can edit task details.',
+      });
+    }
+
+    if (isEditRequest && (existing.acceptedAt || String(existing.acceptedBy || '').trim())) {
+      return res.status(403).json({
+        error: 'Access denied: accepted tasks cannot be edited by the assigner.',
       });
     }
 
@@ -732,7 +819,7 @@ export async function updateTask(req, res, next) {
     if (req.body?.subCategory !== undefined) {
       const nextSub = String(req.body.subCategory).trim();
       const validSubs = TASK_SUBCATEGORIES_BY_CATEGORY[existing.category] || [];
-      if (!validSubs.includes(nextSub)) {
+      if (validSubs.length > 0 && !validSubs.includes(nextSub)) {
         return res.status(400).json({
           error: `Sub-category for ${existing.category} must be one of: ${validSubs.join(', ')}.`,
         });
@@ -820,6 +907,21 @@ export async function acceptTask(req, res, next) {
       return res.status(404).json({ error: 'Task not found.' });
     }
 
+    if (existing.status === 'Review' || existing.status === 'Complete') {
+      return res.status(400).json({
+        error: 'This task has already moved past acceptance.',
+      });
+    }
+
+    if (String(existing.acceptedBy || '').trim()) {
+      if (!isTaskAcceptedByUser(existing, req.user)) {
+        return res.status(403).json({
+          error: `This task has already been accepted by ${existing.acceptedByName || existing.acceptedBy}. Only that person can complete this inspection.`,
+        });
+      }
+      return res.json({ data: existing });
+    }
+
     if (isTaskAssigned(existing) && !isTaskAssignee(existing, req.user)) {
       return res.status(403).json({
         error: `Only the assigned person (${existing.assignedTo}) can accept this task.`,
@@ -893,6 +995,71 @@ export async function deleteTask(req, res, next) {
       actorEmail: normalizeEmail(req.user?.email || ''),
     });
     return res.json({ data: existing, message: `Deleted task ${existing.taskCode}.` });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function forceDeleteTasks(req, res, next) {
+  try {
+    if (req.user?.role !== 'Administration') {
+      return res.status(403).json({
+        error: 'Access denied: only Administration can force delete multiple tasks.',
+      });
+    }
+
+    const rawIds = Array.isArray(req.body?.taskIds) ? req.body.taskIds : [];
+    const uniqueIds = Array.from(
+      new Set(
+        rawIds
+          .map((id) => String(id || '').trim())
+          .filter((id) => mongoose.isValidObjectId(id))
+      )
+    );
+
+    if (uniqueIds.length === 0) {
+      return res.status(400).json({
+        error: 'Select at least one valid task to force delete.',
+      });
+    }
+
+    const matchedTasks = await Task.find({ _id: { $in: uniqueIds } });
+    if (!Array.isArray(matchedTasks) || matchedTasks.length === 0) {
+      return res.status(404).json({ error: 'No matching tasks found.' });
+    }
+
+    const matchedIds = matchedTasks.map((t) => t._id);
+    const deletedTaskCodes = matchedTasks.map((t) => t.taskCode).filter(Boolean);
+
+    const ncrDelRes = await Ncr.deleteMany({ taskId: { $in: matchedIds } });
+    const deletedNcrCount = Number(ncrDelRes?.deletedCount || 0);
+
+    await Task.deleteMany({ _id: { $in: matchedIds } });
+
+    const actorEmail = normalizeEmail(req.user?.email || '');
+    publishQmsEvent({
+      scope: 'tasks',
+      action: 'force_delete',
+      actorEmail,
+    });
+    if (deletedNcrCount > 0) {
+      publishQmsEvent({
+        scope: 'ncrs',
+        action: 'delete',
+        actorEmail,
+      });
+    }
+
+    return res.json({
+      deletedCount: matchedIds.length,
+      deletedNcrCount,
+      deletedTaskCodes,
+      message: `Force deleted ${matchedIds.length} task${matchedIds.length === 1 ? '' : 's'}${
+        deletedNcrCount > 0
+          ? ` and ${deletedNcrCount} linked NCR/DRN record${deletedNcrCount === 1 ? '' : 's'}`
+          : ''
+      }.`,
+    });
   } catch (error) {
     return next(error);
   }
@@ -975,8 +1142,12 @@ export async function submitTaskIir(req, res, next) {
     }
 
     if (!canUserWorkOnTask(existing, req.user)) {
+      const actionLabel =
+        existing.status === 'Review'
+          ? 'approve or return this completed IIR'
+          : 'work on or complete this inspection';
       return res.status(403).json({
-        error: `Access denied: only ${existing.assignedTo || 'the assigned person'} and the task assigner can work on this IIR.`,
+        error: buildTaskAccessDeniedError(existing, actionLabel),
       });
     }
 
@@ -987,20 +1158,42 @@ export async function submitTaskIir(req, res, next) {
     const action = ['draft', 'review', 'complete', 'return'].includes(req.body?.action)
       ? req.body.action
       : 'review';
-    const isManagerOrAdmin = userHasApprovalAccess(req.user);
-    const targetAction = action === 'complete' && !isManagerOrAdmin ? 'review' : action;
+    const canApproveIir = canApproveSubmittedIir(existing, req.user);
+    const targetAction = action === 'complete' && !canApproveIir ? 'review' : action;
 
-    if ((targetAction === 'complete' || targetAction === 'return') && !isManagerOrAdmin) {
+    if ((targetAction === 'complete' || targetAction === 'return') && !canApproveIir) {
       return res.status(403).json({
-        error: 'Access denied: your role does not have permission to approve or return submitted IIRs.',
+        error: buildTaskAccessDeniedError(
+          { ...existing.toObject?.(), status: 'Review', ...existing },
+          'approve or return submitted IIRs'
+        ),
       });
     }
 
+    if (
+      existing.status === 'Review' &&
+      targetAction !== 'complete' &&
+      targetAction !== 'return'
+    ) {
+      return res.status(403).json({
+        error:
+          'IIR inspection data is locked while in Review. Return it to the assignee for edits, or Approve/Return.',
+      });
+    }
+
+    const lockedReviewReport =
+      existing.status === 'Review'
+        ? existing.iirReport?.toObject
+          ? existing.iirReport.toObject()
+          : existing.iirReport || {}
+        : null;
+    const sourceReport = lockedReviewReport || req.body || {};
+
     const inspectionDate = String(
-      req.body?.inspectionDate || new Date().toISOString().slice(0, 10)
+      sourceReport.inspectionDate || new Date().toISOString().slice(0, 10)
     ).trim();
-    const rawSampledInput = req.body?.sampledQty;
-    const rawAcceptedInput = req.body?.acceptedQty;
+    const rawSampledInput = sourceReport.sampledQty;
+    const rawAcceptedInput = sourceReport.acceptedQty;
     const sampledQty =
       rawSampledInput === '' || rawSampledInput === undefined || rawSampledInput === null
         ? 0
@@ -1009,14 +1202,30 @@ export async function submitTaskIir(req, res, next) {
       rawAcceptedInput === '' || rawAcceptedInput === undefined || rawAcceptedInput === null
         ? 0
         : Number(rawAcceptedInput);
-    const rawDisposition = String(req.body?.disposition ?? '').trim();
+    const rawDisposition = String(sourceReport.disposition ?? '').trim();
     if ((targetAction === 'review' || targetAction === 'complete') && !VALID_IIR_DISPOSITIONS.includes(rawDisposition)) {
       return res.status(400).json({ error: 'Select a valid Disposition manually before submitting.' });
     }
     const disposition = VALID_IIR_DISPOSITIONS.includes(rawDisposition) ? rawDisposition : '';
-    const ncrNumber = String(req.body?.ncrNumber || '').trim();
-    const remarks = String(req.body?.remarks || '').trim();
+    const ncrNumber = String(sourceReport.ncrNumber || '').trim();
+    const remarks = String(sourceReport.remarks || '').trim();
     const managerReviewNotes = String(req.body?.managerReviewNotes || '').trim();
+    const incomingGrnNumber = String(req.body?.grnNumber ?? '').trim();
+    const existingGrnNumber = String(
+      existing.details?.grnNumber || existing.details?.poOrGrnNumber || ''
+    ).trim();
+    const resolvedGrnNumber = incomingGrnNumber || existingGrnNumber;
+
+    if (
+      targetAction === 'complete' &&
+      existing.category === 'Inward Inspection' &&
+      existing.subCategory !== 'Sub - Assembly QC' &&
+      !resolvedGrnNumber
+    ) {
+      return res.status(400).json({
+        error: 'GRN Number is mandatory before approving this IIR.',
+      });
+    }
 
     if (
       !Number.isFinite(sampledQty) ||
@@ -1041,7 +1250,7 @@ export async function submitTaskIir(req, res, next) {
         ? Math.max(0, sampledQty - effectiveAcceptedQty)
         : 0;
 
-    const rawRejections = Array.isArray(req.body?.rejections) ? req.body.rejections : [];
+    const rawRejections = Array.isArray(sourceReport.rejections) ? sourceReport.rejections : [];
     const rejections = [];
     for (let i = 0; i < rawRejections.length; i += 1) {
       const item = rawRejections[i] || {};
@@ -1065,12 +1274,12 @@ export async function submitTaskIir(req, res, next) {
 
     const rejectionBreakdownTotal = rejections.reduce((sum, item) => sum + item.qty, 0);
 
-    const rawSampleCount = Number(req.body?.sampleCount ?? 1);
+    const rawSampleCount = Number(sourceReport.sampleCount ?? 1);
     const sampleCount = Number.isFinite(rawSampleCount)
       ? Math.max(1, Math.min(20, Math.floor(rawSampleCount)))
       : 1;
 
-    const rawChecks = Array.isArray(req.body?.checks) ? req.body.checks : [];
+    const rawChecks = Array.isArray(sourceReport.checks) ? sourceReport.checks : [];
     const checks = rawChecks
       .map((item) => {
         const requestedRowCount = Number(
@@ -1179,15 +1388,24 @@ export async function submitTaskIir(req, res, next) {
           });
         }
       }
-      if (effectiveRejectedQty > 0) {
+      const prevCondApprovedQty = Number(existing.iirReport?.conditionallyApprovedQty || 0);
+      const expectedRejectionTotal =
+        prevCondApprovedQty > 0 && targetAction === 'complete'
+          ? Number(
+              existing.iirReport?.inspectorRejectedQty ??
+                effectiveRejectedQty + prevCondApprovedQty
+            )
+          : effectiveRejectedQty;
+
+      if (expectedRejectionTotal > 0) {
         if (rejections.length === 0) {
           return res.status(400).json({
-            error: `Enter the reason(s) for the ${effectiveRejectedQty} rejected quantity in the Summary before submitting.`,
+            error: `Enter the reason(s) for the ${expectedRejectionTotal} rejected quantity in the Summary before submitting.`,
           });
         }
-        if (rejectionBreakdownTotal !== effectiveRejectedQty) {
+        if (rejectionBreakdownTotal !== expectedRejectionTotal) {
           return res.status(400).json({
-            error: `Rejection breakdown total (${rejectionBreakdownTotal}) must equal Rejected Qty (${effectiveRejectedQty}).`,
+            error: `Rejection breakdown total (${rejectionBreakdownTotal}) must equal Rejected Qty (${expectedRejectionTotal}).`,
           });
         }
       }
@@ -1216,6 +1434,12 @@ export async function submitTaskIir(req, res, next) {
           });
         }
       } else {
+        if (checks.length === 0) {
+          return res.status(400).json({
+            error:
+              'Add at least one inspection parameter with sample measurements before submitting IIR.',
+          });
+        }
         const invalidCheck = checks.find((c) => {
           const expectedCount = c.sampleCount || sampleCount;
           const allSamplesFilled =
@@ -1254,6 +1478,20 @@ export async function submitTaskIir(req, res, next) {
       );
     }
 
+    if (incomingGrnNumber && targetAction !== 'return') {
+      existing.details = {
+        ...(existing.details || {}),
+        grnNumber: incomingGrnNumber,
+      };
+      if (typeof existing.markModified === 'function') {
+        existing.markModified('details');
+      }
+    }
+
+    const prevReport = existing.iirReport || {};
+    const preserveConditionalOnComplete =
+      targetAction === 'complete' && Number(prevReport.conditionallyApprovedQty || 0) > 0;
+
     let createdNcr = null;
     let deletedNcrCount = 0;
     let resolvedNcrNumber =
@@ -1265,6 +1503,7 @@ export async function submitTaskIir(req, res, next) {
       const ncrDelRes = await Ncr.deleteMany({ taskId: existing._id });
       deletedNcrCount = Number(ncrDelRes?.deletedCount || 0);
     } else if (
+      !preserveConditionalOnComplete &&
       (targetAction === 'review' || targetAction === 'complete') &&
       effectiveRejectedQty > 0
     ) {
@@ -1283,15 +1522,39 @@ export async function submitTaskIir(req, res, next) {
       resolvedNcrId = createdNcr._id;
     }
 
-    const prevReport = existing.iirReport || {};
     existing.iirReport = {
       inspectionDate,
       sampleCount,
       receivedQty,
       sampledQty,
-      acceptedQty: effectiveAcceptedQty,
-      rejectedQty: effectiveRejectedQty,
-      disposition,
+      acceptedQty: preserveConditionalOnComplete
+        ? Number(prevReport.acceptedQty ?? effectiveAcceptedQty)
+        : effectiveAcceptedQty,
+      rejectedQty: preserveConditionalOnComplete
+        ? Number(prevReport.rejectedQty ?? effectiveRejectedQty)
+        : effectiveRejectedQty,
+      inspectorAcceptedQty:
+        targetAction === 'return'
+          ? null
+          : prevReport.inspectorAcceptedQty ?? null,
+      inspectorRejectedQty:
+        targetAction === 'return'
+          ? null
+          : prevReport.inspectorRejectedQty ?? null,
+      conditionallyApprovedQty:
+        targetAction === 'return'
+          ? 0
+          : Number(prevReport.conditionallyApprovedQty || 0),
+      conditionalApprovals:
+        targetAction === 'return'
+          ? []
+          : Array.isArray(prevReport.conditionalApprovals)
+            ? prevReport.conditionalApprovals
+            : [],
+      disposition:
+        preserveConditionalOnComplete
+          ? prevReport.disposition || 'Conditionally Approved'
+          : disposition,
       ncrNumber: resolvedNcrNumber,
       ncrId: resolvedNcrId,
       drnNumber: targetAction === 'return' ? '' : prevReport.drnNumber || '',

@@ -408,15 +408,27 @@ export async function reviewNcr(req, res, next) {
     if (action === 'move_to_drn') {
       if (!hasCapaDetails) {
         return res.status(400).json({
-          error: 'Please enter CAPA details before registering DRN.',
+          error: 'Please enter CAPA details before rejecting and moving to DRN.',
+        });
+      }
+      const remainingToReject = Math.max(0, Number(ncr.rejectedQty || 0));
+      if (remainingToReject <= 0 && !ncr.drnNumber) {
+        return res.status(400).json({
+          error: 'No remaining rejected quantity to move to DRN.',
         });
       }
       if (!ncr.drnNumber) {
         ncr.drnNumber = await generateNextDrnNumber(new Date());
       }
+      const priorCondApproved = Math.max(0, Number(ncr.conditionallyApprovedQty || 0));
       ncr.status = 'DRN Issued';
       ncr.dispositionPath = 'DRN';
-      ncr.managerDecision = `Registered DRN (${ncr.drnNumber}) — Pending GRN Approval`;
+      ncr.proposedDisposition = '';
+      ncr.proposedConditionalQty = 0;
+      ncr.managerDecision =
+        priorCondApproved > 0
+          ? `Rejected ${remainingToReject} pcs & Moved to DRN (${ncr.drnNumber}) (+${priorCondApproved} pcs Conditionally Approved) — Pending GRN Approval`
+          : `Rejected & Moved to DRN (${ncr.drnNumber}) — Pending GRN Approval`;
       ncr.grnClosed = false;
       ncr.grnClosedAt = null;
       ncr.reviewedAt = new Date();
@@ -437,11 +449,14 @@ export async function reviewNcr(req, res, next) {
             'iirReport.drnNumber': ncr.drnNumber,
             'iirReport.grnClosed': false,
             'iirReport.grnClosedAt': null,
-            'iirReport.disposition': 'Rejected / Hold',
+            'iirReport.disposition':
+              priorCondApproved > 0 ? 'Conditionally Approved' : 'Rejected / Hold',
             'iirReport.reviewedAt': ncr.reviewedAt,
             'iirReport.reviewedBy': actorEmail,
             'iirReport.reviewedByName': actorName,
-            ...(ncr.managerNotes ? { 'iirReport.managerReviewNotes': ncr.managerNotes } : {}),
+            ...(ncr.managerNotes
+              ? { 'iirReport.managerReviewNotes': ncr.managerNotes }
+              : { 'iirReport.managerReviewNotes': ncr.managerDecision }),
           },
         }
       );
@@ -642,8 +657,18 @@ export async function reviewNcr(req, res, next) {
           error: 'Please enter CAPA details before marking Conditionally Approved.',
         });
       }
+      if (ncr.status === 'DRN Issued' || Boolean(ncr.drnNumber)) {
+        return res.status(400).json({
+          error: `DRN ${ncr.drnNumber || ''} is already issued; approve and close GRN from DRN instead.`,
+        });
+      }
 
       const currentRejected = Math.max(0, Number(ncr.rejectedQty || 0));
+      if (currentRejected <= 0) {
+        return res.status(400).json({
+          error: 'All rejected quantities on this NCR have already been resolved.',
+        });
+      }
       const rawCondInput =
         req.body?.conditionalQty !== undefined &&
         req.body?.conditionalQty !== null &&
@@ -667,6 +692,25 @@ export async function reviewNcr(req, res, next) {
       }
 
       const linkedTask = await Task.findById(ncr.taskId);
+      const origNcrAccepted =
+        ncr.inspectorAcceptedQty !== null && ncr.inspectorAcceptedQty !== undefined
+          ? Number(ncr.inspectorAcceptedQty)
+          : Number(ncr.acceptedQty || 0);
+      const origNcrRejected =
+        ncr.inspectorRejectedQty !== null && ncr.inspectorRejectedQty !== undefined
+          ? Number(ncr.inspectorRejectedQty)
+          : Number(ncr.rejectedQty || 0);
+      const origIirAccepted =
+        linkedTask?.iirReport?.inspectorAcceptedQty !== null &&
+        linkedTask?.iirReport?.inspectorAcceptedQty !== undefined
+          ? Number(linkedTask.iirReport.inspectorAcceptedQty)
+          : Number(linkedTask?.iirReport?.acceptedQty ?? ncr.acceptedQty ?? 0);
+      const origIirRejected =
+        linkedTask?.iirReport?.inspectorRejectedQty !== null &&
+        linkedTask?.iirReport?.inspectorRejectedQty !== undefined
+          ? Number(linkedTask.iirReport.inspectorRejectedQty)
+          : Number(linkedTask?.iirReport?.rejectedQty ?? ncr.rejectedQty ?? 0);
+
       const baseIirAccepted = Number(
         linkedTask?.iirReport?.acceptedQty ?? ncr.acceptedQty ?? 0
       );
@@ -675,11 +719,37 @@ export async function reviewNcr(req, res, next) {
       const totalConditionallyApproved =
         Number(ncr.conditionallyApprovedQty || 0) + qtyToApprove;
       const reviewedAt = new Date();
+      const condNote = ncr.managerNotes || '';
+      const ncrCondEntry = {
+        qty: qtyToApprove,
+        approvedBy: actorEmail,
+        approvedByName: actorName,
+        approvedAt: reviewedAt,
+        notes: condNote,
+      };
+      const iirCondEntry = {
+        ...ncrCondEntry,
+        ncrNumber: ncr.ncrNumber || '',
+      };
+      const nextNcrApprovals = [
+        ...(Array.isArray(ncr.conditionalApprovals) ? ncr.conditionalApprovals : []),
+        ncrCondEntry,
+      ];
+      const nextIirApprovals = [
+        ...(Array.isArray(linkedTask?.iirReport?.conditionalApprovals)
+          ? linkedTask.iirReport.conditionalApprovals
+          : []),
+        iirCondEntry,
+      ];
 
+      ncr.inspectorAcceptedQty = origNcrAccepted;
+      ncr.inspectorRejectedQty = origNcrRejected;
       ncr.acceptedQty = Number(ncr.acceptedQty || 0) + qtyToApprove;
       ncr.rejectedQty = remainingRejected;
       ncr.conditionallyApprovedQty = totalConditionallyApproved;
+      ncr.conditionalApprovals = nextNcrApprovals;
       ncr.dispositionPath = 'Conditionally Approved';
+      ncr.proposedConditionalQty = 0;
       ncr.reviewedAt = reviewedAt;
       ncr.reviewedBy = actorEmail;
       ncr.reviewedByName = actorName;
@@ -700,9 +770,12 @@ export async function reviewNcr(req, res, next) {
         await ncr.save();
 
         const taskUpdateFields = {
+          'iirReport.inspectorAcceptedQty': origIirAccepted,
+          'iirReport.inspectorRejectedQty': origIirRejected,
           'iirReport.acceptedQty': updatedIirAccepted,
           'iirReport.rejectedQty': remainingRejected,
           'iirReport.conditionallyApprovedQty': totalConditionallyApproved,
+          'iirReport.conditionalApprovals': nextIirApprovals,
           'iirReport.reviewedAt': reviewedAt,
           'iirReport.reviewedBy': actorEmail,
           'iirReport.reviewedByName': actorName,
@@ -729,6 +802,7 @@ export async function reviewNcr(req, res, next) {
         }
       } else {
         ncr.status = 'Review';
+        ncr.proposedDisposition = '';
         ncr.managerDecision = `Conditionally Approved (+${qtyToApprove} pcs added to ${ncr.iirNumber || 'IIR'}; ${remainingRejected} pcs remaining)`;
 
         await ncr.save();
@@ -737,9 +811,13 @@ export async function reviewNcr(req, res, next) {
           { _id: ncr.taskId },
           {
             $set: {
+              'iirReport.inspectorAcceptedQty': origIirAccepted,
+              'iirReport.inspectorRejectedQty': origIirRejected,
               'iirReport.acceptedQty': updatedIirAccepted,
               'iirReport.rejectedQty': remainingRejected,
               'iirReport.conditionallyApprovedQty': totalConditionallyApproved,
+              'iirReport.conditionalApprovals': nextIirApprovals,
+              'iirReport.disposition': 'Conditionally Approved',
               'iirReport.reviewedAt': reviewedAt,
               'iirReport.reviewedBy': actorEmail,
               'iirReport.reviewedByName': actorName,

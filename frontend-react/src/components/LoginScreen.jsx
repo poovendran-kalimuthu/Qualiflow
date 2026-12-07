@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import ikinLogo from '../assets/ikin-logo.png';
 import { handleFormEnterAdvance } from './CustomSelect.jsx';
+import SaasShowcaseReel from './SaasShowcaseReel.jsx';
+import { notifyError, reportAlert } from '../utils/toastBus.js';
 
 const GSI_SCRIPT_SRC = 'https://accounts.google.com/gsi/client';
 
@@ -63,7 +65,11 @@ export default function LoginScreen({
         scope: 'openid email profile',
         callback: (response) => {
           if (response?.error) {
-            setGsiLoadError(response.error_description || 'Google sign-in was cancelled.');
+            reportAlert(
+              setGsiLoadError,
+              response.error_description || 'Google sign-in was cancelled.',
+              'Google Sign-In'
+            );
             return;
           }
           if (response?.access_token) {
@@ -93,7 +99,11 @@ export default function LoginScreen({
     const handleLoad = () => initTokenClient();
     const handleError = () => {
       if (!cancelled) {
-        setGsiLoadError('Unable to load Google OAuth script. Check your network connection.');
+        reportAlert(
+          setGsiLoadError,
+          'Unable to load Google OAuth script. Check your network connection.',
+          'Google Sign-In'
+        );
       }
     };
 
@@ -110,7 +120,11 @@ export default function LoginScreen({
   function handleGoogleClick() {
     setGsiLoadError('');
     if (!tokenClientRef.current) {
-      setGsiLoadError('Google sign-in is still initializing. Please try again.');
+      reportAlert(
+        setGsiLoadError,
+        'Google sign-in is still initializing. Please try again.',
+        'Google Sign-In'
+      );
       return;
     }
     tokenClientRef.current.requestAccessToken({ prompt: 'select_account' });
@@ -118,7 +132,20 @@ export default function LoginScreen({
 
   async function handleFormSubmit(e) {
     e.preventDefault();
-    await onPasswordSubmit({ email, password });
+    const cleanEmail = String(email || '').trim();
+    if (!cleanEmail) {
+      notifyError('Enter your email address to log in.', 'Sign-in Required');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      notifyError('Enter a valid email address.', 'Invalid Email');
+      return;
+    }
+    if (!password || password.length < 6) {
+      notifyError('Password must be at least 6 characters.', 'Password Required');
+      return;
+    }
+    await onPasswordSubmit({ email: cleanEmail, password });
   }
 
   const googleButtonDisabled =
@@ -126,14 +153,17 @@ export default function LoginScreen({
 
   return (
     <main className="auth-screen">
-      <section className="auth-card" aria-label="Log in to ikin">
-        <div className="auth-brand">
-          <IkinBrandLogo />
-          <span className="auth-brand-qms">QMS</span>
-        </div>
+      <SaasShowcaseReel />
 
-        <h1 className="auth-title">Log in to ikin</h1>
-        <p className="auth-subtitle">Please log in to access your account.</p>
+      <section className="auth-form-pane" aria-label="Authentication Workspace">
+        <div className="auth-card" aria-label="Log in to ikin">
+          <div className="auth-brand">
+            <IkinBrandLogo />
+
+          </div>
+
+          <h1 className="auth-title">Welcome back</h1>
+          <p className="auth-subtitle">Sign in to access your Quality Control workspace.</p>
 
         {error && <div className="auth-error" role="alert">{error}</div>}
         {gsiLoadError && <div className="auth-error" role="alert">{gsiLoadError}</div>}
@@ -163,6 +193,7 @@ export default function LoginScreen({
 
         <form
           className="auth-form"
+          noValidate
           data-enter-skip-optional="true"
           onSubmit={handleFormSubmit}
           onKeyDown={(e) => handleFormEnterAdvance(e, { submitOnLast: true })}
@@ -208,6 +239,7 @@ export default function LoginScreen({
             {submitting ? 'Please wait...' : 'Log in'}
           </button>
         </form>
+        </div>
       </section>
     </main>
   );

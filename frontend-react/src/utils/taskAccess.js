@@ -1,3 +1,7 @@
+function normalizeEmail(email = '') {
+  return String(email || '').trim().toLowerCase();
+}
+
 export function getAssignedInspectorsList(task) {
   if (Array.isArray(task?.assignedInspectors) && task.assignedInspectors.length > 0) {
     const seen = new Set();
@@ -61,24 +65,49 @@ export function isTaskAccepted(task) {
   return Boolean(task.acceptedAt) || (Boolean(task.status) && task.status !== 'To Do');
 }
 
+export function isTaskAcceptedByUser(task, currentUser) {
+  if (!task || !currentUser) return false;
+  const acceptedBy = normalizeEmail(task.acceptedBy);
+  if (!acceptedBy) return false;
+  return acceptedBy === normalizeEmail(currentUser.email);
+}
+
+export function canApproveSubmittedIir(task, currentUser) {
+  if (!task || !currentUser) return false;
+  if (currentUser.role === 'Administration') return true;
+
+  const canApproveRole =
+    Boolean(currentUser.permissions?.approvals?.approve) ||
+    ['QC Manager', 'QC Engineer', 'QC Engineer Vendor Line', 'Administration'].includes(
+      currentUser.role
+    );
+  if (!canApproveRole) return false;
+
+  const assignerEmail = normalizeEmail(task.assignedBy || task.createdBy || '');
+  const assignerIsInspector = task.assignedByRole === 'QC Inspector';
+  const designatedApproverEmail = assignerIsInspector
+    ? normalizeEmail(task.taskApprovedBy || '')
+    : assignerEmail;
+
+  if (designatedApproverEmail) {
+    return normalizeEmail(currentUser.email) === designatedApproverEmail;
+  }
+
+  return Boolean(currentUser.permissions?.approvals?.approve);
+}
+
 export function canUserWorkOnTask(task, currentUser) {
   if (!task || !currentUser) return false;
-  const canApprove = Boolean(
-    currentUser.permissions?.approvals?.approve ??
-      ['QC Manager', 'Administration'].includes(currentUser.role)
-  );
-  if (
-    (task.status === 'Review' || task.requiresTaskApproval) &&
-    canApprove
-  ) {
-    return true;
-  }
+  if (task.status === 'Complete') return false;
   if (task.status === 'Review') {
-    return canApprove;
+    return canApproveSubmittedIir(task, currentUser);
+  }
+  if (normalizeEmail(task.acceptedBy)) {
+    return isTaskAcceptedByUser(task, currentUser);
   }
   if (!isTaskAssigned(task)) return true;
 
-  return isTaskAssignee(task, currentUser) || isTaskAssigner(task, currentUser);
+  return isTaskAssignee(task, currentUser);
 }
 
 export function canAssignerDeleteTask(task, currentUser) {

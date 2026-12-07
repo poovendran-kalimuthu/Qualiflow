@@ -6,6 +6,8 @@ import {
   ClipboardCheck,
   Clock,
   FileCheck2,
+  FileDown,
+  RotateCcw,
   X,
 } from 'lucide-react';
 import { getTaskAssigneesLabel } from '../utils/taskAccess.js';
@@ -146,26 +148,43 @@ export function TaskOverviewTimelineSection({ task, linkedNcr = null }) {
   );
 }
 
-export function TaskTimelineModal({ task, linkedNcr = null, onClose, onOpenIir }) {
+export function TaskTimelineModal({
+  task,
+  linkedNcr = null,
+  verifyMode = '',
+  approvalNotes = '',
+  busy = false,
+  canReturn = false,
+  approveLabel = 'Approve',
+  returnLabel = 'Return',
+  onChangeApprovalNotes,
+  onApprove,
+  onReturn,
+  onDownloadPdf,
+  onClose,
+  onOpenIir,
+}) {
   useEffect(() => {
     if (!task) return undefined;
     const onKey = (e) => {
-      if (e.key === 'Escape') onClose?.();
+      if (e.key === 'Escape' && !busy) onClose?.();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [task, onClose]);
+  }, [task, busy, onClose]);
 
   if (!task) return null;
+
+  const isVerifyModal = verifyMode === 'task' || verifyMode === 'grn';
 
   return createPortal(
     <div
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label={`Overview and timeline for ${task.taskCode}`}
+      aria-label={`${isVerifyModal ? 'Verify and approve' : 'Overview and timeline for'} ${task.taskCode}`}
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose?.();
+        if (e.target === e.currentTarget && !busy) onClose?.();
       }}
     >
       <div className="modal-card tm-modal-card">
@@ -185,12 +204,19 @@ export function TaskTimelineModal({ task, linkedNcr = null, onClose, onOpenIir }
                 </span>
               )}
             </div>
-            <h3>{task.title}</h3>
+            <h3>
+              {verifyMode === 'grn'
+                ? `Verify & Close GRN · ${task.title}`
+                : verifyMode === 'task'
+                  ? `Verify & Approve Task · ${task.title}`
+                  : task.title}
+            </h3>
           </div>
           <button
             type="button"
             className="modal-close-icon-btn"
             aria-label="Close modal"
+            disabled={busy}
             onClick={onClose}
           >
             <X size={16} strokeWidth={2} />
@@ -199,14 +225,47 @@ export function TaskTimelineModal({ task, linkedNcr = null, onClose, onOpenIir }
 
         <div className="ncr-modal-body">
           <TaskOverviewTimelineSection task={task} linkedNcr={linkedNcr} />
+
+          {isVerifyModal && (
+            <div className="auth-field" style={{ marginTop: 14 }}>
+              <label htmlFor="verify-modal-approval-notes">
+                {verifyMode === 'grn' ? 'GRN Closure Notes (Optional)' : 'Approval Comment (Optional)'}
+              </label>
+              <input
+                id="verify-modal-approval-notes"
+                type="text"
+                autoComplete="off"
+                placeholder={
+                  verifyMode === 'grn'
+                    ? 'Optional GRN closure notes after verification...'
+                    : 'Optional verification / approval comment...'
+                }
+                value={approvalNotes}
+                disabled={busy}
+                onChange={(e) => onChangeApprovalNotes?.(e.target.value)}
+              />
+            </div>
+          )}
         </div>
 
         <div className="ncr-modal-footer">
           <div className="iir-banner-actions">
+            {onDownloadPdf && (task.iirNumber || task.iirReport) && (
+              <button
+                type="button"
+                className="btn btn-ghost tm-btn-icon"
+                disabled={busy}
+                onClick={() => onDownloadPdf(task)}
+              >
+                <FileDown size={14} strokeWidth={1.85} aria-hidden="true" />
+                <span>Download PDF</span>
+              </button>
+            )}
             {onOpenIir && (
               <button
                 type="button"
-                className="btn btn-primary tm-btn-icon"
+                className={`btn ${isVerifyModal ? 'btn-ghost' : 'btn-primary'} tm-btn-icon`}
+                disabled={busy}
                 onClick={() => {
                   onClose?.();
                   onOpenIir(task);
@@ -221,9 +280,33 @@ export function TaskTimelineModal({ task, linkedNcr = null, onClose, onOpenIir }
               </button>
             )}
           </div>
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
-            Close
-          </button>
+          <div className="iir-banner-actions">
+            {isVerifyModal && canReturn && onReturn && (
+              <button
+                type="button"
+                className="btn btn-ghost tm-btn-icon"
+                disabled={busy}
+                onClick={() => onReturn(task)}
+              >
+                <RotateCcw size={14} strokeWidth={1.85} aria-hidden="true" />
+                <span>{busy ? 'Returning...' : returnLabel}</span>
+              </button>
+            )}
+            {isVerifyModal && onApprove && (
+              <button
+                type="button"
+                className="btn btn-primary tm-btn-icon"
+                disabled={busy}
+                onClick={() => onApprove(task)}
+              >
+                <CheckCircle2 size={14} strokeWidth={1.9} aria-hidden="true" />
+                <span>{busy ? 'Approving...' : approveLabel}</span>
+              </button>
+            )}
+            <button type="button" className="btn btn-ghost" disabled={busy} onClick={onClose}>
+              Close
+            </button>
+          </div>
         </div>
       </div>
     </div>,

@@ -140,6 +140,11 @@ export const qmsApi = {
     request(`/tasks/${id}/iir`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteTask: (id) =>
     request(`/tasks/${id}`, { method: 'DELETE' }),
+  forceDeleteTasks: (taskIds) =>
+    request('/tasks/force-delete', {
+      method: 'POST',
+      body: JSON.stringify({ taskIds }),
+    }),
 
   listNcrs: (params = {}) => {
     const qs = new URLSearchParams(params).toString();
@@ -147,4 +152,41 @@ export const qmsApi = {
   },
   reviewNcr: (id, body) =>
     request(`/ncrs/${id}/review`, { method: 'PATCH', body: JSON.stringify(body) }),
+
+  listDirs: (params = {}) => {
+    const clean = Object.fromEntries(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    );
+    const qs = new URLSearchParams(clean).toString();
+    return request(`/dirs${qs ? `?${qs}` : ''}`);
+  },
+  listDirEligibleTasks: (params = {}) => {
+    const clean = Object.fromEntries(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    );
+    const qs = new URLSearchParams(clean).toString();
+    return request(`/dirs/eligible-tasks${qs ? `?${qs}` : ''}`);
+  },
+  getConsolidatedDirs: (params = {}) => {
+    const clean = Object.fromEntries(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    );
+    const qs = new URLSearchParams(clean).toString();
+    return request(`/dirs/consolidated${qs ? `?${qs}` : ''}`);
+  },
+  createDir: (body) =>
+    request('/dirs', { method: 'POST', body: JSON.stringify(body) }),
+  updateDir: (id, body) =>
+    request(`/dirs/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  requestDirEdit: (id, body) =>
+    request(`/dirs/${id}/request-edit`, { method: 'POST', body: JSON.stringify(body) }),
+  reviewDir: (id, body) =>
+    request(`/dirs/${id}/review`, { method: 'POST', body: JSON.stringify(body) }),
+  deleteDir: (id) =>
+    request(`/dirs/${id}`, { method: 'DELETE' }),
+  forceDeleteDirs: (dirIds) =>
+    request('/dirs/force-delete', {
+      method: 'POST',
+      body: JSON.stringify({ dirIds }),
+    }),
 };

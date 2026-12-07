@@ -3,6 +3,7 @@ import { UserPlus, X } from 'lucide-react';
 import Modal from './Modal.jsx';
 import CustomSelect, { handleFormEnterAdvance } from './CustomSelect.jsx';
 import { SyncStatusBadge, UsersSkeletonRows } from './SkeletonLoaders.jsx';
+import { reportAlert } from '../utils/toastBus.js';
 
 const ALL_ROLES = [
   'Administration',
@@ -177,15 +178,27 @@ export default function UsersPanel({
     setFormError('');
 
     if (!form.name.trim() || !form.email.trim() || !form.designation.trim()) {
-      setFormError('User name, Email, and Designation are required.');
+      reportAlert(
+        setFormError,
+        'User name, Email, and Designation are required.',
+        'User Details Required'
+      );
       return;
     }
     if (!editingUser && form.password.length < 6) {
-      setFormError('Password must be at least 6 characters.');
+      reportAlert(setFormError, 'Password must be at least 6 characters.', 'Password Validation');
       return;
     }
     if (editingUser && form.password && form.password.length < 6) {
-      setFormError('New password must be at least 6 characters.');
+      reportAlert(
+        setFormError,
+        'New password must be at least 6 characters.',
+        'Password Validation'
+      );
+      return;
+    }
+    if (!String(form.dateOfJoining || '').trim()) {
+      reportAlert(setFormError, 'Date of joining is required.', 'User Details Required');
       return;
     }
 
@@ -210,7 +223,7 @@ export default function UsersPanel({
       setEditingUser(null);
       setForm(createEmptyForm());
     } catch (err) {
-      setFormError(err.message);
+      reportAlert(setFormError, err.message, 'User Save Failed');
     } finally {
       setSubmitting(false);
     }
@@ -609,6 +622,7 @@ export default function UsersPanel({
 
             <form
               className="modal-form-grid"
+              noValidate
               autoComplete="off"
               data-enter-skip-optional="true"
               onSubmit={handleSubmit}

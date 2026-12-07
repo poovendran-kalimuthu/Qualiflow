@@ -18,10 +18,7 @@ export const TASK_SUBCATEGORIES_BY_CATEGORY = {
     'Final QC',
     'Final Visual Inspection',
   ],
-  'Vendor-line Inspection': [
-    'Vendor Visit Inspection',
-    'CAPA Visit',
-  ],
+  'Vendor-line Inspection': [],
 };
 
 export const CHECKPOINT_SUBCATEGORIES = [
@@ -183,7 +180,20 @@ const taskSchema = new mongoose.Schema(
           sampledQty: { type: Number, default: 0 },
           acceptedQty: { type: Number, default: 0 },
           rejectedQty: { type: Number, default: 0 },
+          inspectorAcceptedQty: { type: Number, default: null },
+          inspectorRejectedQty: { type: Number, default: null },
           conditionallyApprovedQty: { type: Number, default: 0 },
+          conditionalApprovals: [
+            {
+              _id: false,
+              qty: { type: Number, default: 0 },
+              ncrNumber: { type: String, default: '', trim: true },
+              approvedBy: { type: String, default: '', trim: true },
+              approvedByName: { type: String, default: '', trim: true },
+              approvedAt: { type: Date },
+              notes: { type: String, default: '', trim: true },
+            },
+          ],
           disposition: { type: String, default: 'Accepted' },
           ncrNumber: { type: String, default: '', trim: true },
           ncrId: { type: mongoose.Schema.Types.ObjectId, ref: 'Ncr', default: null },

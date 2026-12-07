@@ -7,6 +7,7 @@ import userRoutes from './routes/userRoutes.js';
 import taskRoutes from './routes/taskRoutes.js';
 import ncrRoutes from './routes/ncrRoutes.js';
 import rbacRoutes from './routes/rbacRoutes.js';
+import dirRoutes from './routes/dirRoutes.js';
 import healthRoutes from './routes/healthRoutes.js';
 import eventRoutes from './routes/eventRoutes.js';
 
@@ -17,10 +18,16 @@ const allowedOrigins = (process.env.CORS_ORIGINS || 'http://localhost:5173')
   .map((origin) => origin.trim().replace(/\/+$/, ''))
   .filter(Boolean);
 
+const DEV_LAN_ORIGIN_RE =
+  /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/i;
+
 app.use(
   cors({
     origin(origin, callback) {
-      if (!origin || allowedOrigins.includes(origin)) {
+      const normalized = origin ? origin.replace(/\/+$/, '') : '';
+      const isDevLan =
+        process.env.NODE_ENV !== 'production' && DEV_LAN_ORIGIN_RE.test(normalized);
+      if (!origin || allowedOrigins.includes(normalized) || isDevLan) {
         return callback(null, true);
       }
       return callback(new Error(`Origin ${origin} not allowed by CORS`));
@@ -45,6 +52,7 @@ app.use('/api/users', requireAuth, userRoutes);
 app.use('/api/rbac', requireAuth, rbacRoutes);
 app.use('/api/tasks', requireAuth, taskRoutes);
 app.use('/api/ncrs', requireAuth, ncrRoutes);
+app.use('/api/dirs', requireAuth, dirRoutes);
 
 app.use((req, res) => {
   res.status(404).json({ error: `Route not found: ${req.method} ${req.originalUrl}` });

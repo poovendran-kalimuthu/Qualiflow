@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { KeyRound, X } from 'lucide-react';
 import Modal from './Modal.jsx';
 import { handleFormEnterAdvance } from './CustomSelect.jsx';
+import { reportAlert } from '../utils/toastBus.js';
 
 export default function PasswordModal({ user, onSave, onClose }) {
   const [newPassword, setNewPassword] = useState('');
@@ -13,11 +14,11 @@ export default function PasswordModal({ user, onSave, onClose }) {
     e.preventDefault();
     setLocalError('');
     if (newPassword.length < 6) {
-      setLocalError('Password must be at least 6 characters.');
+      reportAlert(setLocalError, 'Password must be at least 6 characters.', 'Password Validation');
       return;
     }
     if (newPassword !== confirmPassword) {
-      setLocalError('Passwords do not match.');
+      reportAlert(setLocalError, 'Passwords do not match.', 'Password Validation');
       return;
     }
     setSaving(true);
@@ -25,7 +26,7 @@ export default function PasswordModal({ user, onSave, onClose }) {
       await onSave(newPassword);
       onClose();
     } catch (err) {
-      setLocalError(err.message);
+      reportAlert(setLocalError, err.message, 'Password Update Failed');
     } finally {
       setSaving(false);
     }
@@ -56,6 +57,7 @@ export default function PasswordModal({ user, onSave, onClose }) {
 
         <form
           className="auth-form"
+          noValidate
           data-enter-skip-optional="true"
           onSubmit={handleSubmit}
           onKeyDown={(e) => handleFormEnterAdvance(e, { submitOnLast: true })}

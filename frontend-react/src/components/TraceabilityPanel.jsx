@@ -1,21 +1,32 @@
 import { useMemo, useState } from 'react';
 import {
+  ArrowUpRight,
   CheckCircle2,
   ClipboardCheck,
   Download,
-  FileDown,
   FileWarning,
   GitBranch,
   Search,
   ShieldCheck,
 } from 'lucide-react';
 import { SyncStatusBadge, TraceabilitySkeletonList } from './SkeletonLoaders.jsx';
-import {
-  downloadDrnPdfReport,
-  downloadIirPdfReport,
-  downloadNcrPdfReport,
-} from '../utils/iirPdfReport.js';
 import { formatCapaSummary, getSavedCapaActivities } from '../utils/capaHelpers.js';
+
+function StageNodeCard({ className = '', onClick, title, children }) {
+  if (typeof onClick === 'function') {
+    return (
+      <button
+        type="button"
+        className={`trace-node is-clickable ${className}`.trim()}
+        onClick={onClick}
+        title={title}
+      >
+        {children}
+      </button>
+    );
+  }
+  return <div className={`trace-node ${className}`.trim()}>{children}</div>;
+}
 
 const TRACE_FILTERS = [
   { id: 'all', label: 'All Lots' },
@@ -52,9 +63,12 @@ export default function TraceabilityPanel({
   tasks = [],
   ncrs = [],
   loading = false,
+  onOpenTasks,
   onOpenIir,
+  onOpenGrns,
   onOpenNcrs,
   onOpenDrns,
+  onOpenNcrReview,
 }) {
   const [search, setSearch] = useState('');
   const [filterId, setFilterId] = useState('all');
@@ -382,6 +396,38 @@ export default function TraceabilityPanel({
               rec.drnNumber || ncr?.grnClosed || rpt.grnClosed || task?.status === 'Complete'
             );
 
+            const docLabel =
+              rec.category === 'Device Inspection'
+                ? 'FIR'
+                : rec.category === 'Vendor-line Inspection'
+                  ? 'VIR'
+                  : 'IIR';
+            const openTaskAction = task && onOpenTasks ? () => onOpenTasks(task) : undefined;
+            const openIirAction = task && onOpenIir ? () => onOpenIir(task) : undefined;
+            const openNcrAction = ncr
+              ? () =>
+                  onOpenNcrReview
+                    ? onOpenNcrReview(ncr, 'ncr')
+                    : onOpenNcrs?.()
+              : undefined;
+            const openCapaDrnAction = ncr
+              ? () => {
+                  const isDrn = Boolean(rec.drnNumber || ncr.status === 'DRN Issued');
+                  if (onOpenNcrReview) {
+                    onOpenNcrReview(ncr, isDrn ? 'drn' : 'ncr');
+                  } else if (isDrn) {
+                    onOpenDrns?.();
+                  } else {
+                    onOpenNcrs?.();
+                  }
+                }
+              : hasDisposition && task && onOpenIir
+                ? () => onOpenIir(task)
+                : undefined;
+            const openGrnAction = onOpenGrns
+              ? () => onOpenGrns()
+              : openIirAction;
+
             return (
               <article key={rec.id} className="trace-card">
                 <div className="trace-card-head">
@@ -416,75 +462,21 @@ export default function TraceabilityPanel({
                       </span>
                     </div>
                   </div>
-
-                  <div className="iir-banner-actions">
-                    {task && onOpenIir && (
-                      <button
-                        type="button"
-                        className="btn btn-ghost iir-add-rejection-btn"
-                        onClick={() => onOpenIir(task)}
-                      >
-                        <ClipboardCheck size={13} strokeWidth={1.85} aria-hidden="true" />
-                        <span>Open IIR</span>
-                      </button>
-                    )}
-                    {task && hasIir && (
-                      <button
-                        type="button"
-                        className="btn btn-ghost iir-add-rejection-btn"
-                        onClick={() => downloadIirPdfReport(task)}
-                      >
-                        <FileDown size={13} strokeWidth={1.85} aria-hidden="true" />
-                        <span>IIR PDF</span>
-                      </button>
-                    )}
-                    {ncr && (
-                      <button
-                        type="button"
-                        className="btn btn-ghost iir-add-rejection-btn"
-                        onClick={() => downloadNcrPdfReport(ncr)}
-                      >
-                        <FileDown size={13} strokeWidth={1.85} aria-hidden="true" />
-                        <span>NCR PDF</span>
-                      </button>
-                    )}
-                    {ncr?.drnNumber && (
-                      <button
-                        type="button"
-                        className="btn btn-ghost iir-add-rejection-btn"
-                        onClick={() => downloadDrnPdfReport(ncr)}
-                      >
-                        <FileDown size={13} strokeWidth={1.85} aria-hidden="true" />
-                        <span>DRN PDF</span>
-                      </button>
-                    )}
-                    {ncr && !ncr.drnNumber && onOpenNcrs && (
-                      <button
-                        type="button"
-                        className="btn btn-ghost iir-add-rejection-btn"
-                        onClick={onOpenNcrs}
-                      >
-                        <span>NCR Register</span>
-                      </button>
-                    )}
-                    {ncr?.drnNumber && onOpenDrns && (
-                      <button
-                        type="button"
-                        className="btn btn-ghost iir-add-rejection-btn"
-                        onClick={onOpenDrns}
-                      >
-                        <span>DRN Register</span>
-                      </button>
-                    )}
-                  </div>
                 </div>
 
-                {/* 5-Stage End-to-End Audit Trail */}
+                {/* 5-Stage Clickable End-to-End Audit Trail */}
                 <div className="trace-chain" aria-label="Traceability stages">
-                  <div className="trace-node is-done">
+                  <StageNodeCard
+                    className="is-done"
+                    onClick={openTaskAction}
+                    title={openTaskAction ? `Open ${rec.taskCode || 'Task'} in Task Manager` : undefined}
+                  >
                     <div className="trace-node-head">
                       <GitBranch size={13} strokeWidth={2} aria-hidden="true" />
                       <span>1. Task</span>
+                      {openTaskAction && (
+                        <ArrowUpRight size={12} className="trace-node-open-icon" aria-hidden="true" />
+                      )}
                     </div>
                     <strong>{rec.taskCode || 'Recorded'}</strong>
                     <span className="trace-node-sub">
@@ -493,12 +485,19 @@ export default function TraceabilityPanel({
                         : 'Unassigned'}
                     </span>
                     <span className="trace-node-time">{fmtDate(task?.acceptedAt || rec.createdAt)}</span>
-                  </div>
+                  </StageNodeCard>
 
-                  <div className={`trace-node ${hasIir ? 'is-done' : 'is-muted'}`}>
+                  <StageNodeCard
+                    className={hasIir ? 'is-done' : 'is-muted'}
+                    onClick={openIirAction}
+                    title={openIirAction ? `Open ${rec.iirNumber || docLabel} report` : undefined}
+                  >
                     <div className="trace-node-head">
                       <ClipboardCheck size={13} strokeWidth={2} aria-hidden="true" />
-                      <span>2. IIR</span>
+                      <span>2. {docLabel}</span>
+                      {openIirAction && (
+                        <ArrowUpRight size={12} className="trace-node-open-icon" aria-hidden="true" />
+                      )}
                     </div>
                     <strong>{rec.iirNumber || 'Pending Acceptance'}</strong>
                     <span className="trace-node-sub">
@@ -509,10 +508,10 @@ export default function TraceabilityPanel({
                     <span className="trace-node-time">
                       {fmtDate(rpt.inspectorCompletedAt || rpt.submittedForReviewAt || rpt.updatedAt)}
                     </span>
-                  </div>
+                  </StageNodeCard>
 
-                  <div
-                    className={`trace-node ${
+                  <StageNodeCard
+                    className={
                       hasNcr
                         ? ncr?.grnClosed
                           ? 'is-done'
@@ -520,11 +519,16 @@ export default function TraceabilityPanel({
                         : rec.grnClosed || task?.status === 'Complete'
                           ? 'is-done'
                           : 'is-muted'
-                    }`}
+                    }
+                    onClick={openNcrAction}
+                    title={openNcrAction ? `Open ${rec.ncrNumber} CAPA & Review` : undefined}
                   >
                     <div className="trace-node-head">
                       <FileWarning size={13} strokeWidth={2} aria-hidden="true" />
                       <span>3. NCR</span>
+                      {openNcrAction && (
+                        <ArrowUpRight size={12} className="trace-node-open-icon" aria-hidden="true" />
+                      )}
                     </div>
                     <strong>
                       {rec.ncrNumber || (hasIir && rec.rejectedQty === 0 ? 'None (0 Rej)' : 'No NCR')}
@@ -535,20 +539,33 @@ export default function TraceabilityPanel({
                         : 'Clean lot'}
                     </span>
                     <span className="trace-node-time">{fmtDate(ncr?.createdAt)}</span>
-                  </div>
+                  </StageNodeCard>
 
-                  <div
-                    className={`trace-node ${
+                  <StageNodeCard
+                    className={
                       rec.drnNumber
                         ? 'is-fail'
                         : hasDisposition || hasCapa
                           ? 'is-done'
                           : 'is-muted'
-                    }`}
+                    }
+                    onClick={openCapaDrnAction}
+                    title={
+                      openCapaDrnAction
+                        ? rec.drnNumber
+                          ? `Open ${rec.drnNumber} Review`
+                          : ncr
+                            ? `Open ${rec.ncrNumber} CAPA`
+                            : `Open ${rec.iirNumber || docLabel}`
+                        : undefined
+                    }
                   >
                     <div className="trace-node-head">
                       <ShieldCheck size={13} strokeWidth={2} aria-hidden="true" />
                       <span>4. CAPA / DRN</span>
+                      {openCapaDrnAction && (
+                        <ArrowUpRight size={12} className="trace-node-open-icon" aria-hidden="true" />
+                      )}
                     </div>
                     <strong>
                       {rec.drnNumber
@@ -572,12 +589,19 @@ export default function TraceabilityPanel({
                     <span className="trace-node-time">
                       {fmtDate(ncr?.capa?.addedAt || ncr?.reviewedAt)}
                     </span>
-                  </div>
+                  </StageNodeCard>
 
-                  <div className={`trace-node ${rec.grnClosed ? 'is-done' : 'is-warn'}`}>
+                  <StageNodeCard
+                    className={rec.grnClosed ? 'is-done' : 'is-warn'}
+                    onClick={openGrnAction}
+                    title={openGrnAction ? 'Open GRN Register' : undefined}
+                  >
                     <div className="trace-node-head">
                       <CheckCircle2 size={13} strokeWidth={2} aria-hidden="true" />
                       <span>5. GRN</span>
+                      {openGrnAction && (
+                        <ArrowUpRight size={12} className="trace-node-open-icon" aria-hidden="true" />
+                      )}
                     </div>
                     <strong>{rec.grnClosed ? 'GRN Closed' : 'GRN Open'}</strong>
                     <span className="trace-node-sub">
@@ -588,7 +612,7 @@ export default function TraceabilityPanel({
                         ? fmtDate(rec.grnClosedAt)
                         : ncr?.reviewedByName || rpt.reviewedByName || 'Awaiting sign-off'}
                     </span>
-                  </div>
+                  </StageNodeCard>
                 </div>
               </article>
             );

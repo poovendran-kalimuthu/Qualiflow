@@ -2,13 +2,14 @@ import { useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
 import { downloadDrnPdfReport } from '../utils/iirPdfReport.js';
-import { QualityRecordCard, QualityRecordDetailModal } from './QualityRecordCard.jsx';
+import { QualityRecordCard } from './QualityRecordCard.jsx';
 
 export default function DrnPanel({
   items = [],
   loading = false,
   onOpenLinkedIir,
   onOpenNcrRegister,
+  onOpenDrnReview,
 }) {
   const [search, setSearch] = useState('');
   const [openMenuId, setOpenMenuId] = useState('');
@@ -99,7 +100,7 @@ export default function DrnPanel({
               menuOpen={openMenuId === drn._id}
               onToggleMenu={(id) => setOpenMenuId((prev) => (prev === id ? '' : id))}
               onCloseMenu={() => setOpenMenuId('')}
-              onOpenDetail={(item) => setSelectedId(item._id)}
+              onOpenDetail={(item) => (onOpenDrnReview ? onOpenDrnReview(item) : setSelectedId(item._id))}
               onDownloadPrimaryPdf={downloadDrnPdfReport}
               onOpenLinkedIir={onOpenLinkedIir}
               onSwitchRegister={onOpenNcrRegister}
@@ -108,14 +109,6 @@ export default function DrnPanel({
         </div>
       )}
 
-      <QualityRecordDetailModal
-        mode="drn"
-        record={selectedRecord}
-        onClose={() => setSelectedId('')}
-        onDownloadPrimaryPdf={downloadDrnPdfReport}
-        onOpenLinkedIir={onOpenLinkedIir}
-        onSwitchRegister={onOpenNcrRegister}
-      />
     </section>
   );
 }

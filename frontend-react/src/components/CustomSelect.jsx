@@ -49,7 +49,8 @@ export function focusAdjacentField(fromElement, step = 1, options = {}) {
   if (nextIdx >= 0 && nextIdx < focusables.length) {
     const nextEl = focusables[nextIdx];
     requestAnimationFrame(() => {
-      nextEl.focus();
+      nextEl.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+      nextEl.focus({ preventScroll: true });
       if (typeof nextEl.select === 'function' && nextEl.tagName === 'INPUT') {
         nextEl.select();
       }
@@ -95,8 +96,12 @@ export function handleFormEnterAdvance(e, options = {}) {
     return;
   }
   const form = target.closest?.('form');
+  const closestSkip = target.closest?.('[data-enter-skip-optional]');
+  const skipOptional =
+    options.skipOptional ??
+    (closestSkip ? closestSkip.getAttribute('data-enter-skip-optional') === 'true' : false);
   const moved = focusAdjacentField(target, e.shiftKey ? -1 : 1, {
-    skipOptional: true,
+    skipOptional,
     fallbackToSubmit: Boolean(form),
     ...options,
   });
@@ -656,7 +661,7 @@ export default function CustomSelect({
                       }`.trim()}
                       onMouseDown={(e) => e.preventDefault()}
                       onMouseEnter={() => setActiveIndex(idx)}
-                      onClick={() => commitValue(opt.value, 0)}
+                      onClick={() => commitValue(opt.value, advanceOnEnter ? 1 : 0)}
                     >
                       <span className="custom-select-option-main">
                         {multiple && (
@@ -696,7 +701,12 @@ export default function CustomSelect({
                   <button
                     type="button"
                     className="custom-select-done-btn"
-                    onClick={() => closeMenu(true)}
+                    onClick={() => {
+                      closeMenu(true);
+                      if (advanceOnEnter) {
+                        focusAdjacentField(triggerRef.current, 1);
+                      }
+                    }}
                   >
                     Done
                   </button>

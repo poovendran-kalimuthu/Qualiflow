@@ -5,6 +5,11 @@ export const ROUTE_PATHS = {
   traceability: '/traceability',
   ncrs: '/ncrs',
   drns: '/drns',
+  iirs: '/iirs',
+  firs: '/firs',
+  virs: '/virs',
+  grns: '/grns',
+  dirs: '/dirs',
   users: '/users',
   rbac: '/users/roles',
   profile: '/account',
@@ -33,17 +38,31 @@ export function parseAppRoute(
 
   let section = 'default';
   let taskId = '';
+  let ncrId = '';
   const iirMatch = cleanPath.match(/^\/tasks\/([^/]+)\/iir$/);
+  const ncrReviewMatch = cleanPath.match(/^\/ncrs\/([^/]+)\/review$/);
+  const drnReviewMatch = cleanPath.match(/^\/drns\/([^/]+)\/review$/);
 
   if (cleanPath === '/login') section = 'login';
   else if (iirMatch) {
     section = 'task-iir';
     taskId = decodeURIComponent(iirMatch[1]);
+  } else if (ncrReviewMatch) {
+    section = 'ncr-review';
+    ncrId = decodeURIComponent(ncrReviewMatch[1]);
+  } else if (drnReviewMatch) {
+    section = 'drn-review';
+    ncrId = decodeURIComponent(drnReviewMatch[1]);
   } else if (cleanPath === '/tasks') section = 'tasks';
   else if (cleanPath === '/approvals') section = 'approvals';
   else if (cleanPath === '/traceability') section = 'traceability';
   else if (cleanPath === '/ncrs') section = 'ncrs';
   else if (cleanPath === '/drns') section = 'drns';
+  else if (cleanPath === '/iirs') section = 'iirs';
+  else if (cleanPath === '/firs') section = 'firs';
+  else if (cleanPath === '/virs') section = 'virs';
+  else if (cleanPath === '/grns') section = 'grns';
+  else if (cleanPath === '/dirs') section = 'dirs';
   else if (cleanPath === '/users') section = 'users';
   else if (cleanPath === '/users/roles' || cleanPath === '/rbac') section = 'rbac';
   else if (cleanPath === '/account' || cleanPath === '/profile') section = 'profile';
@@ -59,12 +78,13 @@ export function parseAppRoute(
 
   const query = params.get('q') || '';
 
-  return { section, taskId, taskCategory, userRole, userPage, query };
+  return { section, taskId, ncrId, taskCategory, userRole, userPage, query };
 }
 
 export function buildAppUrl({
   section,
   taskId = '',
+  ncrId = '',
   taskCategory = '',
   userRole = '',
   userPage = 1,
@@ -72,6 +92,12 @@ export function buildAppUrl({
 }) {
   if (section === 'task-iir' && taskId) {
     return `/tasks/${encodeURIComponent(taskId)}/iir`;
+  }
+  if (section === 'ncr-review' && ncrId) {
+    return `/ncrs/${encodeURIComponent(ncrId)}/review`;
+  }
+  if (section === 'drn-review' && ncrId) {
+    return `/drns/${encodeURIComponent(ncrId)}/review`;
   }
 
   const basePath = ROUTE_PATHS[section] || ROUTE_PATHS.tasks;
@@ -112,8 +138,22 @@ export function getPageTitle(section, taskCategory = '') {
       return 'Traceability — ikin QMS';
     case 'ncrs':
       return 'NCR Register — ikin QMS';
+    case 'ncr-review':
+      return 'NCR CAPA & Review — ikin QMS';
     case 'drns':
       return 'DRN Register — ikin QMS';
+    case 'drn-review':
+      return 'DRN Review — ikin QMS';
+    case 'iirs':
+      return 'IIR Register — ikin QMS';
+    case 'firs':
+      return 'FIR Register — ikin QMS';
+    case 'virs':
+      return 'VIR Register — ikin QMS';
+    case 'grns':
+      return 'GRN Register — ikin QMS';
+    case 'dirs':
+      return 'Daily Work Log (DIR) — ikin QMS';
     case 'users':
       return 'User Management — ikin QMS';
     case 'rbac':

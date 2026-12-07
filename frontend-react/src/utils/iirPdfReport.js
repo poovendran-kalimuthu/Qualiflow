@@ -2,20 +2,25 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { IKIN_LOGO_DATA_URI } from './brandLogo.js';
 import { getSavedCapaActivities } from './capaHelpers.js';
+import { getConditionalApprovalSummary } from './conditionalApprovalHelpers.js';
 
 const PAGE_W = 210;
 const PAGE_H = 297;
-const MARGIN = 14;
-const CONTENT_W = PAGE_W - MARGIN * 2; // 182mm
+const MARGIN = 12;
+const CONTENT_W = PAGE_W - MARGIN * 2; // 186mm edge-to-edge ruled frame
 const BOTTOM_LIMIT = PAGE_H - 16;
 
 const COLORS = {
   ink: [15, 23, 42],
   slate700: [51, 65, 85],
   slate500: [100, 116, 139],
+  frame: [51, 65, 85],
+  frameDark: [30, 41, 59],
+  navyBrand: [12, 74, 110],
+  purpleTitle: [88, 28, 135],
   teal: [14, 116, 144],
-  border: [203, 213, 225],
-  borderSoft: [226, 232, 240],
+  stoneBanner: [226, 221, 202],
+  stoneDark: [212, 206, 184],
   surface: [248, 250, 252],
   headBg: [241, 245, 249],
   white: [255, 255, 255],
@@ -92,6 +97,20 @@ function formatDateTime(val) {
   const hh = String(dt.getHours()).padStart(2, '0');
   const mm = String(dt.getMinutes()).padStart(2, '0');
   return `${dd} ${mmm} ${yyyy}, ${hh}:${mm}`;
+}
+
+function formatShortDate(val) {
+  if (!val) return '-';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(val).trim())) {
+    const [y, m, d] = String(val).trim().split('-');
+    return `${d}/${m}/${y}`;
+  }
+  const dt = new Date(val);
+  if (Number.isNaN(dt.getTime())) return pdfText(val) || '-';
+  return `${String(dt.getDate()).padStart(2, '0')}/${String(dt.getMonth() + 1).padStart(
+    2,
+    '0'
+  )}/${dt.getFullYear()}`;
 }
 
 function computeRowSummary(row, defaultCount = 1) {
@@ -173,9 +192,9 @@ function getTonePalette(tone) {
   }
   return {
     bg: COLORS.surface,
-    border: COLORS.border,
+    border: COLORS.frame,
     text: COLORS.ink,
-    accent: COLORS.ink,
+    accent: COLORS.navyBrand,
   };
 }
 
@@ -189,161 +208,222 @@ function ensureSpace(doc, y, neededHeight) {
   if (y + neededHeight > BOTTOM_LIMIT) {
     doc.addPage();
     doc.setFont(FONT, 'normal');
-    return 15;
+    return 14;
   }
   return y;
 }
 
-function drawDocumentHeader(
+/**
+ * Controlled Engineering QMS Header + Shaded Banner Bar (inspired by formal ISO/QMS inspection sheets)
+ */
+function drawControlledQmsHeader(
   doc,
-  { kicker, title, subtitle, refLabel, refValue, statusText, statusTone }
+  {
+    bannerTitle,
+    titleLine,
+    subTitleLine,
+    formatNo,
+    docRef,
+    reportDate,
+    statusText,
+    statusTone,
+  }
 ) {
-  const topY = 12;
+  const topY = 10;
+  const logoColW = 20;
+  const rightColW = 66;
+  const midColW = CONTENT_W - logoColW - rightColW; // 100mm
+  const hdrH = 19.5;
 
-  // Crisp top brand bar
-  doc.setFillColor(...COLORS.ink);
-  doc.rect(MARGIN, topY, CONTENT_W, 1.3, 'F');
+  // Row 1: Outer controlled document table frame (3 columns, right column split into 3 ruled rows)
+  doc.setDrawColor(...COLORS.frameDark);
+  doc.setLineWidth(0.32);
 
-  const boxW = 62;
-  const gap = 6;
-  const logoSize = 14.5;
-  const logoGap = 4;
-  const textX = MARGIN + logoSize + logoGap;
-  const leftW = CONTENT_W - boxW - gap - logoSize - logoGap;
-  const boxX = MARGIN + CONTENT_W - boxW;
-  const headerTop = topY + 4.5;
-
-  // Brand logo
+  // Left logo box
+  doc.setFillColor(...COLORS.white);
+  doc.rect(MARGIN, topY, logoColW, hdrH, 'FD');
   try {
-    doc.addImage(IKIN_LOGO_DATA_URI, 'PNG', MARGIN, headerTop + 1.5, logoSize, logoSize);
+    doc.addImage(IKIN_LOGO_DATA_URI, 'PNG', MARGIN + 3.2, topY + 2.8, 13.6, 13.6);
   } catch {
-    // Non-fatal fallback if image decode fails
+    doc.setFont(FONT, 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(...COLORS.navyBrand);
+    doc.text('IKIN', MARGIN + logoColW / 2, topY + 11, { align: 'center' });
   }
 
-  // Left: Kicker + Title + Subtitle
-  doc.setFont(FONT, 'bold');
-  doc.setFontSize(7.8);
-  doc.setTextColor(...COLORS.teal);
-  doc.text(pdfText(kicker).toUpperCase(), textX, headerTop + 2.8);
-
-  doc.setFont(FONT, 'bold');
-  doc.setFontSize(14);
-  doc.setTextColor(...COLORS.ink);
-  const titleLines = doc.splitTextToSize(pdfText(title), leftW);
-  doc.text(titleLines, textX, headerTop + 8.6);
-
-  const subY = headerTop + 8.6 + titleLines.length * 5.4;
-  doc.setFont(FONT, 'normal');
-  doc.setFontSize(8.3);
-  doc.setTextColor(...COLORS.slate500);
-  const subLines = doc.splitTextToSize(pdfText(subtitle), leftW);
-  doc.text(subLines, textX, subY);
-
-  const leftBottom = Math.max(headerTop + 1.5 + logoSize, subY + Math.max(0, subLines.length - 1) * 4 + 1.5);
-
-  // Right: Reference Card with top accent line
-  const tonePalette = getTonePalette(statusTone);
-  const boxH = 23.5;
-
-  doc.setFillColor(...COLORS.surface);
-  doc.setDrawColor(...COLORS.border);
-  doc.setLineWidth(0.3);
-  doc.rect(boxX, headerTop, boxW, boxH, 'FD');
-
-  doc.setFillColor(...tonePalette.accent);
-  doc.rect(boxX, headerTop, boxW, 1.2, 'F');
-
-  doc.setFont(FONT, 'bold');
-  doc.setFontSize(6.8);
-  doc.setTextColor(...COLORS.slate500);
-  doc.text(pdfText(refLabel).toUpperCase(), boxX + 4, headerTop + 5.8);
-
-  const cleanRef = pdfText(refValue);
-  doc.setFont(FONT, 'bold');
-  let refSize = 11;
-  doc.setFontSize(refSize);
-  while (doc.getTextWidth(cleanRef) > boxW - 8 && refSize > 8) {
-    refSize -= 0.5;
-    doc.setFontSize(refSize);
-  }
-  doc.setTextColor(...COLORS.ink);
-  doc.text(cleanRef, boxX + 4, headerTop + 12);
-
-  // Status badge inside reference card
-  const pillLabel = pdfText(statusText).toUpperCase();
-  doc.setFont(FONT, 'bold');
-  doc.setFontSize(6.8);
-  const pillW = Math.min(boxW - 8, doc.getTextWidth(pillLabel) + 6);
-  const pillX = boxX + 4;
-  const pillY = headerTop + 15.2;
-
-  doc.setFillColor(...tonePalette.bg);
-  doc.setDrawColor(...tonePalette.border);
-  doc.setLineWidth(0.25);
-  doc.rect(pillX, pillY, pillW, 5.2, 'FD');
-  doc.setTextColor(...tonePalette.text);
-  doc.text(pillLabel, pillX + pillW / 2, pillY + 3.6, { align: 'center' });
-
-  const dividerY = Math.max(leftBottom, headerTop + boxH) + 4;
-  doc.setDrawColor(...COLORS.borderSoft);
-  doc.setLineWidth(0.35);
-  doc.line(MARGIN, dividerY, MARGIN + CONTENT_W, dividerY);
-
-  return dividerY + 5;
-}
-
-function drawSectionHeading(doc, y, numberText, label) {
-  y = ensureSpace(doc, y, 22);
+  // Middle company + system + title box
+  const midX = MARGIN + logoColW;
+  doc.setFillColor(...COLORS.white);
+  doc.rect(midX, topY, midColW, hdrH, 'FD');
 
   doc.setFont(FONT, 'bold');
   doc.setFontSize(8.5);
+  doc.setTextColor(...COLORS.navyBrand);
+  doc.text('SECTORQUBE TECHNOLABS PVT. LTD.', midX + 3, topY + 4.8);
+
+  doc.setFont(FONT, 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(...COLORS.slate700);
+  doc.text('QUALITY CONTROL & ASSURANCE DEPARTMENT  |  IKIN QMS', midX + 3, topY + 9.2);
+
+  doc.setFont(FONT, 'bold');
+  doc.setFontSize(8.2);
+  doc.setTextColor(...COLORS.purpleTitle);
+  const titleText = pdfText(`Title: ${titleLine}`);
+  const fittedTitle = doc.splitTextToSize(titleText, midColW - 6);
+  doc.text(fittedTitle[0] || titleText, midX + 3, topY + 15.6);
+
+  // Right subdivided control box (3 equal rows: 6.5mm each)
+  const rightX = midX + midColW;
+  const subRowH = hdrH / 3;
+  const tonePalette = getTonePalette(statusTone);
+
+  // Subrow 1: Quality Management System
+  doc.setFillColor(...COLORS.white);
+  doc.rect(rightX, topY, rightColW, subRowH, 'FD');
+  doc.setFont(FONT, 'bolditalic');
+  doc.setFontSize(8.1);
   doc.setTextColor(...COLORS.teal);
-  doc.text(pdfText(numberText), MARGIN, y + 3.4);
+  doc.text('Quality Management System', rightX + 2.5, topY + 4.4);
 
-  const numW = doc.getTextWidth(pdfText(numberText));
+  // Subrow 2: Doc / Ref Number
+  const row2Y = topY + subRowH;
+  doc.setFillColor(...COLORS.surface);
+  doc.rect(rightX, row2Y, rightColW, subRowH, 'FD');
+  doc.setFont(FONT, 'bold');
+  const docNoStr = pdfText(`Doc. No.: ${docRef}`);
+  let docNoSize = 7.6;
+  doc.setFontSize(docNoSize);
+  while (doc.getTextWidth(docNoStr) > rightColW - 5 && docNoSize > 6) {
+    docNoSize -= 0.3;
+    doc.setFontSize(docNoSize);
+  }
+  doc.setTextColor(...COLORS.navyBrand);
+  doc.text(docNoStr, rightX + 2.5, row2Y + 4.4);
+
+  // Subrow 3: Revision + Status
+  const row3Y = topY + subRowH * 2;
+  doc.setFillColor(...COLORS.white);
+  doc.rect(rightX, row3Y, rightColW, subRowH, 'FD');
+  doc.setFont(FONT, 'bold');
+  doc.setFontSize(7.1);
   doc.setTextColor(...COLORS.ink);
-  doc.text(pdfText(label).toUpperCase(), MARGIN + numW + 2.5, y + 3.4);
+  const datePart = pdfText(`Date: ${formatShortDate(reportDate)}`);
+  doc.text(datePart, rightX + 2.5, row3Y + 4.4);
+  const maxStatusW = rightColW - doc.getTextWidth(datePart) - 6.5;
+  const statusStr = pdfText(statusText).toUpperCase();
+  let stSize = 6.9;
+  doc.setFontSize(stSize);
+  while (doc.getTextWidth(statusStr) > maxStatusW && stSize > 5.4) {
+    stSize -= 0.3;
+    doc.setFontSize(stSize);
+  }
+  doc.setTextColor(...tonePalette.text);
+  doc.text(statusStr, rightX + rightColW - 2.5, row3Y + 4.4, {
+    align: 'right',
+  });
 
-  doc.setDrawColor(...COLORS.borderSoft);
-  doc.setLineWidth(0.3);
-  doc.line(MARGIN, y + 5, MARGIN + CONTENT_W, y + 5);
+  // Row 2: Warm Stone Shaded Title Banner (exact QMS sheet banner style)
+  const bannerY = topY + hdrH + 2.2;
+  const bannerH = 9.5;
 
-  return y + 7.5;
+  doc.setFillColor(...COLORS.stoneBanner);
+  doc.setDrawColor(...COLORS.frameDark);
+  doc.setLineWidth(0.32);
+  doc.rect(MARGIN, bannerY, CONTENT_W, bannerH, 'FD');
+
+  // Left emblem cell inside stone banner
+  doc.setFillColor(...COLORS.stoneDark);
+  doc.rect(MARGIN, bannerY, logoColW, bannerH, 'FD');
+  doc.setFont(FONT, 'bold');
+  doc.setFontSize(8.8);
+  doc.setTextColor(...COLORS.ink);
+  doc.text(pdfText(formatNo || 'QMS'), MARGIN + logoColW / 2, bannerY + 6.2, { align: 'center' });
+
+  // Main centered banner heading
+  doc.setFont(FONT, 'bold');
+  doc.setFontSize(12);
+  doc.setTextColor(...COLORS.ink);
+  doc.text(pdfText(bannerTitle), midX + (CONTENT_W - logoColW) / 2, bannerY + 6.3, {
+    align: 'center',
+  });
+
+  // Row 3: Thin white ruled sub-strip for Subject & Subtitle
+  const subStripY = bannerY + bannerH;
+  const subStripH = 5.6;
+  doc.setFillColor(...COLORS.white);
+  doc.setDrawColor(...COLORS.frameDark);
+  doc.setLineWidth(0.28);
+  doc.rect(MARGIN, subStripY, CONTENT_W, subStripH, 'FD');
+
+  doc.setFont(FONT, 'bold');
+  doc.setFontSize(7.4);
+  doc.setTextColor(...COLORS.slate700);
+  doc.text(pdfText(subTitleLine), MARGIN + 2.8, subStripY + 3.9);
+
+  doc.setFont(FONT, 'bold');
+  doc.setFontSize(7.4);
+  doc.setTextColor(...COLORS.slate500);
+  doc.text(pdfText(`Format Ref: ${formatNo}`), MARGIN + CONTENT_W - 2.8, subStripY + 3.9, {
+    align: 'right',
+  });
+
+  return subStripY + subStripH + 2.5;
 }
 
-function drawMetadataLedger(doc, startY, pairs) {
+function drawSectionBanner(doc, y, numberText, label) {
+  y = ensureSpace(doc, y, 16);
+  const barH = 6.4;
+
+  doc.setFillColor(...COLORS.headBg);
+  doc.setDrawColor(...COLORS.frameDark);
+  doc.setLineWidth(0.28);
+  doc.rect(MARGIN, y, CONTENT_W, barH, 'FD');
+
+  doc.setFillColor(...COLORS.navyBrand);
+  doc.rect(MARGIN, y, 2, barH, 'F');
+
+  doc.setFont(FONT, 'bold');
+  doc.setFontSize(8.1);
+  doc.setTextColor(...COLORS.ink);
+  doc.text(`${pdfText(numberText)} ${pdfText(label).toUpperCase()}`, MARGIN + 4.5, y + 4.4);
+
+  return y + barH;
+}
+
+function drawMetadataFormGrid(doc, startY, pairs) {
   const body = [];
   for (let i = 0; i < pairs.length; i += 2) {
     const [k1, v1] = pairs[i] || ['', ''];
     const [k2, v2] = pairs[i + 1] || ['', ''];
     body.push([
-      pdfText(k1),
+      `${pdfText(k1)}:`,
       pdfText(v1) || '-',
-      k2 ? pdfText(k2) : '',
+      k2 ? `${pdfText(k2)}:` : '',
       k2 ? pdfText(v2) || '-' : '',
     ]);
   }
 
   autoTable(doc, {
     startY,
-    margin: { left: MARGIN, right: MARGIN, bottom: 19 },
+    margin: { left: MARGIN, right: MARGIN, bottom: 18 },
     tableWidth: CONTENT_W,
     theme: 'grid',
     body,
     styles: {
       font: FONT,
-      fontSize: 8.1,
-      cellPadding: { top: 2, right: 2.8, bottom: 2, left: 2.8 },
-      lineColor: COLORS.borderSoft,
-      lineWidth: 0.25,
+      fontSize: 8,
+      cellPadding: { top: 2.1, right: 2.6, bottom: 2.1, left: 2.6 },
+      lineColor: COLORS.frame,
+      lineWidth: 0.26,
       valign: 'middle',
       overflow: 'linebreak',
     },
     columnStyles: {
       0: {
-        cellWidth: 31,
+        cellWidth: 33,
         fillColor: COLORS.surface,
-        textColor: COLORS.slate700,
+        textColor: COLORS.ink,
         fontStyle: 'bold',
         fontSize: 7.6,
       },
@@ -354,9 +434,9 @@ function drawMetadataLedger(doc, startY, pairs) {
         fontStyle: 'normal',
       },
       2: {
-        cellWidth: 31,
+        cellWidth: 33,
         fillColor: COLORS.surface,
-        textColor: COLORS.slate700,
+        textColor: COLORS.ink,
         fontStyle: 'bold',
         fontSize: 7.6,
       },
@@ -369,79 +449,106 @@ function drawMetadataLedger(doc, startY, pairs) {
     },
   });
 
-  return (doc.lastAutoTable?.finalY || startY) + 4.5;
+  return (doc.lastAutoTable?.finalY || startY) + 2.5;
 }
 
-function drawKpiStrip(doc, y, cards) {
-  const cardH = 15.5;
-  y = ensureSpace(doc, y, cardH + 4);
-  const gap = 3;
+function drawQuantityRuledStrip(doc, startY, cards) {
   const count = cards.length;
-  const cardW = (CONTENT_W - gap * (count - 1)) / count;
+  const colW = CONTENT_W / count;
+  const head = [cards.map((c) => pdfText(c.label).toUpperCase())];
+  const body = [cards.map((c) => pdfText(c.value))];
 
-  cards.forEach((card, idx) => {
-    const x = MARGIN + idx * (cardW + gap);
-    const palette = getTonePalette(card.tone);
-
-    doc.setFillColor(...COLORS.white);
-    doc.setDrawColor(...COLORS.border);
-    doc.setLineWidth(0.3);
-    doc.rect(x, y, cardW, cardH, 'FD');
-
-    // Clean top color rule instead of heavy tinted block
-    doc.setFillColor(...palette.accent);
-    doc.rect(x, y, cardW, 1.2, 'F');
-
-    doc.setFont(FONT, 'bold');
-    doc.setFontSize(6.7);
-    doc.setTextColor(...COLORS.slate500);
-    doc.text(pdfText(card.label).toUpperCase(), x + 3.2, y + 5.6);
-
-    doc.setFont(FONT, 'bold');
-    doc.setFontSize(11.5);
-    doc.setTextColor(...palette.text);
-    doc.text(pdfText(card.value), x + 3.2, y + 12.2);
+  const columnStyles = {};
+  cards.forEach((_, idx) => {
+    columnStyles[idx] = { cellWidth: colW, halign: 'center' };
   });
 
-  return y + cardH + 4.5;
+  autoTable(doc, {
+    startY,
+    margin: { left: MARGIN, right: MARGIN, bottom: 18 },
+    tableWidth: CONTENT_W,
+    theme: 'grid',
+    head,
+    body,
+    headStyles: {
+      font: FONT,
+      fillColor: COLORS.surface,
+      textColor: COLORS.slate700,
+      fontStyle: 'bold',
+      fontSize: 7,
+      halign: 'center',
+      cellPadding: { top: 1.8, right: 2, bottom: 1.8, left: 2 },
+      lineColor: COLORS.frame,
+      lineWidth: 0.26,
+    },
+    bodyStyles: {
+      font: FONT,
+      fontStyle: 'bold',
+      fontSize: 10.5,
+      halign: 'center',
+      cellPadding: { top: 2.5, right: 2, bottom: 2.5, left: 2 },
+      lineColor: COLORS.frame,
+      lineWidth: 0.26,
+    },
+    columnStyles,
+    didParseCell(data) {
+      if (data.section !== 'body') return;
+      const tone = cards[data.column.index]?.tone;
+      const palette = getTonePalette(tone);
+      if (tone === 'pass' || tone === 'fail' || tone === 'warn') {
+        data.cell.styles.fillColor = palette.bg;
+        data.cell.styles.textColor = palette.text;
+      } else {
+        data.cell.styles.fillColor = COLORS.white;
+        data.cell.styles.textColor = COLORS.ink;
+      }
+    },
+  });
+
+  return (doc.lastAutoTable?.finalY || startY) + 3;
 }
 
-function drawSignatureBoxes(doc, y, leftSign, rightSign) {
-  const boxH = 21.5;
-  y = ensureSpace(doc, y, boxH + 3);
-  const gap = 5;
-  const boxW = (CONTENT_W - gap) / 2;
-
-  [
-    { x: MARGIN, ...leftSign },
-    { x: MARGIN + boxW + gap, ...rightSign },
-  ].forEach((box) => {
-    doc.setFillColor(...COLORS.white);
-    doc.setDrawColor(...COLORS.border);
-    doc.setLineWidth(0.3);
-    doc.rect(box.x, y, boxW, boxH, 'FD');
-
-    doc.setFillColor(...COLORS.headBg);
-    doc.rect(box.x, y, boxW, 5.8, 'FD');
-
-    doc.setFont(FONT, 'bold');
-    doc.setFontSize(6.8);
-    doc.setTextColor(...COLORS.slate700);
-    doc.text(pdfText(box.role).toUpperCase(), box.x + 3.5, y + 4);
-
-    doc.setFont(FONT, 'bold');
-    doc.setFontSize(9.5);
-    doc.setTextColor(...COLORS.ink);
-    const nameLines = doc.splitTextToSize(pdfText(box.name), boxW - 7);
-    doc.text(nameLines[0] || '-', box.x + 3.5, y + 12);
-
-    doc.setFont(FONT, 'normal');
-    doc.setFontSize(7.5);
-    doc.setTextColor(...COLORS.slate500);
-    doc.text(pdfText(box.time), box.x + 3.5, y + 17.5);
+function drawSignatureGrid(doc, startY, leftSign, rightSign) {
+  autoTable(doc, {
+    startY,
+    margin: { left: MARGIN, right: MARGIN, bottom: 18 },
+    tableWidth: CONTENT_W,
+    theme: 'grid',
+    head: [[pdfText(leftSign.role).toUpperCase(), pdfText(rightSign.role).toUpperCase()]],
+    body: [
+      [
+        `Name: ${pdfText(leftSign.name)}\nStatus: ${pdfText(leftSign.signLabel || 'Signed / Submitted')}\nDate & Time: ${pdfText(leftSign.time)}`,
+        `Name: ${pdfText(rightSign.name)}\nStatus: ${pdfText(rightSign.signLabel || 'Authorized Signatory')}\nDate & Time: ${pdfText(rightSign.time)}`,
+      ],
+    ],
+    headStyles: {
+      font: FONT,
+      fillColor: COLORS.headBg,
+      textColor: COLORS.ink,
+      fontStyle: 'bold',
+      fontSize: 7.4,
+      cellPadding: { top: 2, right: 3, bottom: 2, left: 3 },
+      lineColor: COLORS.frameDark,
+      lineWidth: 0.28,
+    },
+    bodyStyles: {
+      font: FONT,
+      fillColor: COLORS.white,
+      textColor: COLORS.ink,
+      fontSize: 8.2,
+      minCellHeight: 16,
+      valign: 'middle',
+      cellPadding: { top: 2.6, right: 3, bottom: 2.6, left: 3 },
+      lineColor: COLORS.frameDark,
+      lineWidth: 0.28,
+    },
+    columnStyles: {
+      0: { cellWidth: CONTENT_W / 2 },
+      1: { cellWidth: CONTENT_W / 2 },
+    },
   });
 
-  return y + boxH + 3;
+  return (doc.lastAutoTable?.finalY || startY) + 2;
 }
 
 function addPageFooters(doc, recordLabel) {
@@ -451,15 +558,15 @@ function addPageFooters(doc, recordLabel) {
   for (let p = 1; p <= totalPages; p += 1) {
     doc.setPage(p);
     const footY = PAGE_H - 9;
-    doc.setDrawColor(...COLORS.borderSoft);
-    doc.setLineWidth(0.3);
+    doc.setDrawColor(...COLORS.frame);
+    doc.setLineWidth(0.28);
     doc.line(MARGIN, footY - 4, MARGIN + CONTENT_W, footY - 4);
 
     doc.setFont(FONT, 'normal');
-    doc.setFontSize(7.5);
+    doc.setFontSize(7.4);
     doc.setTextColor(...COLORS.slate500);
     doc.text(
-      `ikin QMS  |  ${pdfText(recordLabel)}  |  Generated ${stamp}`,
+      `Sectorqube Technolabs Pvt. Ltd.  |  ikin QMS  |  ${pdfText(recordLabel)}  |  Generated ${stamp}`,
       MARGIN,
       footY
     );
@@ -467,25 +574,25 @@ function addPageFooters(doc, recordLabel) {
   }
 }
 
-const CLEAN_HEAD_STYLE = {
+const RULED_HEAD_STYLE = {
   font: FONT,
   fillColor: COLORS.headBg,
   textColor: COLORS.ink,
   fontStyle: 'bold',
-  fontSize: 7.8,
-  cellPadding: { top: 2.6, right: 2.6, bottom: 2.6, left: 2.6 },
-  lineColor: COLORS.border,
-  lineWidth: 0.25,
+  fontSize: 7.7,
+  cellPadding: { top: 2.4, right: 2.4, bottom: 2.4, left: 2.4 },
+  lineColor: COLORS.frame,
+  lineWidth: 0.26,
   valign: 'middle',
 };
 
-const CLEAN_BODY_STYLE = {
+const RULED_BODY_STYLE = {
   font: FONT,
-  fontSize: 8,
-  cellPadding: { top: 2.6, right: 2.6, bottom: 2.6, left: 2.6 },
+  fontSize: 7.9,
+  cellPadding: { top: 2.4, right: 2.4, bottom: 2.4, left: 2.4 },
   textColor: COLORS.ink,
-  lineColor: COLORS.borderSoft,
-  lineWidth: 0.25,
+  lineColor: COLORS.frame,
+  lineWidth: 0.26,
   valign: 'top',
   overflow: 'linebreak',
 };
@@ -493,9 +600,10 @@ const CLEAN_BODY_STYLE = {
 function drawRejectionsTable(doc, startY, rejections, emptyText) {
   autoTable(doc, {
     startY,
-    margin: { left: MARGIN, right: MARGIN, bottom: 19 },
+    margin: { left: MARGIN, right: MARGIN, bottom: 18 },
     tableWidth: CONTENT_W,
     theme: 'grid',
+    showHead: 'everyPage',
     head: [['#', 'Rejected Qty', 'Reason for Rejection', 'Observed Measurement']],
     body:
       Array.isArray(rejections) && rejections.length > 0
@@ -506,17 +614,17 @@ function drawRejectionsTable(doc, startY, rejections, emptyText) {
             pdfText(r.observedMeasurement || '-'),
           ])
         : [['-', '-', emptyText, '-']],
-    headStyles: CLEAN_HEAD_STYLE,
-    styles: CLEAN_BODY_STYLE,
+    headStyles: RULED_HEAD_STYLE,
+    styles: RULED_BODY_STYLE,
     alternateRowStyles: { fillColor: COLORS.surface },
     columnStyles: {
-      0: { cellWidth: 10, halign: 'center', textColor: COLORS.slate500 },
+      0: { cellWidth: 10, halign: 'center', textColor: COLORS.slate700, fontStyle: 'bold' },
       1: { cellWidth: 26, halign: 'center', fontStyle: 'bold', textColor: COLORS.failText },
-      2: { cellWidth: 88 },
+      2: { cellWidth: 92 },
       3: { cellWidth: 58 },
     },
   });
-  return (doc.lastAutoTable?.finalY || startY) + 4.5;
+  return (doc.lastAutoTable?.finalY || startY) + 3;
 }
 
 function drawCapaTable(doc, startY, record) {
@@ -525,9 +633,10 @@ function drawCapaTable(doc, startY, record) {
 
   autoTable(doc, {
     startY,
-    margin: { left: MARGIN, right: MARGIN, bottom: 17 },
+    margin: { left: MARGIN, right: MARGIN, bottom: 18 },
     tableWidth: CONTENT_W,
     theme: 'grid',
+    showHead: 'everyPage',
     head: [
       hasLinks
         ? ['#', 'Rejection / Scope', 'Root Cause', 'Corrective Action', 'Preventive Action']
@@ -552,44 +661,101 @@ function drawCapaTable(doc, startY, record) {
                 ]
           )
         : [hasLinks ? ['-', '-', '-', '-', '-'] : ['-', '-', '-', '-']],
-    headStyles: CLEAN_HEAD_STYLE,
-    styles: CLEAN_BODY_STYLE,
+    headStyles: RULED_HEAD_STYLE,
+    styles: RULED_BODY_STYLE,
     bodyStyles: { minCellHeight: 11.5 },
     columnStyles: hasLinks
       ? {
-          0: { cellWidth: 9, halign: 'center', textColor: COLORS.slate500 },
-          1: { cellWidth: 35 },
+          0: { cellWidth: 10, halign: 'center', textColor: COLORS.slate700, fontStyle: 'bold' },
+          1: { cellWidth: 36 },
           2: { cellWidth: 46 },
           3: { cellWidth: 48 },
-          4: { cellWidth: 44 },
+          4: { cellWidth: 46 },
         }
       : {
-          0: { cellWidth: 9, halign: 'center', textColor: COLORS.slate500 },
-          1: { cellWidth: 57 },
+          0: { cellWidth: 10, halign: 'center', textColor: COLORS.slate700, fontStyle: 'bold' },
+          1: { cellWidth: 58 },
           2: { cellWidth: 60 },
-          3: { cellWidth: 56 },
+          3: { cellWidth: 58 },
         },
   });
-  return (doc.lastAutoTable?.finalY || startY) + 4.5;
+  return (doc.lastAutoTable?.finalY || startY) + 3;
 }
 
 function drawTwoColumnNotesTable(doc, startY, leftHeading, rightHeading, leftText, rightText) {
   autoTable(doc, {
     startY,
-    margin: { left: MARGIN, right: MARGIN, bottom: 17 },
+    margin: { left: MARGIN, right: MARGIN, bottom: 18 },
     tableWidth: CONTENT_W,
     theme: 'grid',
     head: [[leftHeading, rightHeading]],
     body: [[pdfText(leftText), pdfText(rightText)]],
-    headStyles: CLEAN_HEAD_STYLE,
-    styles: CLEAN_BODY_STYLE,
-    bodyStyles: { minCellHeight: 11.5 },
+    headStyles: RULED_HEAD_STYLE,
+    styles: RULED_BODY_STYLE,
+    bodyStyles: { minCellHeight: 13 },
     columnStyles: {
       0: { cellWidth: CONTENT_W / 2 },
       1: { cellWidth: CONTENT_W / 2 },
     },
   });
-  return (doc.lastAutoTable?.finalY || startY) + 4.5;
+  return (doc.lastAutoTable?.finalY || startY) + 2.5;
+}
+
+function drawConditionalApprovalSection(doc, startY, condSummary, sectionNumberLabel, context = 'iir') {
+  if (!condSummary?.hasConditionalApproval) return startY;
+  let y = drawSectionBanner(
+    doc,
+    startY,
+    sectionNumberLabel,
+    context === 'iir'
+      ? `QC Manager Conditional Approval (From ${condSummary.ncrNumber || 'NCR'})`
+      : 'QC Manager Conditional Approval (Updated in IIR & NCR)'
+  );
+  y = drawQuantityRuledStrip(doc, y, [
+    { label: 'Inspector Accepted', value: condSummary.inspectorAcceptedQty, tone: 'neutral' },
+    { label: 'Inspector Rejected', value: condSummary.inspectorRejectedQty, tone: 'warn' },
+    {
+      label: 'Conditionally Approved',
+      value: `+${condSummary.conditionallyApprovedQty}`,
+      tone: 'pass',
+    },
+    { label: 'Updated Accepted', value: condSummary.finalAcceptedQty, tone: 'pass' },
+    {
+      label: 'Remaining Rejected',
+      value: condSummary.remainingRejectedQty,
+      tone: condSummary.remainingRejectedQty > 0 ? 'fail' : 'neutral',
+    },
+  ]);
+
+  if (Array.isArray(condSummary.approvals) && condSummary.approvals.length > 0) {
+    autoTable(doc, {
+      startY: y,
+      margin: { left: MARGIN, right: MARGIN, bottom: 18 },
+      tableWidth: CONTENT_W,
+      theme: 'grid',
+      showHead: 'everyPage',
+      head: [['#', 'Cond. Qty', 'Approved By (QC Manager)', 'Date / Time', 'Approval Condition / Notes']],
+      body: condSummary.approvals.map((entry, idx) => [
+        String(idx + 1).padStart(2, '0'),
+        `+${entry.qty ?? 0} pcs`,
+        pdfText(entry.approvedByName || 'QC Manager'),
+        entry.approvedAt ? formatDateTime(entry.approvedAt) : '-',
+        pdfText(entry.notes || 'Conditionally approved and reflected in IIR & NCR.'),
+      ]),
+      headStyles: RULED_HEAD_STYLE,
+      styles: RULED_BODY_STYLE,
+      columnStyles: {
+        0: { cellWidth: 10, halign: 'center', fontStyle: 'bold', textColor: COLORS.slate700 },
+        1: { cellWidth: 24, halign: 'center', fontStyle: 'bold', textColor: COLORS.passText },
+        2: { cellWidth: 42 },
+        3: { cellWidth: 36 },
+        4: { cellWidth: 74 },
+      },
+    });
+    y = (doc.lastAutoTable?.finalY || y) + 3;
+  }
+
+  return y;
 }
 
 export function downloadIirPdfReport(task, overrides = null) {
@@ -618,9 +784,9 @@ export function downloadIirPdfReport(task, overrides = null) {
     task.status === 'Complete'
       ? savedReport.grnClosed
         ? 'Approved & GRN Closed'
-        : 'Approved & Completed'
+        : 'Approved'
       : task.status === 'Review'
-        ? 'In QC Manager Review'
+        ? 'In Review'
         : task.status || 'In Progress';
   const statusTone =
     task.status === 'Complete' ? 'pass' : task.status === 'Review' ? 'warn' : 'neutral';
@@ -636,37 +802,46 @@ export function downloadIirPdfReport(task, overrides = null) {
       ? 'Final / Device Inspection Report'
       : docCode === 'VIR'
         ? 'Vendor-line Inspection Report'
-        : 'Incoming Inspection Report';
+        : 'Inward Material Inspection Report';
 
   const doc = createReportDoc();
 
-  let y = drawDocumentHeader(doc, {
-    kicker: `ikin QMS  |  ${reportName}`,
-    title: task.title || reportName,
-    subtitle: `Task Code: ${task.taskCode || '-'}  |  Accepted Lot Inspection Record`,
-    refLabel: `${docCode} Reference`,
-    refValue: task.iirNumber || 'Pending Acceptance',
+  let y = drawControlledQmsHeader(doc, {
+    bannerTitle: `${reportName} (${docCode})`,
+    titleLine: task.title || reportName,
+    subTitleLine: `Task Code: ${task.taskCode || '-'}  |  Track: ${task.subCategory || task.category || '-'}  |  Disposition: ${disposition}`,
+    formatNo: `QMS-${docCode}`,
+    docRef: task.iirNumber || 'Pending',
+    reportDate: inspectionDate,
     statusText,
     statusTone,
   });
 
-  y = drawSectionHeading(doc, y, '01.', 'Document Details & Lot Traceability');
-  y = drawMetadataLedger(doc, y, [
+  y = drawSectionBanner(doc, y, '01.', 'Document Details & Lot Traceability');
+  y = drawMetadataFormGrid(doc, y, [
+    [`${docCode} Reference`, task.iirNumber || 'Pending'],
+    ['Inspection Date', formatShortDate(inspectionDate)],
     ['Category', task.category || '-'],
     ['Sub-Category', task.subCategory || '-'],
-    ['Part / Assembly', details.partName || details.assemblyName || details.deviceModel || '-'],
-    ['Part / Serial #', details.partNumber || details.serialNumber || '-'],
+    [
+      'Material / Device',
+      details.partName || details.assemblyName || details.deviceModel || task.title || '-',
+    ],
+    [
+      'Part / Spec / Desc',
+      details.partNumber || details.serialNumber || details.inspectionDescription || '-',
+    ],
     ['Vendor / Supplier', details.vendorName || details.supplierName || '-'],
     ['GRN / PO / Lot', details.grnNumber || details.poOrGrnNumber || details.lotNumber || '-'],
-    ['Inspection Date', inspectionDate || '-'],
+    ['Assigned Inspector', task.assignedTo || '-'],
     ['Linked NCR / DRN', [ncrNumber, savedReport.drnNumber].filter(Boolean).join(' | ') || 'None'],
   ]);
 
-  y = drawSectionHeading(doc, y, '02.', 'Accepted & Lot Quantity Summary');
-  y = drawKpiStrip(doc, y, [
+  y = drawSectionBanner(doc, y, '02.', 'Sampling & Lot Quantity Verification');
+  y = drawQuantityRuledStrip(doc, y, [
     { label: 'Received Qty', value: receivedQty || '-', tone: 'neutral' },
     { label: 'Sampled Qty', value: sampledQty || 0, tone: 'neutral' },
-    { label: 'Accepted (IIR)', value: acceptedQty, tone: 'pass' },
+    { label: `Accepted (${docCode})`, value: acceptedQty, tone: 'pass' },
     { label: 'Rejected (NCR)', value: rejectedQty, tone: rejectedQty > 0 ? 'fail' : 'neutral' },
     {
       label: 'Acceptance Rate',
@@ -680,9 +855,11 @@ export function downloadIirPdfReport(task, overrides = null) {
     CHECKPOINT_SUBCATEGORIES.includes(task.subCategory) ||
     (validChecks.length > 0 &&
       validChecks.some((c) => Number(c?.testedQty) > 0) &&
-      !validChecks.some((c) => Array.isArray(c?.samples) && c.samples.some((s) => String(s || '').trim())));
+      !validChecks.some(
+        (c) => Array.isArray(c?.samples) && c.samples.some((s) => String(s || '').trim())
+      ));
 
-  y = drawSectionHeading(
+  y = drawSectionBanner(
     doc,
     y,
     '03.',
@@ -706,28 +883,23 @@ export function downloadIirPdfReport(task, overrides = null) {
 
     autoTable(doc, {
       startY: y,
-      margin: { left: MARGIN, right: MARGIN, bottom: 19 },
+      margin: { left: MARGIN, right: MARGIN, bottom: 18 },
       tableWidth: CONTENT_W,
       theme: 'grid',
       showHead: 'everyPage',
-      head: [['#', 'Check Points', 'Tested QTY', 'Result', 'Passed QTY', 'Rejected QTY']],
+      head: [['Sl.', 'Check Points', 'Tested QTY', 'Result', 'Passed QTY', 'Rejected QTY']],
       body:
         checkpointRows.length > 0
           ? checkpointRows
           : [['-', 'No check points recorded.', '-', '-', '-', '-']],
-      headStyles: CLEAN_HEAD_STYLE,
-      styles: {
-        ...CLEAN_BODY_STYLE,
-        fontSize: 8,
-      },
-      alternateRowStyles: {
-        fillColor: COLORS.surface,
-      },
+      headStyles: RULED_HEAD_STYLE,
+      styles: RULED_BODY_STYLE,
+      alternateRowStyles: { fillColor: COLORS.surface },
       columnStyles: {
-        0: { cellWidth: 8, halign: 'center', textColor: COLORS.slate500 },
+        0: { cellWidth: 10, halign: 'center', fontStyle: 'bold', textColor: COLORS.slate700 },
         1: { cellWidth: 84, fontStyle: 'bold' },
         2: { cellWidth: 24, halign: 'right' },
-        3: { cellWidth: 18, halign: 'center', fontStyle: 'bold', valign: 'middle' },
+        3: { cellWidth: 20, halign: 'center', fontStyle: 'bold', valign: 'middle' },
         4: { cellWidth: 24, halign: 'right' },
         5: { cellWidth: 24, halign: 'right' },
       },
@@ -768,33 +940,28 @@ export function downloadIirPdfReport(task, overrides = null) {
 
     autoTable(doc, {
       startY: y,
-      margin: { left: MARGIN, right: MARGIN, bottom: 19 },
+      margin: { left: MARGIN, right: MARGIN, bottom: 18 },
       tableWidth: CONTENT_W,
       theme: 'grid',
       showHead: 'everyPage',
       head: [
-        ['#', 'Parameter', 'Specification & Limits', 'Instrument', 'Sample Readings', 'Avg', 'Result'],
+        ['Sl.', 'Parameter', 'Specification & Limits', 'Instrument', 'Observed Sample Readings', 'Avg', 'Result'],
       ],
       body:
         paramRows.length > 0
           ? paramRows
           : [['-', 'No parameter measurements recorded.', '-', '-', '-', '-', '-']],
-      headStyles: CLEAN_HEAD_STYLE,
-      styles: {
-        ...CLEAN_BODY_STYLE,
-        fontSize: 7.7,
-      },
-      alternateRowStyles: {
-        fillColor: COLORS.surface,
-      },
+      headStyles: RULED_HEAD_STYLE,
+      styles: { ...RULED_BODY_STYLE, fontSize: 7.6 },
+      alternateRowStyles: { fillColor: COLORS.surface },
       columnStyles: {
-        0: { cellWidth: 8, halign: 'center', textColor: COLORS.slate500 },
-        1: { cellWidth: 32, fontStyle: 'bold' },
-        2: { cellWidth: 34 },
-        3: { cellWidth: 23 },
-        4: { cellWidth: 53 },
+        0: { cellWidth: 9, halign: 'center', fontStyle: 'bold', textColor: COLORS.slate700 },
+        1: { cellWidth: 31, fontStyle: 'bold' },
+        2: { cellWidth: 35 },
+        3: { cellWidth: 22 },
+        4: { cellWidth: 55 },
         5: { cellWidth: 17, halign: 'right' },
-        6: { cellWidth: 15, halign: 'center', fontStyle: 'bold', valign: 'middle' },
+        6: { cellWidth: 17, halign: 'center', fontStyle: 'bold', valign: 'middle' },
       },
       didParseCell(data) {
         if (data.section === 'body' && data.column.index === 6) {
@@ -811,11 +978,11 @@ export function downloadIirPdfReport(task, overrides = null) {
     });
   }
 
-  y = (doc.lastAutoTable?.finalY || y) + 4.5;
+  y = (doc.lastAutoTable?.finalY || y) + 3;
 
   let nextSection = 4;
   if (Array.isArray(rejections) && rejections.length > 0) {
-    y = drawSectionHeading(
+    y = drawSectionBanner(
       doc,
       y,
       `0${nextSection}.`,
@@ -825,12 +992,20 @@ export function downloadIirPdfReport(task, overrides = null) {
     y = drawRejectionsTable(doc, y, rejections, 'No itemized rejection reasons recorded.');
   }
 
-  y = drawSectionHeading(doc, y, `0${nextSection}.`, 'Remarks & QC Manager Review Notes');
+  const iirCondSummary = getConditionalApprovalSummary({
+    iirReport: { ...savedReport, acceptedQty, rejectedQty },
+  });
+  if (iirCondSummary.hasConditionalApproval) {
+    y = drawConditionalApprovalSection(doc, y, iirCondSummary, `0${nextSection}.`, 'iir');
+    nextSection += 1;
+  }
+
+  y = drawSectionBanner(doc, y, `0${nextSection}.`, 'Inspection Remarks & Verification Sign-Off');
   y = drawTwoColumnNotesTable(
     doc,
     y,
-    'Inspector Remarks',
-    'QC Manager Review Notes',
+    'QC Inspector Remarks',
+    'QC Manager Review & Disposition Notes',
     remarks || 'None',
     managerReviewNotes ||
       (task.status === 'Complete'
@@ -850,17 +1025,19 @@ export function downloadIirPdfReport(task, overrides = null) {
     savedReport.reviewedByName || savedReport.completedByName || 'Pending QC Manager';
   const managerTime = formatDateTime(savedReport.reviewedAt || savedReport.completedAt);
 
-  drawSignatureBoxes(
+  drawSignatureGrid(
     doc,
     y,
     {
-      role: 'Inspected & Completed By (QC Inspector)',
+      role: 'Inspected & Submitted By (QC Staff)',
       name: inspectorName,
+      signLabel: savedReport.inspectorCompletedAt ? 'Verified & Submitted' : 'Assigned / Draft',
       time: inspectorTime,
     },
     {
-      role: 'Reviewed & Approved By (QC Manager)',
+      role: 'Reviewed & Approved By (QC Head)',
       name: managerName,
+      signLabel: task.status === 'Complete' ? 'Approved & Signed Off' : 'Pending Approval',
       time: managerTime,
     }
   );
@@ -888,69 +1065,85 @@ export function downloadNcrPdfReport(ncr) {
 
   const doc = createReportDoc();
 
-  let y = drawDocumentHeader(doc, {
-    kicker: 'ikin QMS  |  Non-Conformance Report',
-    title: ncr.title || 'Non-Conformance Report',
-    subtitle: `Linked IIR: ${ncr.iirNumber || '-'}  |  Task: ${ncr.taskCode || '-'}`,
-    refLabel: 'NCR Reference',
-    refValue: ncr.ncrNumber || 'NCR',
-    statusText: ncr.status === 'Review' ? 'QC Manager Review' : ncr.status || 'Open',
+  let y = drawControlledQmsHeader(doc, {
+    bannerTitle: 'Non-Conformance Report (NCR)',
+    titleLine: ncr.title || 'Non-Conformance Report',
+    subTitleLine: `Linked Inspection: ${ncr.iirNumber || '-'}  |  Task Code: ${ncr.taskCode || '-'}  |  Vendor: ${ncr.vendorName || '-'}`,
+    formatNo: 'QMS-NCR',
+    docRef: ncr.ncrNumber || 'NCR',
+    reportDate: ncr.createdAt,
+    statusText: ncr.status === 'Review' ? 'In Review' : ncr.status || 'Open',
     statusTone,
   });
 
-  y = drawSectionHeading(doc, y, '01.', 'Non-Conformance Metadata & Traceability');
-  y = drawMetadataLedger(doc, y, [
+  y = drawSectionBanner(doc, y, '01.', 'Non-Conformance Metadata & Traceability');
+  y = drawMetadataFormGrid(doc, y, [
+    ['NCR Reference', ncr.ncrNumber || '-'],
+    ['Linked Inspection', ncr.iirNumber || '-'],
     ['Category', ncr.category || '-'],
     ['Sub-Category', ncr.subCategory || '-'],
     ['Part / Assembly', ncr.partName || '-'],
     ['Part / Serial #', ncr.partNumber || '-'],
     ['Vendor / Supplier', ncr.vendorName || '-'],
     ['GRN / Lot', ncr.grnNumber || '-'],
-    ['DRN / Deviation Ref', ncr.drnNumber || ncr.deviationRef || '-'],
+    ['DRN / Deviation', ncr.drnNumber || ncr.deviationRef || '-'],
     ['GRN Status', ncr.grnClosed ? 'Closed' : 'Open (In Review)'],
   ]);
 
-  y = drawSectionHeading(doc, y, '02.', 'Lot & Rejected Quantity Summary');
-  y = drawKpiStrip(doc, y, [
+  y = drawSectionBanner(doc, y, '02.', 'Lot & Rejected Quantity Summary');
+  y = drawQuantityRuledStrip(doc, y, [
     { label: 'Received Qty', value: ncr.receivedQty ?? 0, tone: 'neutral' },
     { label: 'Sampled Qty', value: ncr.sampledQty ?? 0, tone: 'neutral' },
-    { label: 'Accepted (IIR)', value: ncr.acceptedQty ?? 0, tone: 'pass' },
+    { label: 'Accepted', value: ncr.acceptedQty ?? 0, tone: 'pass' },
     { label: 'Rejected (NCR)', value: ncr.rejectedQty ?? 0, tone: 'fail' },
   ]);
 
-  y = drawSectionHeading(doc, y, '03.', 'Itemized Rejection Reasons');
+  y = drawSectionBanner(doc, y, '03.', 'Itemized Rejection Reasons');
   y = drawRejectionsTable(doc, y, ncr.rejections, 'No itemized rejection reasons recorded.');
 
   let nextSection = 4;
+  const ncrCondSummary = getConditionalApprovalSummary({ ncr });
+  if (ncrCondSummary.hasConditionalApproval) {
+    y = drawConditionalApprovalSection(doc, y, ncrCondSummary, `0${nextSection}.`, 'ncr');
+    nextSection += 1;
+  }
+
   const hasCapa = getSavedCapaActivities(ncr).length > 0;
   if (hasCapa) {
-    y = drawSectionHeading(doc, y, `0${nextSection}.`, 'CAPA (Corrective & Preventive Action)');
+    y = drawSectionBanner(doc, y, `0${nextSection}.`, 'CAPA (Corrective & Preventive Action)');
     nextSection += 1;
     y = drawCapaTable(doc, y, ncr);
   }
 
-  y = drawSectionHeading(doc, y, `0${nextSection}.`, 'Inspector Remarks & QC Manager Decision');
+  y = drawSectionBanner(
+    doc,
+    y,
+    `0${nextSection}.`,
+    'Remarks, QC Manager Disposition & Sign-Off'
+  );
   y = drawTwoColumnNotesTable(
     doc,
     y,
     'Inspector Remarks',
-    'QC Manager Decision & Notes',
+    'QC Manager Decision & Disposition Notes',
     ncr.remarks || 'None',
     [ncr.managerDecision, ncr.managerNotes].filter(Boolean).join(' - ') ||
       'Awaiting QC Manager decision.'
   );
 
-  drawSignatureBoxes(
+  drawSignatureGrid(
     doc,
     y,
     {
       role: 'NCR Raised By (QC Inspector)',
       name: ncr.createdByName || ncr.createdBy || 'QC Inspector',
+      signLabel: 'NCR Logged',
       time: formatDateTime(ncr.createdAt),
     },
     {
       role: 'QC Manager Disposition & GRN Sign-Off',
       name: ncr.reviewedByName || 'Pending QC Manager',
+      signLabel: ncr.grnClosed ? 'Disposition Approved & Closed' : 'Pending Disposition',
       time: formatDateTime(ncr.reviewedAt),
     }
   );
@@ -966,63 +1159,68 @@ export function downloadDrnPdfReport(drn) {
   const drnRef = drn.drnNumber || drn.ncrNumber || 'DRN_Report';
   const doc = createReportDoc();
 
-  let y = drawDocumentHeader(doc, {
-    kicker: 'ikin QMS  |  Discrepant / Rejection Note',
-    title: (drn.title || 'Material Rejection Note').replace(/^NCR\s*[—-]\s*/i, 'DRN - '),
-    subtitle: `Linked NCR: ${drn.ncrNumber || '-'}  |  Linked IIR: ${drn.iirNumber || '-'}  |  Task: ${drn.taskCode || '-'}`,
-    refLabel: 'DRN Reference',
-    refValue: drnRef,
-    statusText: drn.grnClosed ? 'DRN Issued | GRN Closed' : 'DRN Issued',
+  let y = drawControlledQmsHeader(doc, {
+    bannerTitle: 'Discrepant / Rejection Note (DRN)',
+    titleLine: (drn.title || 'Material Rejection Note').replace(/^NCR\s*[—-]\s*/i, 'DRN - '),
+    subTitleLine: `Linked NCR: ${drn.ncrNumber || '-'}  |  Linked Inspection: ${drn.iirNumber || '-'}  |  Task: ${drn.taskCode || '-'}`,
+    formatNo: 'QMS-DRN',
+    docRef: drnRef,
+    reportDate: drn.grnClosedAt || drn.reviewedAt || drn.createdAt,
+    statusText: drn.grnClosed ? 'DRN Issued | Closed' : 'DRN Issued',
     statusTone: 'fail',
   });
 
-  y = drawSectionHeading(doc, y, '01.', 'Rejection Note Metadata & Traceability');
-  y = drawMetadataLedger(doc, y, [
+  y = drawSectionBanner(doc, y, '01.', 'Rejection Note Metadata & Traceability');
+  y = drawMetadataFormGrid(doc, y, [
+    ['DRN Reference', drnRef],
+    ['Linked NCR', drn.ncrNumber || '-'],
     ['Category', drn.category || '-'],
     ['Sub-Category', drn.subCategory || '-'],
     ['Part / Assembly', drn.partName || '-'],
     ['Part / Serial #', drn.partNumber || '-'],
     ['Vendor / Supplier', drn.vendorName || '-'],
     ['GRN / Lot', drn.grnNumber || '-'],
-    ['Linked NCR', drn.ncrNumber || '-'],
+    ['Linked Inspection', drn.iirNumber || '-'],
     ['GRN Status', drn.grnClosed ? 'Closed' : 'Open'],
   ]);
 
-  y = drawSectionHeading(doc, y, '02.', 'Lot & Rejected Quantity Summary');
-  y = drawKpiStrip(doc, y, [
+  y = drawSectionBanner(doc, y, '02.', 'Lot & Rejected Quantity Summary');
+  y = drawQuantityRuledStrip(doc, y, [
     { label: 'Received Qty', value: drn.receivedQty ?? 0, tone: 'neutral' },
     { label: 'Sampled Qty', value: drn.sampledQty ?? 0, tone: 'neutral' },
-    { label: 'Accepted (IIR)', value: drn.acceptedQty ?? 0, tone: 'pass' },
+    { label: 'Accepted', value: drn.acceptedQty ?? 0, tone: 'pass' },
     { label: 'Rejected (DRN)', value: drn.rejectedQty ?? 0, tone: 'fail' },
   ]);
 
-  y = drawSectionHeading(doc, y, '03.', 'Rejected Material Reasons');
+  y = drawSectionBanner(doc, y, '03.', 'Rejected Material Reasons');
   y = drawRejectionsTable(doc, y, drn.rejections, 'No defect reasons attached.');
 
-  y = drawSectionHeading(doc, y, '04.', 'CAPA (Corrective & Preventive Action)');
+  y = drawSectionBanner(doc, y, '04.', 'CAPA (Corrective & Preventive Action)');
   y = drawCapaTable(doc, y, drn);
 
-  y = drawSectionHeading(doc, y, '05.', 'Remarks & QC Manager DRN Authorization');
+  y = drawSectionBanner(doc, y, '05.', 'Remarks, Authorization & Sign-Off');
   y = drawTwoColumnNotesTable(
     doc,
     y,
     'Inspector Remarks',
-    'QC Manager DRN Notes',
+    'QC Manager DRN Authorization Notes',
     drn.remarks || 'None',
     [drn.managerDecision, drn.managerNotes].filter(Boolean).join(' - ') || 'DRN Issued'
   );
 
-  drawSignatureBoxes(
+  drawSignatureGrid(
     doc,
     y,
     {
       role: 'NCR Raised By (QC Inspector)',
       name: drn.createdByName || drn.createdBy || 'QC Inspector',
+      signLabel: 'NCR Logged',
       time: formatDateTime(drn.createdAt),
     },
     {
       role: 'DRN Issued & GRN Closed By (QC Manager)',
       name: drn.reviewedByName || 'QC Manager',
+      signLabel: drn.grnClosed ? 'DRN Issued & GRN Closed' : 'DRN Issued',
       time: formatDateTime(drn.grnClosedAt || drn.reviewedAt),
     }
   );

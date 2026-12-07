@@ -20,8 +20,12 @@ import CustomSelect, { focusAdjacentField } from './CustomSelect.jsx';
 import Modal from './Modal.jsx';
 import { IirSkeletonSheet } from './SkeletonLoaders.jsx';
 import { TaskOverviewTimelineSection } from './TaskTimelineOverview.jsx';
+import ConditionalApprovalSection from './ConditionalApprovalSection.jsx';
+import { getConditionalApprovalSummary } from '../utils/conditionalApprovalHelpers.js';
 import { downloadIirPdfReport } from '../utils/iirPdfReport.js';
+import { reportAlert } from '../utils/toastBus.js';
 import {
+  canApproveSubmittedIir,
   canUserWorkOnTask,
   isTaskAccepted,
   isTaskAssigned,
@@ -453,6 +457,7 @@ export default function TaskIirPage({
   const [rejectedQty, setRejectedQty] = useState('0');
   const [disposition, setDisposition] = useState('');
   const [ncrNumber, setNcrNumber] = useState('');
+  const [grnNumber, setGrnNumber] = useState('');
   const [rejections, setRejections] = useState([]);
   const [checks, setChecks] = useState([]);
   const [remarks, setRemarks] = useState('');
@@ -496,6 +501,7 @@ export default function TaskIirPage({
       task.updatedAt || '',
       task.status || '',
       task.iirNumber || '',
+      task.details?.grnNumber || task.details?.poOrGrnNumber || '',
       task.iirReport?.updatedAt || '',
       task.iirReport?.grnClosed ? '1' : '0',
     ].join('|');
@@ -539,6 +545,7 @@ export default function TaskIirPage({
     setRejectedQty(String(initialRejectedVal));
     setDisposition(report.disposition || '');
     setNcrNumber(report.ncrNumber || '');
+    setGrnNumber(String(task.details?.grnNumber || task.details?.poOrGrnNumber || '').trim());
     setRejections(
       Array.isArray(report.rejections)
         ? report.rejections.map((r) => ({
@@ -569,6 +576,20 @@ export default function TaskIirPage({
     currentUser?.permissions?.approvals?.approve ??
       ['QC Manager', 'Administration'].includes(currentUser?.role)
   );
+  const canApproveThisIir = task ? canApproveSubmittedIir(task, currentUser) : false;
+  const approverDisplayLabel = task
+    ? (task.assignedByRole === 'QC Inspector'
+        ? task.taskApprovedByName || task.taskApprovedBy
+        : task.assignedByName || task.assignedBy || task.createdBy) || 'the assigned Manager/Engineer'
+    : 'the assigned Manager/Engineer';
+  const acceptedOwnerLabel = task
+    ? task.acceptedByName || task.acceptedBy || task.assignedTo || 'the assigned inspector'
+    : 'the assigned inspector';
+  const isInwardIir =
+    task?.category === 'Inward Inspection' && task?.subCategory !== 'Sub - Assembly QC';
+  const hasInitialGrn = Boolean(
+    String(task?.details?.grnNumber || task?.details?.poOrGrnNumber || '').trim()
+  );
   const hasPermission = Boolean(permissions?.update);
   const accepted = task ? isTaskAccepted(task) : false;
   const isAssignee = task ? isTaskAssignee(task, currentUser) : false;
@@ -580,7 +601,12 @@ export default function TaskIirPage({
     !isCompleted &&
     accepted &&
     canUserWorkOnTask(task, currentUser);
-  const isLocked = Boolean(task) && isTaskAssigned(task) && !canUserWorkOnTask(task, currentUser);
+  const canEditInspection = canWork && !isInReview;
+  const canReviewSubmission = canWork && isInReview && canApproveThisIir;
+  const isLocked =
+    Boolean(task) &&
+    (isTaskAssigned(task) || accepted) &&
+    !canUserWorkOnTask(task, currentUser);
   const isMechanical = task?.subCategory === 'Mechanical components Inward';
   const isCheckpointsMode = CHECKPOINT_SUBCATEGORIES.includes(task?.subCategory);
 
@@ -607,6 +633,25 @@ export default function TaskIirPage({
     rateDenominator > 0 && hasAcceptedEntry && acceptedNum >= 0
       ? Math.min(100, Math.max(0, Math.round((acceptedNum / rateDenominator) * 100)))
       : 0;
+  const condSummary = getConditionalApprovalSummary({
+    iirReport: task?.iirReport,
+    ncr: linkedNcr,
+  });
+  const showInspectorBaseline = !canEditInspection && condSummary.hasConditionalApproval;
+  const displayInspectorAccepted = showInspectorBaseline
+    ? condSummary.inspectorAcceptedQty
+    : acceptedNum;
+  const displayInspectorRejected = showInspectorBaseline
+    ? condSummary.inspectorRejectedQty
+    : rejectedNum;
+  const displayInspectorRatePct = showInspectorBaseline
+    ? rateDenominator > 0
+      ? Math.min(
+          100,
+          Math.max(0, Math.round((displayInspectorAccepted / rateDenominator) * 100))
+        )
+      : 0
+    : passRatePct;
   const qtyMatched = hasReceivedLot
     ? hasAcceptedEntry &&
       acceptedNum >= 0 &&
@@ -621,7 +666,7 @@ export default function TaskIirPage({
   const incompleteRowIdx = checks.findIndex(
     (row, idx) => getFirstMissingParamField(row, idx, isMechanical, isCheckpointsMode) !== null
   );
-  const canAddNextParam = canWork && incompleteRowIdx === -1;
+  const canAddNextParam = canEditInspection && incompleteRowIdx === -1;
   const configuredChecks = checks
     .map((row, idx) => ({ row, idx, analysis: rowAnalyses[idx] }))
     .filter(({ row, analysis }) => {
@@ -709,7 +754,7 @@ export default function TaskIirPage({
   }
 
   function startEditingParam(rowIndex, focusFieldId) {
-    if (!canWork || rowIndex < 0 || rowIndex >= checks.length) return;
+    if (!canEditInspection || rowIndex < 0 || rowIndex >= checks.length) return;
     setEditingParamIdx(rowIndex);
     requestAnimationFrame(() => {
       const target = document.getElementById(focusFieldId || `check-param-${rowIndex}`);
@@ -949,7 +994,7 @@ export default function TaskIirPage({
   }
 
   function addCheckRow() {
-    if (!canWork) return;
+    if (!canEditInspection) return;
     if (incompleteRowIdx !== -1) {
       const missing = getFirstMissingParamField(
         checks[incompleteRowIdx],
@@ -1029,7 +1074,7 @@ export default function TaskIirPage({
   }
 
   function addRejectionRow() {
-    if (!canWork) return;
+    if (!canEditInspection) return;
     const nextIdx = rejections.length;
     const seedQty = remainingRejectedToAllocate > 0 ? String(remainingRejectedToAllocate) : '';
     const nextRows = [...rejections, { qty: seedQty, reason: '', observedMeasurement: '' }];
@@ -1089,6 +1134,8 @@ export default function TaskIirPage({
   async function handleAction(action) {
     setFormError('');
     if (!canWork) return;
+    if (isInReview && !['complete', 'return'].includes(action)) return;
+    if (!isInReview && action === 'return') return;
 
     const cleanChecks = checks
       .map((c) => {
@@ -1149,64 +1196,99 @@ export default function TaskIirPage({
 
     if (action === 'review' || action === 'complete') {
       if (!hasSampledEntry || !Number.isFinite(sampledNum) || sampledNum <= 0) {
-        setFormError('Enter Sampled Qty manually (> 0).');
+        reportAlert(setFormError, 'Enter Sampled Qty manually (> 0).', 'Inspection Validation');
         return;
       }
       if (hasReceivedLot && sampledNum > rawReceivedLot) {
-        setFormError(`Sampled Qty (${sampledNum}) cannot exceed Received Qty (${rawReceivedLot}).`);
+        reportAlert(
+          setFormError,
+          `Sampled Qty (${sampledNum}) cannot exceed Received Qty (${rawReceivedLot}).`,
+          'Inspection Validation'
+        );
         return;
       }
       if (!hasAcceptedEntry || !Number.isFinite(acceptedNum) || acceptedNum < 0) {
-        setFormError('Enter Accepted Qty manually.');
+        reportAlert(setFormError, 'Enter Accepted Qty manually.', 'Inspection Validation');
         return;
       }
       if (hasReceivedLot && acceptedNum > rawReceivedLot) {
-        setFormError(`Accepted Qty (${acceptedNum}) cannot exceed Received Qty (${rawReceivedLot}).`);
+        reportAlert(
+          setFormError,
+          `Accepted Qty (${acceptedNum}) cannot exceed Received Qty (${rawReceivedLot}).`,
+          'Inspection Validation'
+        );
         return;
       }
       if (!hasReceivedLot && acceptedNum > sampledNum) {
-        setFormError(`Accepted Qty (${acceptedNum}) cannot exceed Sampled Qty (${sampledNum}).`);
+        reportAlert(
+          setFormError,
+          `Accepted Qty (${acceptedNum}) cannot exceed Sampled Qty (${sampledNum}).`,
+          'Inspection Validation'
+        );
         return;
       }
       if (!String(disposition || '').trim()) {
-        setFormError('Select Disposition manually before submitting.');
+        reportAlert(
+          setFormError,
+          'Select Disposition manually before submitting.',
+          'Inspection Validation'
+        );
         return;
       }
       for (let i = 0; i < cleanRejections.length; i += 1) {
         const rejRow = cleanRejections[i];
         if (!Number.isFinite(rejRow.qty) || rejRow.qty <= 0) {
-          setFormError(`Enter Rejected Qty (> 0) for rejection row ${i + 1}.`);
+          reportAlert(
+            setFormError,
+            `Enter Rejected Qty (> 0) for rejection row ${i + 1}.`,
+            'Inspection Validation'
+          );
           return;
         }
         if (!rejRow.reason) {
-          setFormError(`Enter Reason for Rejection on rejection row ${i + 1} (Qty ${rejRow.qty}).`);
+          reportAlert(
+            setFormError,
+            `Enter Reason for Rejection on rejection row ${i + 1} (Qty ${rejRow.qty}).`,
+            'Inspection Validation'
+          );
           return;
         }
         if (isDimensionalRejectionReason(rejRow.reason) && !rejRow.observedMeasurement) {
-          setFormError(
-            `Enter Observed Measurement for dimensional rejection on row ${i + 1} (${rejRow.reason}).`
+          reportAlert(
+            setFormError,
+            `Enter Observed Measurement for dimensional rejection on row ${i + 1} (${rejRow.reason}).`,
+            'Inspection Validation'
           );
           return;
         }
       }
-      if (payloadRejectedQty > 0) {
+      const expectedRejectedBreakdown = showInspectorBaseline
+        ? displayInspectorRejected
+        : payloadRejectedQty;
+      if (expectedRejectedBreakdown > 0) {
         if (cleanRejections.length === 0) {
-          setFormError(
-            `Enter the rejection reason(s) for the ${payloadRejectedQty} rejected quantity in Summary.`
+          reportAlert(
+            setFormError,
+            `Enter the rejection reason(s) for the ${expectedRejectedBreakdown} rejected quantity in Summary.`,
+            'Inspection Validation'
           );
           return;
         }
-        if (itemizedRejectedTotal !== payloadRejectedQty) {
-          setFormError(
-            `Rejection breakdown total (${itemizedRejectedTotal}) must match Rejected Qty (${payloadRejectedQty}).`
+        if (itemizedRejectedTotal !== expectedRejectedBreakdown) {
+          reportAlert(
+            setFormError,
+            `Rejection breakdown total (${itemizedRejectedTotal}) must match Rejected Qty (${expectedRejectedBreakdown}).`,
+            'Inspection Validation'
           );
           return;
         }
       }
       if (isCheckpointsMode) {
         if (cleanChecks.length === 0) {
-          setFormError(
-            'Add at least one check point with Tested QTY, Result, and Passed/Rejected QTY.'
+          reportAlert(
+            setFormError,
+            'Add at least one check point with Tested QTY, Result, and Passed/Rejected QTY.',
+            'Inspection Validation'
           );
           return;
         }
@@ -1222,14 +1304,24 @@ export default function TaskIirPage({
           );
         });
         if (invalidCheckpoint) {
-          setFormError(
+          reportAlert(
+            setFormError,
             hasReceivedLot && invalidCheckpoint.testedQty > rawReceivedLot
               ? `Tested QTY (${invalidCheckpoint.testedQty}) cannot exceed Received Qty (${rawReceivedLot}) on ${invalidCheckpoint.parameter || 'check point'}.`
-              : `Enter Check point name, Tested QTY (> 0), Result, and ensure Passed QTY + Rejected QTY = Tested QTY for ${invalidCheckpoint.parameter || 'every row'}.`
+              : `Enter Check point name, Tested QTY (> 0), Result, and ensure Passed QTY + Rejected QTY = Tested QTY for ${invalidCheckpoint.parameter || 'every row'}.`,
+            'Inspection Validation'
           );
           return;
         }
       } else {
+        if (cleanChecks.length === 0) {
+          reportAlert(
+            setFormError,
+            'Add at least one inspection parameter with sample measurements before submitting IIR.',
+            'Inspection Validation'
+          );
+          return;
+        }
         const incompleteRow = cleanChecks.find((c) => {
           const rowCount = clampSampleCount(c.sampleCount || sampleCount);
           const allSamplesFilled =
@@ -1242,14 +1334,29 @@ export default function TaskIirPage({
         if (incompleteRow) {
           const rowCount = clampSampleCount(incompleteRow.sampleCount || sampleCount);
           const paramLabel = incompleteRow.parameter || 'this parameter';
-          setFormError(
+          reportAlert(
+            setFormError,
             isMechanical
               ? `Fill Parameter, Required Specification, Instrument, UOM, and all ${rowCount} sample reading(s) for ${paramLabel}.`
-              : `Fill Parameter name and all ${rowCount} sample reading(s) for ${paramLabel}.`
+              : `Fill Parameter name and all ${rowCount} sample reading(s) for ${paramLabel}.`,
+            'Inspection Validation'
           );
           return;
         }
       }
+    }
+
+    const cleanGrnNumber = String(grnNumber || '').trim();
+    if (action === 'complete' && isInwardIir && !cleanGrnNumber) {
+      reportAlert(
+        setFormError,
+        'Enter GRN Number before approving this IIR (mandatory when GRN is missing).',
+        'GRN Required'
+      );
+      requestAnimationFrame(() => {
+        document.getElementById('iir-approver-grn')?.focus();
+      });
+      return;
     }
 
     setBusyAction(action);
@@ -1262,6 +1369,7 @@ export default function TaskIirPage({
         acceptedQty: payloadAcceptedQty,
         rejectedQty: payloadRejectedQty,
         disposition,
+        grnNumber: cleanGrnNumber,
         ncrNumber: ncrNumber.trim(),
         rejections: cleanRejections,
         checks: cleanChecks,
@@ -1292,7 +1400,7 @@ export default function TaskIirPage({
         e.preventDefault();
         e.stopPropagation();
         const modalRow = checks[sampleModalIdx];
-        if (!modalRow || !canWork) return;
+        if (!modalRow || !canEditInspection) return;
         const modalCount = clampSampleCount(modalRow.sampleCount || sampleCount);
         const fillValue = getMostUsedSampleValue(modalRow.samples, modalCount);
         if (fillValue) {
@@ -1331,13 +1439,13 @@ export default function TaskIirPage({
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
       if (keyLower === 's') {
         e.preventDefault();
-        if (canWork && !busyAction) handleAction('draft');
+        if (canEditInspection && !busyAction) handleAction('draft');
         return;
       }
       if (e.key === 'Enter') {
         e.preventDefault();
         if (!canWork || busyAction) return;
-        if (!isManagerOrAdmin) {
+        if (!canApproveThisIir) {
           handleAction('review');
         } else if (e.shiftKey && task.status !== 'Review') {
           handleAction('review');
@@ -1355,7 +1463,7 @@ export default function TaskIirPage({
       } else if (keyLower === 'b') {
         e.preventDefault();
         onBack?.();
-      } else if (keyLower === 'a' && canWork) {
+      } else if (keyLower === 'a' && canEditInspection) {
         e.preventDefault();
         addCheckRow();
       } else if (e.key === '1') {
@@ -1590,9 +1698,9 @@ export default function TaskIirPage({
             {isInReview && !isCompleted && (
               <div className="notice-info" role="status">
                 <span>
-                  {isManagerOrAdmin ? (
+                  {canApproveThisIir ? (
                     <>
-                      <strong>QC Manager Review Required:</strong> Accepted-quantity IIR completed by{' '}
+                      <strong>Approver Review Required:</strong> Accepted-quantity IIR completed by{' '}
                       <strong>
                         {task.iirReport?.inspectorCompletedByName ||
                           task.iirReport?.submittedForReviewByName ||
@@ -1602,9 +1710,9 @@ export default function TaskIirPage({
                     </>
                   ) : (
                     <>
-                      <strong>Completed &amp; Sent to QC Manager Review:</strong> IIR for Accepted
-                      Qty ({hasAcceptedEntry ? acceptedNum : 0}) has been completed and submitted to
-                      QC Manager
+                      <strong>Completed &amp; Awaiting Approver Review:</strong> IIR for Accepted
+                      Qty ({hasAcceptedEntry ? acceptedNum : 0}) has been completed and assigned to{' '}
+                      <strong>{approverDisplayLabel}</strong> for approval
                       {ncrNumber ? ` alongside NCR ${ncrNumber}` : ''}.
                     </>
                   )}
@@ -1648,8 +1756,8 @@ export default function TaskIirPage({
               <div className="iir-lock-banner" role="status">
                 <Lock size={15} strokeWidth={1.85} aria-hidden="true" />
                 <span>
-                  Read-only — only <strong>{task.assignedTo || 'the assigned inspector'}</strong> and{' '}
-                  <strong>{task.assignedByName || task.assignedBy || task.createdBy}</strong> can edit this report.
+                  Read-only — only <strong>{acceptedOwnerLabel}</strong>{' '}
+                  {accepted ? '(who accepted this task) ' : ''}can edit or complete this inspection.
                 </span>
               </div>
             )}
@@ -1657,7 +1765,9 @@ export default function TaskIirPage({
             {needsAcceptance && (
               <div className="notice-info" role="status">
                 <span>
-                  <strong>Acceptance Required:</strong> Accept this task to assign an IIR number and unlock QC entry.
+                  <strong>Acceptance Required:</strong> Accept this task
+                  {task.iirNumber ? ` (${task.iirNumber})` : ' to assign a reference number'} and
+                  unlock QC entry.
                 </span>
                 <button
                   type="button"
@@ -1694,7 +1804,13 @@ export default function TaskIirPage({
 
         <div className="iir-ledger" aria-label="Inspection Specification Ledger">
           <div className={`iir-ledger-cell ${task.iirNumber ? 'is-ref' : 'is-pending'}`}>
-            <span className="iir-ledger-label">IIR Reference</span>
+            <span className="iir-ledger-label">
+              {task.category === 'Device Inspection'
+                ? 'FIR Reference'
+                : task.category === 'Vendor-line Inspection'
+                  ? 'VIR Reference'
+                  : 'IIR Reference'}
+            </span>
             <strong className="iir-ledger-value">
               {task.iirNumber || 'Pending acceptance'}
             </strong>
@@ -1736,7 +1852,7 @@ export default function TaskIirPage({
             </div>
 
             <div className="iir-param-toolbar">
-              {canWork && (
+              {canEditInspection && (
                 <button
                   id="iir-add-param-btn"
                   type="button"
@@ -1758,7 +1874,7 @@ export default function TaskIirPage({
 
           {checks.length === 0 ? (
             <div className="iir-empty-rule">
-              {canWork
+              {canEditInspection
                 ? isCheckpointsMode
                   ? 'No check points added. Select Add Check Point to begin.'
                   : 'No inspection parameters added. Select Add Parameter to begin.'
@@ -1770,7 +1886,7 @@ export default function TaskIirPage({
             <>
               <div
                 className={`iir-param-table is-checkpoints ${
-                  canWork ? '' : 'is-readonly'
+                  canEditInspection ? '' : 'is-readonly'
                 }`.trim()}
               >
                 <div className="iir-param-table-head" aria-hidden="true">
@@ -1780,13 +1896,14 @@ export default function TaskIirPage({
                   <span>Result *</span>
                   <span className="iir-head-center">Passed QTY *</span>
                   <span className="iir-head-center">Rejected QTY</span>
-                  {canWork && <span />}
+                  {canEditInspection && <span />}
                 </div>
 
                 {checks.map((row, idx) => {
                   const isRowComplete =
                     getFirstMissingParamField(row, idx, false, true) === null;
-                  const isRowEditing = canWork && (editingParamIdx === idx || !isRowComplete);
+                  const isRowEditing =
+                    canEditInspection && (editingParamIdx === idx || !isRowComplete);
                   const isNa = row.result === 'N/A';
                   const rejVal = isNa ? 0 : Number(row.rejectedQty || 0);
                   return (
@@ -1910,7 +2027,7 @@ export default function TaskIirPage({
                           />
                         </div>
 
-                        {canWork && (
+                        {canEditInspection && (
                           <div className="iir-param-actions">
                             {isRowEditing ? (
                               <button
@@ -1949,7 +2066,7 @@ export default function TaskIirPage({
                 })}
               </div>
 
-              {canWork && incompleteRowIdx !== -1 && (
+              {canEditInspection && incompleteRowIdx !== -1 && (
                 <p className="iir-param-helper-note">
                   Complete{' '}
                   {getFirstMissingParamField(checks[incompleteRowIdx], incompleteRowIdx, false, true)?.label ||
@@ -1962,7 +2079,7 @@ export default function TaskIirPage({
             <>
               <div
                 className={`iir-param-table ${isMechanical ? 'is-mechanical' : ''} ${
-                  canWork ? '' : 'is-readonly'
+                  canEditInspection ? '' : 'is-readonly'
                 }`.trim()}
               >
                 <div className="iir-param-table-head" aria-hidden="true">
@@ -1974,13 +2091,14 @@ export default function TaskIirPage({
                   {isMechanical && <span>Instrument *</span>}
                   {isMechanical && <span>UOM *</span>}
                   <span className="iir-head-center">Samples *</span>
-                  {canWork && <span />}
+                  <span />
                 </div>
 
                 {checks.map((row, idx) => {
                   const rowAnalysis = rowAnalyses[idx];
                   const isRowComplete = getFirstMissingParamField(row, idx, isMechanical) === null;
-                  const isRowEditing = canWork && (editingParamIdx === idx || !isRowComplete);
+                  const isRowEditing =
+                    canEditInspection && (editingParamIdx === idx || !isRowComplete);
                   const showCalcBar = rowAnalysis.hasLimits;
                   return (
                     <div
@@ -2127,7 +2245,7 @@ export default function TaskIirPage({
                           />
                         </div>
 
-                        {canWork && (
+                        {canEditInspection ? (
                           <div className="iir-param-actions">
                             {isRowEditing ? (
                               <button
@@ -2140,15 +2258,25 @@ export default function TaskIirPage({
                                 <span>Done</span>
                               </button>
                             ) : (
-                              <button
-                                type="button"
-                                className="iir-param-edit-btn"
-                                title={`Edit parameter ${idx + 1}`}
-                                onClick={() => startEditingParam(idx)}
-                              >
-                                <Pencil size={13} strokeWidth={1.85} aria-hidden="true" />
-                                <span>Edit</span>
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  className="iir-param-samples-btn is-compact"
+                                  title={`View / edit ${rowAnalysis.rowSampleCount} sample(s)`}
+                                  onClick={() => openSampleModal(idx)}
+                                >
+                                  Samples ({rowAnalysis.rowSampleCount})
+                                </button>
+                                <button
+                                  type="button"
+                                  className="iir-param-edit-btn"
+                                  title={`Edit parameter ${idx + 1}`}
+                                  onClick={() => startEditingParam(idx)}
+                                >
+                                  <Pencil size={13} strokeWidth={1.85} aria-hidden="true" />
+                                  <span>Edit</span>
+                                </button>
+                              </>
                             )}
                             <button
                               type="button"
@@ -2157,6 +2285,17 @@ export default function TaskIirPage({
                               onClick={() => removeCheckRow(idx)}
                             >
                               <Trash2 size={14} strokeWidth={1.75} />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="iir-param-actions">
+                            <button
+                              type="button"
+                              className="iir-param-samples-btn is-compact"
+                              title={`View ${rowAnalysis.rowSampleCount} recorded sample(s)`}
+                              onClick={() => openSampleModal(idx)}
+                            >
+                              View Samples ({rowAnalysis.rowSampleCount})
                             </button>
                           </div>
                         )}
@@ -2179,7 +2318,7 @@ export default function TaskIirPage({
                 })}
               </div>
 
-              {canWork && incompleteRowIdx !== -1 && (
+              {canEditInspection && incompleteRowIdx !== -1 && (
                 <p className="iir-param-helper-note">
                   {configuredChecks.length === 0
                     ? `Enter ${getFirstMissingParamField(checks[incompleteRowIdx], incompleteRowIdx, isMechanical)?.label || 'required details'} on row ${String(incompleteRowIdx + 1).padStart(2, '0')} to measure samples and add another parameter.`
@@ -2226,7 +2365,7 @@ export default function TaskIirPage({
                               className="iir-target-chip"
                               title="Edit specification or tolerances in Parameters"
                               onClick={() => {
-                                if (canWork) {
+                                if (canEditInspection) {
                                   startEditingParam(rowIdx, `check-spec-${rowIdx}`);
                                 }
                               }}
@@ -2266,7 +2405,7 @@ export default function TaskIirPage({
                           {row.result}
                         </span>
 
-                        {canWork && (
+                        {canEditInspection && (
                           <button
                             id={`iir-edit-sample-${displayIdx}`}
                             type="button"
@@ -2356,12 +2495,13 @@ export default function TaskIirPage({
               )}
               <span className={`iir-balance-pill ${qtyMatched ? 'is-valid' : 'is-warn'}`}>
                 {hasReceivedLot
-                  ? `${acceptedNum} acc + ${rejectedNum} rej / ${rawReceivedLot} received`
-                  : `${acceptedNum} acc + ${rejectedNum} rej / ${sampledNum || 0} sampled`}
+                  ? `${displayInspectorAccepted} acc + ${displayInspectorRejected} rej / ${rawReceivedLot} received`
+                  : `${displayInspectorAccepted} acc + ${displayInspectorRejected} rej / ${sampledNum || 0} sampled`}
               </span>
-              {Number(task?.iirReport?.conditionallyApprovedQty || 0) > 0 && (
+              {condSummary.hasConditionalApproval && (
                 <span className="iir-balance-pill is-valid">
-                  +{task.iirReport.conditionallyApprovedQty} Conditionally Approved
+                  +{condSummary.conditionallyApprovedQty} Conditionally Approved · Total{' '}
+                  {condSummary.finalAcceptedQty} acc
                 </span>
               )}
             </div>
@@ -2377,16 +2517,28 @@ export default function TaskIirPage({
               <strong className="iir-summary-value">{hasSampledEntry ? sampledNum : '—'}</strong>
             </div>
             <div className="iir-summary-card is-pass">
-              <span className="iir-summary-label">Accepted Qty</span>
-              <strong className="iir-summary-value">{hasAcceptedEntry ? acceptedNum : '—'}</strong>
+              <span className="iir-summary-label">
+                {showInspectorBaseline ? 'Inspector Accepted' : 'Accepted Qty'}
+              </span>
+              <strong className="iir-summary-value">
+                {hasAcceptedEntry || showInspectorBaseline ? displayInspectorAccepted : '—'}
+              </strong>
             </div>
-            <div className={`iir-summary-card ${rejectedNum > 0 ? 'is-fail' : ''}`}>
-              <span className="iir-summary-label">Rejected Qty</span>
-              <strong className="iir-summary-value">{hasAcceptedEntry ? rejectedNum : '0'}</strong>
+            <div className={`iir-summary-card ${displayInspectorRejected > 0 ? 'is-fail' : ''}`}>
+              <span className="iir-summary-label">
+                {showInspectorBaseline ? 'Inspector Rejected' : 'Rejected Qty'}
+              </span>
+              <strong className="iir-summary-value">
+                {hasAcceptedEntry || showInspectorBaseline ? displayInspectorRejected : '0'}
+              </strong>
             </div>
-            <div className={`iir-summary-card ${rejectedNum > 0 ? 'is-warn' : 'is-pass'}`}>
-              <span className="iir-summary-label">Lot Acceptance</span>
-              <strong className="iir-summary-value">{hasAcceptedEntry ? `${passRatePct}%` : '—'}</strong>
+            <div className={`iir-summary-card ${displayInspectorRejected > 0 ? 'is-warn' : 'is-pass'}`}>
+              <span className="iir-summary-label">
+                {showInspectorBaseline ? 'Inspector Acceptance' : 'Lot Acceptance'}
+              </span>
+              <strong className="iir-summary-value">
+                {hasAcceptedEntry || showInspectorBaseline ? `${displayInspectorRatePct}%` : '—'}
+              </strong>
             </div>
           </div>
 
@@ -2397,7 +2549,7 @@ export default function TaskIirPage({
                 id="iir-date"
                 type="date"
                 autoComplete="off"
-                disabled={!canWork}
+                disabled={!canEditInspection}
                 value={inspectionDate}
                 onChange={(e) => setInspectionDate(e.target.value)}
                 onKeyDown={handleEnterAdvance}
@@ -2412,7 +2564,7 @@ export default function TaskIirPage({
                 min="1"
                 max={hasReceivedLot ? rawReceivedLot : undefined}
                 autoComplete="off"
-                disabled={!canWork}
+                disabled={!canEditInspection}
                 placeholder={hasReceivedLot ? `Max ${rawReceivedLot}` : 'Enter sampled qty'}
                 value={sampledQty}
                 onKeyDown={handleEnterAdvance}
@@ -2421,16 +2573,18 @@ export default function TaskIirPage({
             </div>
 
             <div className="iir-cell-field">
-              <label htmlFor="iir-accepted">Accepted Qty * (Manual)</label>
+              <label htmlFor="iir-accepted">
+                {showInspectorBaseline ? 'Inspector Accepted Qty' : 'Accepted Qty * (Manual)'}
+              </label>
               <input
                 id="iir-accepted"
                 type="number"
                 min="0"
                 max={hasReceivedLot ? rawReceivedLot : undefined}
                 autoComplete="off"
-                disabled={!canWork}
+                disabled={!canEditInspection}
                 placeholder={hasReceivedLot ? `Out of ${rawReceivedLot}` : 'Enter accepted qty'}
-                value={acceptedQty}
+                value={showInspectorBaseline ? String(displayInspectorAccepted) : acceptedQty}
                 onKeyDown={handleEnterAdvance}
                 onChange={(e) => handleAcceptedQtyChange(e.target.value)}
               />
@@ -2438,7 +2592,9 @@ export default function TaskIirPage({
 
             <div className="iir-cell-field">
               <label htmlFor="iir-rejected">
-                Rejected Qty ({hasReceivedLot ? 'Received − Accepted' : 'Sampled − Accepted'})
+                {showInspectorBaseline
+                  ? 'Inspector Rejected Qty'
+                  : `Rejected Qty (${hasReceivedLot ? 'Received − Accepted' : 'Sampled − Accepted'})`}
               </label>
               <input
                 id="iir-rejected"
@@ -2446,7 +2602,13 @@ export default function TaskIirPage({
                 min="0"
                 autoComplete="off"
                 disabled
-                value={hasAcceptedEntry ? String(rejectedNum) : '0'}
+                value={
+                  showInspectorBaseline
+                    ? String(displayInspectorRejected)
+                    : hasAcceptedEntry
+                      ? String(rejectedNum)
+                      : '0'
+                }
               />
             </div>
 
@@ -2455,10 +2617,14 @@ export default function TaskIirPage({
               <CustomSelect
                 id="iir-disposition"
                 ariaLabel="Overall Disposition"
-                disabled={!canWork}
+                disabled={!canEditInspection}
                 value={disposition}
                 placeholder="Select disposition"
-                options={DISPOSITION_OPTIONS}
+                options={
+                  disposition && !DISPOSITION_OPTIONS.includes(disposition)
+                    ? [...DISPOSITION_OPTIONS, disposition]
+                    : DISPOSITION_OPTIONS
+                }
                 advanceOnEnter
                 onChange={(val) => setDisposition(val)}
               />
@@ -2470,17 +2636,19 @@ export default function TaskIirPage({
               <div className="iir-rejection-title">
                 <h3>Rejection Summary &amp; Reasons</h3>
                 <span className="iir-count-tag">{rejections.length}</span>
-                {rejectedNum > 0 && (
+                {displayInspectorRejected > 0 && (
                   <span
                     className={`iir-balance-pill ${
-                      itemizedRejectedTotal === rejectedNum ? 'is-valid' : 'is-warn'
+                      itemizedRejectedTotal === displayInspectorRejected ? 'is-valid' : 'is-warn'
                     }`}
                   >
-                    Allocated: {itemizedRejectedTotal} / {rejectedNum} rejected
-                    {remainingRejectedToAllocate > 0 ? ` (${remainingRejectedToAllocate} remaining)` : ''}
+                    Allocated: {itemizedRejectedTotal} / {displayInspectorRejected} rejected
+                    {!showInspectorBaseline && remainingRejectedToAllocate > 0
+                      ? ` (${remainingRejectedToAllocate} remaining)`
+                      : ''}
                   </span>
                 )}
-                {rejectedNum > 0 && (
+                {displayInspectorRejected > 0 && (
                   <span className="iir-balance-pill is-fail">
                     {ncrNumber
                       ? `NCR Linked: ${ncrNumber}`
@@ -2489,7 +2657,7 @@ export default function TaskIirPage({
                 )}
               </div>
 
-              {canWork && (
+              {canEditInspection && (
                 <button
                   type="button"
                   className="btn btn-ghost iir-add-rejection-btn"
@@ -2509,7 +2677,7 @@ export default function TaskIirPage({
                     <div
                       key={rIdx}
                       className={`iir-rejection-row ${needsObservedMeasurement ? 'has-measurement' : ''} ${
-                        !canWork ? 'is-readonly' : ''
+                        !canEditInspection ? 'is-readonly' : ''
                       }`.trim()}
                     >
                       <span className="iir-row-num">{String(rIdx + 1).padStart(2, '0')}</span>
@@ -2521,7 +2689,7 @@ export default function TaskIirPage({
                           type="number"
                           min="1"
                           autoComplete="off"
-                          disabled={!canWork}
+                          disabled={!canEditInspection}
                           placeholder="Qty"
                           value={rej.qty}
                           onFocus={(e) => e.currentTarget.select()}
@@ -2535,7 +2703,7 @@ export default function TaskIirPage({
                         <CustomSelect
                           id={`rejection-reason-${rIdx}`}
                           ariaLabel={`Reason for rejection ${rIdx + 1}`}
-                          disabled={!canWork}
+                          disabled={!canEditInspection}
                           value={rej.reason || ''}
                           placeholder="Select or type rejection reason"
                           options={PREDEFINED_REJECTION_REASONS}
@@ -2555,7 +2723,7 @@ export default function TaskIirPage({
                             id={`rejection-observed-${rIdx}`}
                             type="text"
                             autoComplete="off"
-                            disabled={!canWork}
+                            disabled={!canEditInspection}
                             placeholder="e.g. 24.85 mm (Spec 25.0 ± 0.1)"
                             value={rej.observedMeasurement || ''}
                             onFocus={(e) => e.currentTarget.select()}
@@ -2567,7 +2735,7 @@ export default function TaskIirPage({
                         </div>
                       )}
 
-                      {canWork && (
+                      {canEditInspection && (
                         <button
                           type="button"
                           className="iir-row-remove iir-rejection-remove"
@@ -2585,7 +2753,7 @@ export default function TaskIirPage({
               <p className="iir-rejection-empty">
                 {rejectedNum > 0
                   ? `Enter reasons explaining the ${rejectedNum} rejected units. Click "Add Rejection" to assign quantities and defect reasons.`
-                  : canWork
+                  : canEditInspection
                     ? '0 rejected quantities (Accepted Qty matches Received Qty). Submitting routes the accepted IIR to QC Manager review.'
                     : 'No rejections recorded for this inspection.'}
               </p>
@@ -2597,18 +2765,32 @@ export default function TaskIirPage({
             <textarea
               id="iir-remarks"
               rows={3}
-              disabled={!canWork}
+              disabled={!canEditInspection}
               placeholder="Deviations, NCR reference, calibration IDs, or release notes..."
               value={remarks}
               onChange={(e) => setRemarks(e.target.value)}
             />
           </div>
+        </section>
 
-          {(isInReview || isCompleted || managerReviewNotes) && (
-            <div className="iir-manager-review-panel">
+        {/* Post-Inspection Band: QC Manager Conditional Approval (Reflected from NCR) */}
+        {condSummary.hasConditionalApproval && (
+          <section className="iir-band iir-conditional-band" aria-label="QC Manager Conditional Approval">
+            <ConditionalApprovalSection
+              iirReport={{ ...task?.iirReport, iirNumber: task?.iirNumber }}
+              ncr={linkedNcr}
+              context="iir"
+              onOpenLinkedDoc={linkedNcr && onOpenNcrs ? () => onOpenNcrs(linkedNcr) : undefined}
+            />
+          </section>
+        )}
+
+        {(isInReview || isCompleted || managerReviewNotes || (canApproveThisIir && isInwardIir && !hasInitialGrn)) && (
+          <section className="iir-band" aria-label="Approver Verification and Review">
+            <div className="iir-manager-review-panel" style={{ marginTop: 0 }}>
               <div className="iir-manager-review-head">
                 <ShieldCheck size={16} strokeWidth={1.85} aria-hidden="true" />
-                <h3>QC Manager Review</h3>
+                <h3>Approver Verification &amp; Review</h3>
                 {task.iirReport?.reviewedByName && (
                   <span className="iir-reviewed-meta">
                     Reviewed by <strong>{task.iirReport.reviewedByName}</strong>
@@ -2618,24 +2800,44 @@ export default function TaskIirPage({
                   </span>
                 )}
               </div>
+              {isInwardIir && (!hasInitialGrn || isInReview || isCompleted) && (
+                <div className="iir-cell-field" style={{ marginBottom: 12 }}>
+                  <label htmlFor="iir-approver-grn">
+                    GRN Number
+                    {!hasInitialGrn && !isCompleted ? ' * (Mandatory to Approve IIR)' : ''}
+                  </label>
+                  <input
+                    id="iir-approver-grn"
+                    type="text"
+                    autoComplete="off"
+                    disabled={!canWork || !canApproveThisIir || (hasInitialGrn && !isInReview)}
+                    placeholder="Enter GRN Number before approving IIR (e.g. GRN-2026-041)"
+                    value={grnNumber}
+                    onChange={(e) => {
+                      setGrnNumber(e.target.value);
+                      if (formError) setFormError('');
+                    }}
+                  />
+                </div>
+              )}
               <div className="iir-remarks-block">
-                <label htmlFor="iir-manager-notes">QC Manager Review Comments / Sign-off Notes</label>
+                <label htmlFor="iir-manager-notes">Approver Comments / Sign-off Notes</label>
                 <textarea
                   id="iir-manager-notes"
                   rows={2}
-                  disabled={!canWork || !isManagerOrAdmin}
+                  disabled={!canWork || !canApproveThisIir}
                   placeholder={
-                    isManagerOrAdmin
-                      ? 'Enter QC Manager verification comments, disposition approval, or return feedback...'
-                      : 'Awaiting QC Manager review comments...'
+                    canApproveThisIir
+                      ? 'Enter verification comments, disposition approval, or return feedback...'
+                      : 'Awaiting approver review comments...'
                   }
                   value={managerReviewNotes}
                   onChange={(e) => setManagerReviewNotes(e.target.value)}
                 />
               </div>
             </div>
-          )}
-        </section>
+          </section>
+        )}
 
         <footer className="iir-sheet-footer">
           <div className="iir-footer-left">
@@ -2656,18 +2858,20 @@ export default function TaskIirPage({
 
           {canWork && (
             <div className="iir-footer-right">
-              <button
-                type="button"
-                className="btn btn-ghost tm-btn-icon"
-                disabled={Boolean(busyAction)}
-                title="Save Draft (Ctrl+S)"
-                onClick={() => handleAction('draft')}
-              >
-                <Save size={15} strokeWidth={1.75} aria-hidden="true" />
-                <span>{busyAction === 'draft' ? 'Saving...' : 'Save Draft'}</span>
-              </button>
+              {canEditInspection && (
+                <button
+                  type="button"
+                  className="btn btn-ghost tm-btn-icon"
+                  disabled={Boolean(busyAction)}
+                  title="Save Draft (Ctrl+S)"
+                  onClick={() => handleAction('draft')}
+                >
+                  <Save size={15} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{busyAction === 'draft' ? 'Saving...' : 'Save Draft'}</span>
+                </button>
+              )}
 
-              {isManagerOrAdmin ? (
+              {canApproveThisIir ? (
                 <>
                   {task.status === 'Review' ? (
                     <button
@@ -2715,7 +2919,7 @@ export default function TaskIirPage({
                   type="button"
                   className="btn btn-primary tm-btn-icon"
                   disabled={Boolean(busyAction)}
-                  title="Submit IIR & any NCR for QC Manager Review (Ctrl+Enter)"
+                  title="Submit IIR & any NCR for Assigned Approver Review (Ctrl+Enter)"
                   onClick={() => handleAction('review')}
                 >
                   <Send size={15} strokeWidth={1.85} aria-hidden="true" />
@@ -2723,8 +2927,8 @@ export default function TaskIirPage({
                     {busyAction === 'review'
                       ? 'Submitting for Review...'
                       : rejectedNum > 0
-                        ? 'Create NCR & Send to QC Manager'
-                        : 'Submit to QC Manager Review'}
+                        ? 'Create NCR & Send for Approval'
+                        : 'Submit for Approval'}
                   </span>
                 </button>
               )}
@@ -2746,7 +2950,7 @@ export default function TaskIirPage({
           : modalRow.specification?.trim()
             ? `${modalRow.specification.trim()}${specUnit ? ` ${specUnit}` : ''}`
             : specUnit;
-        const repeatSuggestion = canWork
+        const repeatSuggestion = canEditInspection
           ? getRepeatedSampleSuggestion(modalRow.samples, modalSampleCount)
           : null;
         const fillKey = repeatSuggestion
@@ -2814,7 +3018,7 @@ export default function TaskIirPage({
                       max={MAX_SAMPLE_COLUMNS}
                       autoComplete="off"
                       aria-label={`Number of samples for ${modalRow.parameter.trim() || sampleModalIdx + 1}`}
-                      disabled={!canWork}
+                      disabled={!canEditInspection}
                       value={modalRow.sampleCount ?? ''}
                       onFocus={(e) => e.currentTarget.select()}
                       onChange={(e) => handleModalSampleCountChange(e.target.value, modalSampleCount)}
@@ -2900,7 +3104,7 @@ export default function TaskIirPage({
                         type="text"
                         autoComplete="off"
                         className="iir-sample-input"
-                        disabled={!canWork}
+                        disabled={!canEditInspection}
                         placeholder={modalRow.specification || modalRow.uom || '—'}
                         value={modalRow.samples?.[sIdx] ?? ''}
                         onFocus={(e) => e.currentTarget.select()}
@@ -2933,25 +3137,37 @@ export default function TaskIirPage({
 
             <div className="iir-sample-modal-footer">
               <div className="iir-footer-right">
-                {canAddNextParam && (
+                {canEditInspection ? (
+                  <>
+                    {canAddNextParam && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        onClick={() => {
+                          closeSampleModal(false);
+                          addCheckRow();
+                        }}
+                      >
+                        Done &amp; Add Next Parameter
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => closeSampleModal(true)}
+                    >
+                      Save Samples
+                    </button>
+                  </>
+                ) : (
                   <button
                     type="button"
-                    className="btn btn-ghost"
-                    onClick={() => {
-                      closeSampleModal(false);
-                      addCheckRow();
-                    }}
+                    className="btn btn-primary"
+                    onClick={() => closeSampleModal(false)}
                   >
-                    Done &amp; Add Next Parameter
+                    Close
                   </button>
                 )}
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => closeSampleModal(true)}
-                >
-                  Save Samples
-                </button>
               </div>
             </div>
 

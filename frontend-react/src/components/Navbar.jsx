@@ -89,6 +89,39 @@ function MenuCardIcon({ type }) {
           <path d="m15.5 7.5 3 3L22 7l-3-3" />
         </svg>
       );
+    case 'register':
+      return (
+        <svg {...common}>
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <path d="M14 2v6h6" />
+          <path d="m9 15 2 2 4-4" />
+        </svg>
+      );
+    case 'box':
+      return (
+        <svg {...common}>
+          <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
+          <path d="m3.3 7 8.7 5 8.7-5" />
+          <path d="M12 22V12" />
+        </svg>
+      );
+    case 'alert':
+      return (
+        <svg {...common}>
+          <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+          <line x1="12" y1="9" x2="12" y2="13" />
+          <line x1="12" y1="17" x2="12.01" y2="17" />
+        </svg>
+      );
+    case 'clipboard':
+      return (
+        <svg {...common}>
+          <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2" />
+          <rect x="9" y="3" width="6" height="4" rx="1" />
+          <path d="M9 12h6" />
+          <path d="M9 16h4" />
+        </svg>
+      );
     default:
       return (
         <svg {...common}>
@@ -107,7 +140,14 @@ export default function Navbar({
   activeSection,
   ncrReviewCount = 0,
   drnCount = 0,
+  iirCount = 0,
+  firCount = 0,
+  virCount = 0,
+  grnCount = 0,
+  dirCount = 0,
+  dirPendingCount = 0,
   approvalsCount = 0,
+  canOpenApprovals,
   onSelectSection,
   onSelectTaskCategory,
   onRefresh,
@@ -125,6 +165,7 @@ export default function Navbar({
     user?.permissions?.approvals?.approve ??
       ['QC Manager', 'Administration'].includes(user?.role)
   );
+  const showApprovalsLink = canOpenApprovals !== undefined ? canOpenApprovals : canApprove;
   const canViewTraceability = Boolean(
     user?.permissions?.traceability?.view ?? canApprove
   );
@@ -203,7 +244,91 @@ export default function Navbar({
     },
   ];
 
-  const activeMenuCards = openMenu === 'tasks' ? taskCards : adminCards;
+  const registerCards = [
+    {
+      id: 'iirs',
+      icon: 'register',
+      tone: 'cyan',
+      title: 'IIR Register',
+      count: iirCount,
+      description: 'Inward Material Inspection reports (IIR) & sampling',
+      action: () => onSelectSection('iirs'),
+    },
+    {
+      id: 'firs',
+      icon: 'register',
+      tone: 'indigo',
+      title: 'FIR Register',
+      count: firCount,
+      description: 'Final & Device Inspection reports (Intermediate, Final & Visual)',
+      action: () => onSelectSection('firs'),
+    },
+    {
+      id: 'virs',
+      icon: 'register',
+      tone: 'amber',
+      title: 'VIR Register',
+      count: virCount,
+      description: 'Vendor-line Inspection reports (Sample, In-Process & FG QC)',
+      action: () => onSelectSection('virs'),
+    },
+    {
+      id: 'grns',
+      icon: 'box',
+      tone: 'emerald',
+      title: 'GRN Register',
+      count: grnCount,
+      description: 'Goods Receipt Note tracking & final GRN lot closures',
+      action: () => onSelectSection('grns'),
+    },
+    {
+      id: 'ncrs',
+      icon: 'alert',
+      tone: 'amber',
+      title: 'NCR Register',
+      count: ncrReviewCount,
+      badgeAlert: true,
+      description: 'Non-Conformance Reports, CAPA & QC Manager dispositions',
+      action: () => onSelectSection('ncrs'),
+    },
+    {
+      id: 'drns',
+      icon: 'alert',
+      tone: 'indigo',
+      title: 'DRN Register',
+      count: drnCount,
+      description: 'Discrepant / Rejection Notes & vendor return approvals',
+      action: () => onSelectSection('drns'),
+    },
+    {
+      id: 'dirs',
+      icon: 'clipboard',
+      tone: 'cyan',
+      title: 'DIR Register (Daily Work Log)',
+      count: dirPendingCount || dirCount,
+      badgeAlert: dirPendingCount > 0,
+      description: 'Daily QC Work Logs, worked hours & consolidated staff reports',
+      action: () => onSelectSection('dirs'),
+    },
+  ];
+
+  const isRegisterSection = [
+    'iirs',
+    'firs',
+    'virs',
+    'grns',
+    'ncrs',
+    'drns',
+    'dirs',
+  ].includes(activeSection);
+  const registersAttentionCount = ncrReviewCount + dirPendingCount;
+
+  const activeMenuCards =
+    openMenu === 'tasks'
+      ? taskCards
+      : openMenu === 'registers'
+        ? registerCards
+        : adminCards;
 
   return (
     <header
@@ -249,29 +374,23 @@ export default function Navbar({
 
             <button
               type="button"
-              className={`top-nav-link ${activeSection === 'ncrs' && !openMenu ? 'is-active' : ''}`}
-              onClick={() => {
-                setOpenMenu('');
-                onSelectSection('ncrs');
-              }}
+              className={`top-nav-link ${
+                (isRegisterSection && !openMenu) || openMenu === 'registers'
+                  ? 'is-open'
+                  : ''
+              }`}
+              onMouseEnter={() => setOpenMenu('registers')}
+              onClick={() => setOpenMenu((prev) => (prev === 'registers' ? '' : 'registers'))}
+              aria-expanded={openMenu === 'registers'}
             >
-              <span>NCR Register</span>
-              {ncrReviewCount > 0 && <span className="nav-badge-count">{ncrReviewCount}</span>}
+              <span>Registers</span>
+              {registersAttentionCount > 0 && (
+                <span className="nav-badge-count">{registersAttentionCount}</span>
+              )}
+              <ChevronIcon open={openMenu === 'registers'} />
             </button>
 
-            <button
-              type="button"
-              className={`top-nav-link ${activeSection === 'drns' && !openMenu ? 'is-active' : ''}`}
-              onClick={() => {
-                setOpenMenu('');
-                onSelectSection('drns');
-              }}
-            >
-              <span>DRN Register</span>
-              {drnCount > 0 && <span className="nav-badge-count is-neutral">{drnCount}</span>}
-            </button>
-
-            {canApprove && (
+            {showApprovalsLink && (
               <button
                 type="button"
                 className={`top-nav-link ${activeSection === 'approvals' && !openMenu ? 'is-active' : ''}`}
@@ -386,7 +505,9 @@ export default function Navbar({
         </div>
       </div>
 
-      {(openMenu === 'tasks' || (openMenu === 'admin' && canManageRbac)) && (
+      {(openMenu === 'tasks' ||
+        openMenu === 'registers' ||
+        (openMenu === 'admin' && canManageRbac)) && (
         <div className="mega-menu" role="region" aria-label="Navigation submenu">
           <div className="mega-menu-body">
             <div className="mega-menu-grid">
@@ -404,7 +525,17 @@ export default function Navbar({
                     <MenuCardIcon type={card.icon} />
                   </span>
                   <span className="mega-card-content">
-                    <span className="mega-card-title">{card.title}</span>
+                    <span className="mega-card-title">
+                      <span>{card.title}</span>
+                      {card.count > 0 && (
+                        <span
+                          className={`nav-badge-count ${card.badgeAlert ? '' : 'is-neutral'}`}
+                          style={{ marginLeft: 6 }}
+                        >
+                          {card.count}
+                        </span>
+                      )}
+                    </span>
                     <span className="mega-card-desc">{card.description}</span>
                   </span>
                   <span className="mega-card-arrow">
@@ -416,15 +547,25 @@ export default function Navbar({
 
             <div className="mega-spotlight">
               <div className="mega-spotlight-badge">
-                {openMenu === 'tasks' ? '3 Categories' : 'RBAC Active'}
+                {openMenu === 'tasks'
+                  ? '3 Categories'
+                  : openMenu === 'registers'
+                    ? '7 Registers'
+                    : 'RBAC Active'}
               </div>
               <div className="mega-spotlight-title">
-                {openMenu === 'tasks' ? 'Task Creation & Queue' : 'Administration Workspace'}
+                {openMenu === 'tasks'
+                  ? 'Task Creation & Queue'
+                  : openMenu === 'registers'
+                    ? 'QMS Quality Registers'
+                    : 'Administration Workspace'}
               </div>
               <p className="mega-spotlight-text">
                 {openMenu === 'tasks'
                   ? 'Create Inward, Device, and Vendor-line inspection tasks.'
-                  : 'Manage users, designations, and RBAC roles across ikin.'}
+                  : openMenu === 'registers'
+                    ? 'Access IIR, FIR, VIR, GRN, NCR, DRN, and Daily Work Log (DIR) registers.'
+                    : 'Manage users, designations, and RBAC roles across ikin.'}
               </p>
               <button
                 type="button"
@@ -435,12 +576,18 @@ export default function Navbar({
                   if (openMenu === 'tasks') {
                     onSelectTaskCategory('');
                     onSelectSection('tasks');
+                  } else if (openMenu === 'registers') {
+                    onSelectSection('dirs');
                   } else {
                     onSelectSection('users');
                   }
                 }}
               >
-                {openMenu === 'tasks' ? 'Open Task Manager' : 'Open User Management'}
+                {openMenu === 'tasks'
+                  ? 'Open Task Manager'
+                  : openMenu === 'registers'
+                    ? 'Open Daily Work Log (DIR)'
+                    : 'Open User Management'}
               </button>
             </div>
           </div>

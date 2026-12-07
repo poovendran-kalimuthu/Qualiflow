@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
-  ArrowRight,
   CheckCircle2,
   ClipboardCheck,
   Clock,
@@ -8,16 +8,19 @@ import {
   FileWarning,
   RotateCcw,
   Search,
+  ShieldAlert,
   ShieldCheck,
+  Unlock,
+  X,
 } from 'lucide-react';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
-import { QualityRecordDetailModal } from './QualityRecordCard.jsx';
 import { TaskTimelineModal } from './TaskTimelineOverview.jsx';
 import {
   downloadDrnPdfReport,
   downloadIirPdfReport,
   downloadNcrPdfReport,
 } from '../utils/iirPdfReport.js';
+import { downloadDirPdfReport } from '../utils/dirPdfReport.js';
 import {
   addCapaDraftRow,
   getCapaDraftRows,
@@ -28,7 +31,8 @@ import {
   updateCapaDraftRow,
   validateConditionalQty,
 } from '../utils/capaHelpers.js';
-import { isTaskAssigner } from '../utils/taskAccess.js';
+import { canApproveSubmittedIir, isTaskAssigner } from '../utils/taskAccess.js';
+import { notifyError } from '../utils/toastBus.js';
 
 function isDrnRecord(ncr) {
   return Boolean(ncr?.drnNumber) || ncr?.status === 'DRN Issued';
@@ -47,22 +51,31 @@ function getInitials(name = 'Q') {
 export default function ApprovalsPanel({
   tasks = [],
   ncrs = [],
+  dirs = [],
   currentUser,
   loading = false,
   onApproveTask,
   onReturnTask,
   onReleaseGrn,
   onReviewNcr,
+  onReviewDir,
   onOpenIir,
   onOpenNcrs,
   onOpenDrns,
+  onOpenDirs,
+  onOpenNcrReview,
 }) {
-  const [activeTab, setActiveTab] = useState('task'); // 'task' | 'grn' | 'iir' | 'ncr' | 'drn'
+  const isManagerOrAdmin = Boolean(
+    currentUser?.permissions?.approvals?.approve ??
+      ['QC Manager', 'Administration'].includes(currentUser?.role)
+  );
+  const [activeTab, setActiveTab] = useState(() => (isManagerOrAdmin ? 'task' : 'iir')); // 'task' | 'grn' | 'iir' | 'ncr' | 'drn' | 'dir'
   const [viewFilter, setViewFilter] = useState('pending'); // 'pending' | 'completed'
   const [search, setSearch] = useState('');
   const [taskNotesById, setTaskNotesById] = useState({});
   const [busyTaskId, setBusyTaskId] = useState('');
   const [timelineTaskId, setTimelineTaskId] = useState('');
+  const [timelineModalMode, setTimelineModalMode] = useState(''); // '' | 'task' | 'grn'
 
   // Shared modal state for CAPA & NCR dispositions
   const [selectedNcrId, setSelectedNcrId] = useState('');
@@ -73,10 +86,13 @@ export default function ApprovalsPanel({
   const [ncrErrorById, setNcrErrorById] = useState({});
   const [busyNcrId, setBusyNcrId] = useState('');
 
-  const isManagerOrAdmin = Boolean(
-    currentUser?.permissions?.approvals?.approve ??
-      ['QC Manager', 'Administration'].includes(currentUser?.role)
-  );
+  // DIR Verify Modal state
+  const [verifyDirId, setVerifyDirId] = useState('');
+  const [dirNotesById, setDirNotesById] = useState({});
+  const [dirErrorById, setDirErrorById] = useState({});
+  const [busyDirId, setBusyDirId] = useState('');
+
+  const effectiveTab = isManagerOrAdmin ? activeTab : 'iir';
   const term = search.trim().toLowerCase();
 
   // Map open/linked NCRs by taskId
@@ -218,18 +234,18 @@ export default function ApprovalsPanel({
       .filter(matchesTaskSearch);
   }, [tasks, ncrByTaskId, viewFilter, term]);
 
-  // 3. IIR Approvals: Inspector-completed IIRs awaiting QC Manager verification & approval (Accepted Qty only)
+  // 3. IIR Approvals: Inspector-completed IIRs awaiting assigned Manager/Engineer verification & approval (Accepted Qty only)
   const iirApprovalItems = useMemo(() => {
     return tasks
       .filter((t) => Boolean(t.iirNumber || t.iirReport))
       .filter((t) => {
         if (viewFilter === 'pending') {
-          return t.status === 'Review';
+          return t.status === 'Review' && canApproveSubmittedIir(t, currentUser);
         }
-        return t.status === 'Complete';
+        return t.status === 'Complete' && (isManagerOrAdmin || canApproveSubmittedIir(t, currentUser));
       })
       .filter(matchesTaskSearch);
-  }, [tasks, viewFilter, term]);
+  }, [tasks, viewFilter, term, currentUser, isManagerOrAdmin]);
 
   // 4. NCR Approvals: Non-DRN NCR records needing CAPA / approval / disposition
   const ncrApprovalItems = useMemo(() => {
@@ -261,15 +277,63 @@ export default function ApprovalsPanel({
       .filter(matchesNcrSearch);
   }, [ncrs, viewFilter, term]);
 
+  // 6. DIR Approvals: Daily Inspection Reports (Pending Approval or Edit Requests)
+  const isPendingDirItem = (d) =>
+    d?.status === 'Pending Approval' || d?.editRequest?.status === 'Pending';
+
+  const matchesDirSearch = (d) => {
+    if (!term) return true;
+    const entriesMatch = Array.isArray(d?.entries)
+      ? d.entries.some(
+          (e) =>
+            (e.partName || '').toLowerCase().includes(term) ||
+            (e.qcCategory || '').toLowerCase().includes(term) ||
+            (e.refNumber || '').toLowerCase().includes(term)
+        )
+      : false;
+    return (
+      entriesMatch ||
+      (d.dirNumber || '').toLowerCase().includes(term) ||
+      (d.staffName || '').toLowerCase().includes(term) ||
+      (d.staffEmail || '').toLowerCase().includes(term) ||
+      (d.reportDate || '').toLowerCase().includes(term) ||
+      (d.editRequest?.reason || '').toLowerCase().includes(term)
+    );
+  };
+
+  const dirApprovalItems = useMemo(() => {
+    return dirs
+      .filter((d) => {
+        if (viewFilter === 'pending') return isPendingDirItem(d);
+        return d.status === 'Approved' && d.editRequest?.status !== 'Pending';
+      })
+      .filter(matchesDirSearch)
+      .sort((a, b) => {
+        const rank = (d) =>
+          d.editRequest?.status === 'Pending' ? 0 : d.status === 'Pending Approval' ? 1 : 2;
+        return rank(a) - rank(b);
+      });
+  }, [dirs, viewFilter, term]);
+
   const pendingTaskCount = tasks.filter(isPendingTaskApproval).length;
   const pendingGrnCount = tasks.filter(isGrnReadyTask).length;
   const pendingIirCount = tasks.filter(
-    (t) => Boolean(t.iirNumber || t.iirReport) && t.status === 'Review'
+    (t) =>
+      Boolean(t.iirNumber || t.iirReport) &&
+      t.status === 'Review' &&
+      canApproveSubmittedIir(t, currentUser)
   ).length;
   const pendingNcrCount = ncrs.filter((n) => !isDrnRecord(n) && !n.grnClosed).length;
   const pendingDrnCount = ncrs.filter((n) => isDrnRecord(n) && !n.grnClosed).length;
-  const totalBadgeCount =
-    pendingTaskCount + pendingGrnCount + pendingIirCount + pendingNcrCount + pendingDrnCount;
+  const pendingDirCount = dirs.filter(isPendingDirItem).length;
+  const totalBadgeCount = isManagerOrAdmin
+    ? pendingTaskCount +
+      pendingGrnCount +
+      pendingIirCount +
+      pendingNcrCount +
+      pendingDrnCount +
+      pendingDirCount
+    : pendingIirCount;
 
   const selectedNcr = useMemo(
     () => ncrs.find((n) => n._id === selectedNcrId) || null,
@@ -280,6 +344,34 @@ export default function ApprovalsPanel({
     () => tasks.find((t) => t._id === timelineTaskId) || null,
     [tasks, timelineTaskId]
   );
+
+  const verifyDirDoc = useMemo(
+    () => dirs.find((d) => d._id === verifyDirId) || null,
+    [dirs, verifyDirId]
+  );
+
+  async function handleDirDecision(dirDoc, action) {
+    if (!dirDoc || !onReviewDir || busyDirId) return;
+    setDirErrorById((prev) => ({ ...prev, [dirDoc._id]: '' }));
+    setBusyDirId(dirDoc._id);
+    try {
+      await onReviewDir(dirDoc._id, {
+        action,
+        managerNotes: dirNotesById[dirDoc._id] ?? dirDoc.managerNotes ?? '',
+        allowLinkedFieldEdit:
+          action === 'grant_edit' &&
+          (dirDoc.editRequest?.scope === 'linked_fields' ||
+            dirDoc.editRequest?.scope === 'both' ||
+            !dirDoc.editRequest?.scope),
+      });
+      setVerifyDirId('');
+    } catch (err) {
+      setDirErrorById((prev) => ({ ...prev, [dirDoc._id]: err.message }));
+      notifyError(err.message, 'DIR Review');
+    } finally {
+      setBusyDirId('');
+    }
+  }
 
   function updateCapaField(ncr, rowIdx, field, value) {
     if (!ncr) return;
@@ -308,13 +400,15 @@ export default function ApprovalsPanel({
       !['close_grn', 'return_to_engineer', 'approve_ncr'].includes(action) &&
       capaActivities.length === 0
     ) {
+      const msg =
+        action === 'save_capa'
+          ? 'Enter Root Cause, Corrective Action, or Preventive Action to save CAPA.'
+          : 'Add CAPA details before completing this NCR disposition.';
       setNcrErrorById((prev) => ({
         ...prev,
-        [ncr._id]:
-          action === 'save_capa'
-            ? 'Enter Root Cause, Corrective Action, or Preventive Action to save CAPA.'
-            : 'Add CAPA details before completing this NCR disposition.',
+        [ncr._id]: msg,
       }));
+      notifyError(msg, 'CAPA Required');
       return;
     }
 
@@ -323,6 +417,7 @@ export default function ApprovalsPanel({
       const check = validateConditionalQty(ncr, conditionalQtyById);
       if (check.error) {
         setNcrErrorById((prev) => ({ ...prev, [ncr._id]: check.error }));
+        notifyError(check.error, 'Conditional Quantity');
         return;
       }
       conditionalQtyPayload = check.qty;
@@ -341,8 +436,14 @@ export default function ApprovalsPanel({
         managerNotes: ncrNotesById[ncr._id] ?? ncr.managerNotes ?? '',
         deviationRef: deviationRefsById[ncr._id] ?? ncr.deviationRef ?? '',
       });
+      setConditionalQtyById((prev) => {
+        const next = { ...prev };
+        delete next[ncr._id];
+        return next;
+      });
     } catch (err) {
       setNcrErrorById((prev) => ({ ...prev, [ncr._id]: err.message }));
+      notifyError(err.message, 'NCR Review');
     } finally {
       setBusyNcrId('');
     }
@@ -352,13 +453,20 @@ export default function ApprovalsPanel({
     if (!task || busyTaskId) return;
     setBusyTaskId(task._id);
     try {
-      const notes = taskNotesById[task._id] ?? task.iirReport?.managerReviewNotes ?? '';
+      const notes =
+        taskNotesById[task._id] ??
+        (task.requiresTaskApproval ? task.taskApprovalNotes : task.iirReport?.managerReviewNotes) ??
+        '';
       if (decision === 'approve') {
         await onApproveTask?.(task, notes);
       } else if (decision === 'close_grn') {
         await onReleaseGrn?.(task, notes);
       } else {
         await onReturnTask?.(task, notes);
+      }
+      if (timelineTaskId === task._id) {
+        setTimelineTaskId('');
+        setTimelineModalMode('');
       }
     } finally {
       setBusyTaskId('');
@@ -469,6 +577,9 @@ export default function ApprovalsPanel({
               <span className="kb-detail-label">Accepted (IIR)</span>
               <span className="kb-detail-value">
                 {ncr.acceptedQty ?? 0} / {ncr.receivedQty ?? 0} pcs
+                {Number(ncr.conditionallyApprovedQty || 0) > 0
+                  ? ` (+${ncr.conditionallyApprovedQty} cond.)`
+                  : ''}
               </span>
             </div>
             <div className="kb-detail-item">
@@ -536,63 +647,23 @@ export default function ApprovalsPanel({
                 </button>
               )}
 
-              {isOpen && ncr.status === 'Pending Approval' && isManagerOrAdmin && (
-                <>
-                  <button
-                    type="button"
-                    className="kb-advance-btn"
-                    disabled={busyNcrId === ncr._id}
-                    title="Return NCR back to QC Engineer"
-                    onClick={() => handleNcrAction(ncr, 'return_to_engineer')}
-                  >
-                    <RotateCcw size={12} strokeWidth={1.85} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="kb-advance-btn is-accept"
-                    disabled={busyNcrId === ncr._id}
-                    title={`Approve NCR (${ncr.proposedDisposition || 'Proceed'})`}
-                    onClick={() => handleNcrAction(ncr, 'approve_ncr')}
-                  >
-                    <CheckCircle2 size={12} strokeWidth={2} aria-hidden="true" />
-                    <span>{busyNcrId === ncr._id ? 'Approving...' : 'Approve NCR'}</span>
-                  </button>
-                </>
-              )}
-
-              {isOpen &&
-                !['Review', 'Pending Approval'].includes(ncr.status) &&
-                isManagerOrAdmin && (
-                <button
-                  type="button"
-                  className="kb-advance-btn is-accept"
-                  disabled={busyNcrId === ncr._id || splitBlocked}
-                  title={
-                    splitBlocked
-                      ? `Complete all split tasks (${splitStats.completed}/${splitStats.total}) before closing GRN`
-                      : 'Approve and close linked GRN'
-                  }
-                  onClick={() => handleNcrAction(ncr, 'close_grn')}
-                >
-                  <CheckCircle2 size={12} strokeWidth={2} aria-hidden="true" />
-                  <span>
-                    {busyNcrId === ncr._id
-                      ? 'Closing...'
-                      : splitBlocked
-                        ? `Waiting Split (${splitStats.completed}/${splitStats.total})`
-                        : 'Approve GRN'}
-                  </span>
-                </button>
-              )}
-
               <button
                 type="button"
                 className={`kb-advance-btn ${
-                  isOpen && isManagerOrAdmin && ncr.status === 'Review'
-                    ? 'is-accept'
-                    : 'is-view-iir'
+                  isOpen && isManagerOrAdmin ? 'is-accept' : 'is-view-iir'
                 }`}
-                onClick={() => setSelectedNcrId(ncr._id)}
+                onClick={() =>
+                  onOpenNcrReview
+                    ? onOpenNcrReview(ncr, isDrnQueue ? 'drn' : 'ncr')
+                    : setSelectedNcrId(ncr._id)
+                }
+                title={
+                  isOpen && isManagerOrAdmin
+                    ? isDrnQueue
+                      ? 'Verify DRN details before approving GRN closure'
+                      : 'Verify NCR & CAPA details before approving'
+                    : 'View details'
+                }
               >
                 {isDrnQueue ? (
                   <FileWarning size={12} strokeWidth={1.9} aria-hidden="true" />
@@ -601,9 +672,9 @@ export default function ApprovalsPanel({
                 )}
                 <span>
                   {isOpen && isManagerOrAdmin
-                    ? ncr.status === 'Review'
-                      ? 'CAPA & Review'
-                      : 'Details'
+                    ? isDrnQueue
+                      ? 'Verify DRN'
+                      : 'Verify NCR'
                     : 'View'}
                 </span>
               </button>
@@ -627,7 +698,8 @@ export default function ApprovalsPanel({
             )}
           </div>
           <p className="panel-subtitle">
-            Manage tasks created by you, GRN releases, IIR reviews, NCR dispositions, and DRN approvals.
+            Manage tasks created by you, GRN releases, IIR reviews, NCR dispositions, DRN approvals,
+            and Daily QC Work Logs (DIR).
           </p>
         </div>
 
@@ -642,7 +714,7 @@ export default function ApprovalsPanel({
               type="search"
               autoComplete="off"
               aria-label="Search approvals"
-              placeholder="Search task, GRN, IIR, NCR, DRN..."
+              placeholder="Search task, GRN, IIR, NCR, DRN, DIR..."
               value={search}
               disabled={loading}
               onChange={(e) => setSearch(e.target.value)}
@@ -653,60 +725,79 @@ export default function ApprovalsPanel({
 
       <div className="approvals-toolbar">
         <div className="approvals-tabs" role="tablist" aria-label="Approval queues">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'task'}
-            className={`approvals-tab ${activeTab === 'task' ? 'is-active' : ''}`}
-            onClick={() => setActiveTab('task')}
-          >
-            <span>1. Task</span>
-            <span className="ncr-filter-count">{pendingTaskCount}</span>
-          </button>
+          {isManagerOrAdmin && (
+            <>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveTab === 'task'}
+                className={`approvals-tab ${effectiveTab === 'task' ? 'is-active' : ''}`}
+                onClick={() => setActiveTab('task')}
+              >
+                <span>1. Task</span>
+                <span className="ncr-filter-count">{pendingTaskCount}</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveTab === 'grn'}
+                className={`approvals-tab ${effectiveTab === 'grn' ? 'is-active' : ''}`}
+                onClick={() => setActiveTab('grn')}
+              >
+                <span>2. GRN Approvals</span>
+                <span className="ncr-filter-count">{pendingGrnCount}</span>
+              </button>
+            </>
+          )}
 
           <button
             type="button"
             role="tab"
-            aria-selected={activeTab === 'grn'}
-            className={`approvals-tab ${activeTab === 'grn' ? 'is-active' : ''}`}
-            onClick={() => setActiveTab('grn')}
-          >
-            <span>2. GRN Approvals</span>
-            <span className="ncr-filter-count">{pendingGrnCount}</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'iir'}
-            className={`approvals-tab ${activeTab === 'iir' ? 'is-active' : ''}`}
+            aria-selected={effectiveTab === 'iir'}
+            className={`approvals-tab ${effectiveTab === 'iir' ? 'is-active' : ''}`}
             onClick={() => setActiveTab('iir')}
           >
-            <span>3. IIR Approvals</span>
+            <span>{isManagerOrAdmin ? '3. IIR Approvals' : 'IIR Approvals'}</span>
             <span className="ncr-filter-count">{pendingIirCount}</span>
           </button>
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'ncr'}
-            className={`approvals-tab ${activeTab === 'ncr' ? 'is-active' : ''}`}
-            onClick={() => setActiveTab('ncr')}
-          >
-            <span>4. NCR Approvals</span>
-            <span className="ncr-filter-count">{pendingNcrCount}</span>
-          </button>
+          {isManagerOrAdmin && (
+            <>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveTab === 'ncr'}
+                className={`approvals-tab ${effectiveTab === 'ncr' ? 'is-active' : ''}`}
+                onClick={() => setActiveTab('ncr')}
+              >
+                <span>4. NCR Approvals</span>
+                <span className="ncr-filter-count">{pendingNcrCount}</span>
+              </button>
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'drn'}
-            className={`approvals-tab ${activeTab === 'drn' ? 'is-active' : ''}`}
-            onClick={() => setActiveTab('drn')}
-          >
-            <span>5. DRN Approvals</span>
-            <span className="ncr-filter-count">{pendingDrnCount}</span>
-          </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveTab === 'drn'}
+                className={`approvals-tab ${effectiveTab === 'drn' ? 'is-active' : ''}`}
+                onClick={() => setActiveTab('drn')}
+              >
+                <span>5. DRN Approvals</span>
+                <span className="ncr-filter-count">{pendingDrnCount}</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveTab === 'dir'}
+                className={`approvals-tab ${effectiveTab === 'dir' ? 'is-active' : ''}`}
+                onClick={() => setActiveTab('dir')}
+              >
+                <span>6. DIR Approvals</span>
+                <span className="ncr-filter-count">{pendingDirCount}</span>
+              </button>
+            </>
+          )}
         </div>
 
         <div className="ncr-filter-row" style={{ marginBottom: 0 }}>
@@ -728,9 +819,9 @@ export default function ApprovalsPanel({
       </div>
 
       {/* 1. Task & 3. IIR Approvals */}
-      {(activeTab === 'task' || activeTab === 'iir') &&
+      {(effectiveTab === 'task' || effectiveTab === 'iir') &&
         (() => {
-          const isIirTab = activeTab === 'iir';
+          const isIirTab = effectiveTab === 'iir';
           const list = isIirTab ? iirApprovalItems : taskApprovalItems;
           if (loading) {
             return (
@@ -778,6 +869,14 @@ export default function ApprovalsPanel({
                 const showTaskApprovalBar = !isIirTab
                   ? awaitingTaskApproval || isReview
                   : isReview;
+                const canActOnThisItem = isIirTab
+                  ? canApproveSubmittedIir(task, currentUser)
+                  : isManagerOrAdmin;
+                const designatedApproverLabel =
+                  (task.assignedByRole === 'QC Inspector'
+                    ? task.taskApprovedByName || task.taskApprovedBy
+                    : task.assignedByName || task.assignedBy || task.createdBy) ||
+                  'Assigned Approver';
                 const isBusy = busyTaskId === task._id;
                 const statusLabel = !isIirTab
                   ? task.taskApprovedAt && !awaitingTaskApproval
@@ -905,26 +1004,6 @@ export default function ApprovalsPanel({
                       </div>
                     </div>
 
-                    {showTaskApprovalBar && isManagerOrAdmin && (
-                      <div className="approvals-note-row">
-                        <input
-                          type="text"
-                          autoComplete="off"
-                          aria-label={`Approval comment for ${task.taskCode}`}
-                          placeholder="Optional QC Manager approval comment..."
-                          value={
-                            taskNotesById[task._id] ??
-                            (awaitingTaskApproval ? task.taskApprovalNotes : rpt.managerReviewNotes) ??
-                            ''
-                          }
-                          disabled={isBusy}
-                          onChange={(e) =>
-                            setTaskNotesById((prev) => ({ ...prev, [task._id]: e.target.value }))
-                          }
-                        />
-                      </div>
-                    )}
-
                     <div className="kb-card-bottom">
                       <div className="kb-card-footer">
                         <div className="kb-assignee" title={inspectorName}>
@@ -937,7 +1016,10 @@ export default function ApprovalsPanel({
                             type="button"
                             className="kb-advance-btn"
                             title="View task overview and activity timeline"
-                            onClick={() => setTimelineTaskId(task._id)}
+                            onClick={() => {
+                              setTimelineModalMode('');
+                              setTimelineTaskId(task._id);
+                            }}
                           >
                             <Clock size={12} strokeWidth={1.85} aria-hidden="true" />
                             <span>Timeline</span>
@@ -955,61 +1037,77 @@ export default function ApprovalsPanel({
                             </button>
                           )}
 
-                          {onOpenIir && (
-                            <button
-                              type="button"
-                              className="kb-advance-btn"
-                              title={isIirTab ? 'Verify IIR inspection details & measurements' : 'Open Task / IIR workspace'}
-                              onClick={() => onOpenIir(task)}
-                            >
-                              <ClipboardCheck size={12} strokeWidth={1.85} aria-hidden="true" />
-                              <span>{isIirTab ? 'Verify IIR' : task.iirNumber ? 'IIR' : 'Open'}</span>
-                            </button>
-                          )}
-
-                          {showTaskApprovalBar && isManagerOrAdmin && (
-                            !isIirTab && awaitingTaskApproval && !isReview ? (
-                              <button
-                                type="button"
-                                className="kb-advance-btn is-accept"
-                                disabled={isBusy}
-                                onClick={() => handleTaskDecision(task, 'approve')}
-                              >
-                                <CheckCircle2 size={12} strokeWidth={2} aria-hidden="true" />
-                                <span>{isBusy ? 'Approving...' : 'Approve Task'}</span>
-                              </button>
-                            ) : (
-                              <>
-                                <button
-                                  type="button"
-                                  className="kb-advance-btn"
-                                  disabled={isBusy}
-                                  title="Return to inspector for revision"
-                                  onClick={() => handleTaskDecision(task, 'return')}
-                                >
-                                  <RotateCcw size={12} strokeWidth={1.85} aria-hidden="true" />
-                                </button>
+                          {isIirTab ? (
+                            canActOnThisItem && showTaskApprovalBar ? (
+                              onOpenIir && (
                                 <button
                                   type="button"
                                   className="kb-advance-btn is-accept"
-                                  disabled={isBusy}
-                                  title={
-                                    isIirTab
-                                      ? `Approve IIR for ${accepted} accepted pcs only`
-                                      : 'Approve task'
-                                  }
-                                  onClick={() => handleTaskDecision(task, 'approve')}
+                                  title="Open IIR inspection sheet to verify details before approving or returning"
+                                  onClick={() => onOpenIir(task)}
                                 >
-                                  <CheckCircle2 size={12} strokeWidth={2} aria-hidden="true" />
-                                  <span>
-                                    {isBusy
-                                      ? 'Approving...'
-                                      : isIirTab
-                                        ? 'Approve IIR'
-                                        : 'Approve'}
-                                  </span>
+                                  <ClipboardCheck size={12} strokeWidth={1.85} aria-hidden="true" />
+                                  <span>Verify IIR</span>
                                 </button>
+                              )
+                            ) : showTaskApprovalBar ? (
+                              <>
+                                {onOpenIir && (
+                                  <button
+                                    type="button"
+                                    className="kb-advance-btn"
+                                    title="View IIR inspection sheet"
+                                    onClick={() => onOpenIir(task)}
+                                  >
+                                    <ClipboardCheck size={12} strokeWidth={1.85} aria-hidden="true" />
+                                    <span>View IIR</span>
+                                  </button>
+                                )}
+                                <span
+                                  className="kb-locked-pill is-pending"
+                                  title={`Only ${designatedApproverLabel} or Administration can approve this IIR`}
+                                >
+                                  <span>Approver: {designatedApproverLabel}</span>
+                                </span>
                               </>
+                            ) : (
+                              onOpenIir && (
+                                <button
+                                  type="button"
+                                  className="kb-advance-btn"
+                                  title="View approved IIR inspection sheet"
+                                  onClick={() => onOpenIir(task)}
+                                >
+                                  <ClipboardCheck size={12} strokeWidth={1.85} aria-hidden="true" />
+                                  <span>View IIR</span>
+                                </button>
+                              )
+                            )
+                          ) : showTaskApprovalBar && canActOnThisItem ? (
+                            <button
+                              type="button"
+                              className="kb-advance-btn is-accept"
+                              disabled={isBusy}
+                              title="Verify task details and timeline before approving"
+                              onClick={() => {
+                                setTimelineModalMode('task');
+                                setTimelineTaskId(task._id);
+                              }}
+                            >
+                              <ShieldCheck size={12} strokeWidth={1.9} aria-hidden="true" />
+                              <span>Verify Task</span>
+                            </button>
+                          ) : (
+                            onOpenIir && (
+                              <button
+                                type="button"
+                                className="kb-advance-btn"
+                                title="Open Task / IIR workspace"
+                                onClick={() => onOpenIir(task)}
+                              >
+                                <ClipboardCheck size={12} strokeWidth={1.85} aria-hidden="true" />
+                                <span>{task.iirNumber ? 'IIR' : 'Open'}</span>
+                              </button>
                             )
                           )}
                         </div>
@@ -1023,7 +1121,7 @@ export default function ApprovalsPanel({
         })()}
 
       {/* 2. GRN Approvals */}
-      {activeTab === 'grn' &&
+      {isManagerOrAdmin && effectiveTab === 'grn' &&
         (loading ? (
           <TasksSkeletonGrid count={6} label="Loading GRN approvals" />
         ) : grnApprovalItems.length === 0 ? (
@@ -1189,7 +1287,10 @@ export default function ApprovalsPanel({
                           type="button"
                           className="kb-advance-btn"
                           title="View task overview and activity timeline"
-                          onClick={() => setTimelineTaskId(task._id)}
+                          onClick={() => {
+                            setTimelineModalMode('');
+                            setTimelineTaskId(task._id);
+                          }}
                         >
                           <Clock size={12} strokeWidth={1.85} aria-hidden="true" />
                           <span>Timeline</span>
@@ -1210,10 +1311,14 @@ export default function ApprovalsPanel({
                             <button
                               type="button"
                               className="kb-advance-btn is-accept"
-                              onClick={() => setSelectedNcrId(linkedNcr._id)}
+                              onClick={() =>
+                                onOpenNcrReview
+                                  ? onOpenNcrReview(linkedNcr, 'ncr')
+                                  : setSelectedNcrId(linkedNcr._id)
+                              }
                             >
                               <ShieldCheck size={12} strokeWidth={1.9} aria-hidden="true" />
-                              <span>Resolve NCR</span>
+                              <span>Verify NCR</span>
                             </button>
                           ) : splitBlocked ? (
                             <button
@@ -1233,10 +1338,14 @@ export default function ApprovalsPanel({
                               type="button"
                               className="kb-advance-btn is-accept"
                               disabled={isBusy}
-                              onClick={() => handleTaskDecision(task, 'close_grn')}
+                              title="Verify IIR & NCR details before approving GRN closure"
+                              onClick={() => {
+                                setTimelineModalMode('grn');
+                                setTimelineTaskId(task._id);
+                              }}
                             >
-                              <ArrowRight size={12} strokeWidth={2} aria-hidden="true" />
-                              <span>{isBusy ? 'Closing...' : 'Approve & Close GRN'}</span>
+                              <ShieldCheck size={12} strokeWidth={1.9} aria-hidden="true" />
+                              <span>Verify GRN</span>
                             </button>
                           )
                         )}
@@ -1250,7 +1359,7 @@ export default function ApprovalsPanel({
         ))}
 
       {/* 4. NCR Approvals */}
-      {activeTab === 'ncr' &&
+      {effectiveTab === 'ncr' &&
         (loading ? (
           <TasksSkeletonGrid count={6} label="Loading NCR approvals" />
         ) : ncrApprovalItems.length === 0 ? (
@@ -1268,7 +1377,7 @@ export default function ApprovalsPanel({
         ))}
 
       {/* 5. DRN Approvals */}
-      {activeTab === 'drn' &&
+      {effectiveTab === 'drn' &&
         (loading ? (
           <TasksSkeletonGrid count={6} label="Loading DRN approvals" />
         ) : drnApprovalItems.length === 0 ? (
@@ -1285,58 +1394,440 @@ export default function ApprovalsPanel({
           </div>
         ))}
 
-      <QualityRecordDetailModal
-        mode="ncr"
-        record={selectedNcr}
-        isManagerOrAdmin={isManagerOrAdmin}
-        capaActivities={getCapaDraftRows(selectedNcr, capaDrafts)}
-        deviationRef={
-          selectedNcr ? deviationRefsById[selectedNcr._id] ?? selectedNcr.deviationRef ?? '' : ''
-        }
-        conditionalQty={getConditionalQtyInput(selectedNcr, conditionalQtyById)}
-        managerNotes={
-          selectedNcr ? ncrNotesById[selectedNcr._id] ?? selectedNcr.managerNotes ?? '' : ''
-        }
-        error={selectedNcr ? ncrErrorById[selectedNcr._id] || '' : ''}
-        busy={Boolean(selectedNcr && busyNcrId === selectedNcr._id)}
-        onClose={() => setSelectedNcrId('')}
-        onChangeCapaRow={(rowIdx, field, value) =>
-          updateCapaField(selectedNcr, rowIdx, field, value)
-        }
-        onAddCapaRow={() => addCapaRow(selectedNcr)}
-        onRemoveCapaRow={(rowIdx) => removeCapaRow(selectedNcr, rowIdx)}
-        onChangeDeviationRef={(value) => {
-          if (!selectedNcr) return;
-          setDeviationRefsById((prev) => ({ ...prev, [selectedNcr._id]: value }));
-        }}
-        onChangeConditionalQty={(value) => {
-          if (!selectedNcr) return;
-          setNcrErrorById((prev) => ({ ...prev, [selectedNcr._id]: '' }));
-          setConditionalQtyById((prev) => ({ ...prev, [selectedNcr._id]: value }));
-        }}
-        onChangeManagerNotes={(value) => {
-          if (!selectedNcr) return;
-          setNcrNotesById((prev) => ({ ...prev, [selectedNcr._id]: value }));
-        }}
-        onSaveDetails={(details) =>
-          selectedNcr && onReviewNcr
-            ? onReviewNcr(selectedNcr._id, { action: 'update_details', ...details })
-            : undefined
-        }
-        onNcrAction={(action) => handleNcrAction(selectedNcr, action)}
-        onDownloadPrimaryPdf={downloadNcrPdfReport}
-        onDownloadDrnPdf={downloadDrnPdfReport}
-        onOpenLinkedIir={(taskId) => {
-          const matched = tasks.find((t) => t._id === taskId);
-          if (matched && onOpenIir) onOpenIir(matched);
-        }}
-        onSwitchRegister={selectedNcr?.drnNumber ? onOpenDrns : onOpenNcrs}
-      />
+      {/* 6. DIR Approvals */}
+      {effectiveTab === 'dir' &&
+        (loading ? (
+          <TasksSkeletonGrid count={6} label="Loading DIR approvals" />
+        ) : dirApprovalItems.length === 0 ? (
+          <div className="empty-state">
+            <span>
+              {viewFilter === 'pending'
+                ? 'No Daily Work Logs (DIR) or edit requests awaiting approval.'
+                : 'No approved DIR records match your search.'}
+            </span>
+          </div>
+        ) : (
+          <div className="kb-cards-grid section-transition">
+            {dirApprovalItems.map((d) => {
+              const hasPendingEdit = d.editRequest?.status === 'Pending';
+              const isPendingDir = d.status === 'Pending Approval' || hasPendingEdit;
+              const totals = d.totals || {};
+              return (
+                <article key={d._id} className="kb-card">
+                  <div className="kb-card-top">
+                    <div className="kb-card-tags">
+                      <span className={`tm-cat-pill ${hasPendingEdit ? 'tm-cat-vendor' : 'tm-cat-inward'}`}>
+                        {hasPendingEdit ? 'Edit Request' : 'DIR Log'}
+                      </span>
+                      <span
+                        className={`kb-status-pill ${
+                          d.status === 'Approved' && !hasPendingEdit
+                            ? 'kb-count-complete'
+                            : 'kb-count-review'
+                        }`}
+                      >
+                        <span
+                          className={`kb-col-dot ${
+                            d.status === 'Approved' && !hasPendingEdit
+                              ? 'kb-dot-complete'
+                              : 'kb-dot-review'
+                          }`}
+                        />
+                        <span>{hasPendingEdit ? 'Edit Requested' : d.status}</span>
+                      </span>
+                    </div>
+                    <span className="kb-code-pill">{d.dirNumber}</span>
+                  </div>
+
+                  <div className="kb-card-subcat-row tone-teal">
+                    <span className="kb-subcat-label">
+                      <span className="kb-subcat-dot" aria-hidden="true" />
+                      <span className="kb-subcat-text">
+                        {d.staffRole || 'QC Staff'} · {d.reportDate}
+                      </span>
+                    </span>
+                  </div>
+
+                  <h3 className="kb-card-title" title={`${d.staffName} — ${d.reportDate}`}>
+                    {d.staffName} · Daily QC Work Log ({d.reportDate})
+                  </h3>
+
+                  <p className="kb-card-desc">
+                    {d.overallRemarks ||
+                      `${Array.isArray(d.entries) ? d.entries.length : 0} work log entries recorded.`}
+                  </p>
+
+                  {hasPendingEdit && (
+                    <div className="notice-info" style={{ marginBottom: 8, padding: '8px 10px' }}>
+                      <span>
+                        <ShieldAlert size={13} style={{ marginRight: 5, verticalAlign: 'middle' }} />
+                        <strong>Edit Request:</strong> “{d.editRequest.reason}”
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="kb-details-box">
+                    <div className="kb-details-grid">
+                      <div className="kb-detail-item">
+                        <span className="kb-detail-label">Entries</span>
+                        <span className="kb-detail-value">
+                          {Array.isArray(d.entries) ? d.entries.length : 0} rows
+                        </span>
+                      </div>
+                      <div className="kb-detail-item">
+                        <span className="kb-detail-label">Hours (Manual / Auto)</span>
+                        <span className="kb-detail-value">
+                          {Number(totals.totalManualWorkedHours || 0).toFixed(2)}h /{' '}
+                          {Number(totals.totalActualWorkedHours || 0).toFixed(2)}h
+                        </span>
+                      </div>
+                      <div className="kb-detail-item">
+                        <span className="kb-detail-label">Inspected / Pass</span>
+                        <span className="kb-detail-value">
+                          {totals.totalQtyInspected ?? 0} / {totals.totalQtyPassed ?? 0}
+                        </span>
+                      </div>
+                      <div className="kb-detail-item">
+                        <span className="kb-detail-label">Failed / Submitted</span>
+                        <span className="kb-detail-value">
+                          {totals.totalQtyFailed ?? 0} · {d.submissionDate || d.reportDate}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="kb-card-footer">
+                    <div className="kb-assignee-row">
+                      <span className="kb-avatar">{getInitials(d.staffName)}</span>
+                      <div className="kb-assignee-meta">
+                        <strong>{d.staffName}</strong>
+                        <span>
+                          {d.approvedByName
+                            ? `QC Head: ${d.approvedByName}`
+                            : 'Awaiting QC Head Sign-off'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="kb-card-actions">
+                      <button
+                        type="button"
+                        className="kb-advance-btn"
+                        title="Download Daily Work Log PDF"
+                        onClick={() => downloadDirPdfReport(d)}
+                      >
+                        <FileDown size={12} strokeWidth={1.85} aria-hidden="true" />
+                        <span>PDF</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        className={`kb-advance-btn ${isPendingDir ? 'is-accept' : 'is-view-iir'}`}
+                        onClick={() => setVerifyDirId(d._id)}
+                        title={
+                          isPendingDir
+                            ? 'Verify Daily QC Work Log entries before approving or granting edit'
+                            : 'View approved Daily QC Work Log'
+                        }
+                      >
+                        <ShieldCheck size={12} strokeWidth={1.9} aria-hidden="true" />
+                        <span>
+                          {hasPendingEdit
+                            ? 'Verify Edit'
+                            : isPendingDir
+                              ? 'Verify DIR'
+                              : 'View'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        ))}
+
+      {verifyDirDoc &&
+        createPortal(
+          <div
+            className="modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Verify Daily Work Log ${verifyDirDoc.dirNumber}`}
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget && !busyDirId) setVerifyDirId('');
+            }}
+          >
+            <div className="modal-card" style={{ maxWidth: '1040px', width: '95vw' }}>
+              <div className="modal-header">
+                <div>
+                  <div className="ncr-card-refs" style={{ marginBottom: 8 }}>
+                    <span className="kb-code-pill">{verifyDirDoc.dirNumber}</span>
+                    <span
+                      className={`kb-status-pill ${
+                        verifyDirDoc.status === 'Approved'
+                          ? 'kb-count-complete'
+                          : 'kb-count-review'
+                      }`}
+                    >
+                      {verifyDirDoc.status}
+                    </span>
+                    {verifyDirDoc.editRequest?.status === 'Pending' && (
+                      <span className="iir-balance-pill is-warn">Edit Request Pending</span>
+                    )}
+                  </div>
+                  <h3>
+                    Verify &amp; Review DIR · {verifyDirDoc.staffName} ({verifyDirDoc.reportDate})
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  className="modal-close-icon-btn"
+                  aria-label="Close DIR verification modal"
+                  disabled={busyDirId === verifyDirDoc._id}
+                  onClick={() => setVerifyDirId('')}
+                >
+                  <X size={16} strokeWidth={2} />
+                </button>
+              </div>
+
+              <div className="ncr-modal-body">
+                {dirErrorById[verifyDirDoc._id] && (
+                  <div className="auth-error" role="alert">
+                    {dirErrorById[verifyDirDoc._id]}
+                  </div>
+                )}
+
+                {verifyDirDoc.editRequest?.status === 'Pending' && (
+                  <div className="notice-info" role="status">
+                    <span>
+                      <ShieldAlert size={14} style={{ marginRight: 6, verticalAlign: 'middle' }} />
+                      <strong>Edit Permission Request</strong> by{' '}
+                      {verifyDirDoc.editRequest.requestedByName} ({verifyDirDoc.editRequest.scope || 'both'}
+                      ): “{verifyDirDoc.editRequest.reason}”
+                    </span>
+                  </div>
+                )}
+
+                <div className="kb-details-grid">
+                  <div className="kb-detail-item">
+                    <span className="kb-detail-label">Staff / Role</span>
+                    <span className="kb-detail-value">
+                      {verifyDirDoc.staffName} ({verifyDirDoc.staffRole})
+                    </span>
+                  </div>
+                  <div className="kb-detail-item">
+                    <span className="kb-detail-label">Report / Submission Date</span>
+                    <span className="kb-detail-value">
+                      {verifyDirDoc.reportDate} · {verifyDirDoc.submissionDate || 'Draft'}
+                    </span>
+                  </div>
+                  <div className="kb-detail-item">
+                    <span className="kb-detail-label">Worked Hrs (Manual / Auto)</span>
+                    <span className="kb-detail-value">
+                      {Number(verifyDirDoc.totals?.totalManualWorkedHours || 0).toFixed(2)}h /{' '}
+                      {Number(verifyDirDoc.totals?.totalActualWorkedHours || 0).toFixed(2)}h (
+                      {verifyDirDoc.totals?.totalActualMinutes ?? 0}m)
+                    </span>
+                  </div>
+                  <div className="kb-detail-item">
+                    <span className="kb-detail-label">Inspected / Pass / Fail</span>
+                    <span className="kb-detail-value">
+                      {verifyDirDoc.totals?.totalQtyInspected ?? 0} /{' '}
+                      {verifyDirDoc.totals?.totalQtyPassed ?? 0} /{' '}
+                      {verifyDirDoc.totals?.totalQtyFailed ?? 0}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="dir-table-wrap">
+                  <table className="dir-table">
+                    <thead>
+                      <tr>
+                        <th>Sl.</th>
+                        <th>Source / Ref</th>
+                        <th>QC Category</th>
+                        <th>Part Name / Product</th>
+                        <th>Start – End</th>
+                        <th>Actual Hrs</th>
+                        <th>Worked Hrs</th>
+                        <th>Insp.</th>
+                        <th>Pass</th>
+                        <th>Fail</th>
+                        <th>Remarks</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(verifyDirDoc.entries || []).map((row, idx) => (
+                        <tr key={idx}>
+                          <td className="dir-cell-center">{idx + 1}</td>
+                          <td>{row.refNumber || 'Manual'}</td>
+                          <td>{row.qcCategory}</td>
+                          <td>{row.partName}</td>
+                          <td>
+                            {row.startTime || '-'} – {row.endTime || '-'}
+                          </td>
+                          <td>
+                            {Number(row.actualWorkedHours || 0).toFixed(2)}h ({row.actualMinutes || 0}m)
+                          </td>
+                          <td>{Number(row.manualWorkedHours || 0).toFixed(2)}h</td>
+                          <td>{row.qtyInspected ?? 0}</td>
+                          <td>{row.qtyPassed ?? 0}</td>
+                          <td>{row.qtyFailed ?? 0}</td>
+                          <td>{row.remarks || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {verifyDirDoc.overallRemarks && (
+                  <p className="panel-subtitle" style={{ margin: 0 }}>
+                    <strong>Staff Overall Remarks:</strong> {verifyDirDoc.overallRemarks}
+                  </p>
+                )}
+
+                <div className="auth-field">
+                  <label htmlFor="dir-verify-modal-notes">QC Head / Manager Review Notes</label>
+                  <input
+                    id="dir-verify-modal-notes"
+                    type="text"
+                    autoComplete="off"
+                    placeholder="Optional approval or edit request decision notes..."
+                    disabled={busyDirId === verifyDirDoc._id}
+                    value={dirNotesById[verifyDirDoc._id] ?? verifyDirDoc.managerNotes ?? ''}
+                    onChange={(e) =>
+                      setDirNotesById((prev) => ({ ...prev, [verifyDirDoc._id]: e.target.value }))
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="ncr-modal-footer">
+                <div className="iir-banner-actions">
+                  <button
+                    type="button"
+                    className="btn btn-ghost tm-btn-icon"
+                    disabled={busyDirId === verifyDirDoc._id}
+                    onClick={() => downloadDirPdfReport(verifyDirDoc)}
+                  >
+                    <FileDown size={14} strokeWidth={1.85} aria-hidden="true" />
+                    <span>Download PDF</span>
+                  </button>
+                  {onOpenDirs && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost tm-btn-icon"
+                      disabled={busyDirId === verifyDirDoc._id}
+                      onClick={() => {
+                        setVerifyDirId('');
+                        onOpenDirs();
+                      }}
+                    >
+                      <span>Open Daily Work Log</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="iir-banner-actions">
+                  {verifyDirDoc.editRequest?.status === 'Pending' && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        disabled={busyDirId === verifyDirDoc._id}
+                        onClick={() => handleDirDecision(verifyDirDoc, 'reject_edit')}
+                      >
+                        Reject Edit
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary tm-btn-icon"
+                        disabled={busyDirId === verifyDirDoc._id}
+                        onClick={() => handleDirDecision(verifyDirDoc, 'grant_edit')}
+                      >
+                        <Unlock size={14} strokeWidth={1.85} aria-hidden="true" />
+                        <span>Grant Edit Permission</span>
+                      </button>
+                    </>
+                  )}
+                  {verifyDirDoc.status === 'Pending Approval' && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-ghost tm-btn-icon"
+                        disabled={busyDirId === verifyDirDoc._id}
+                        onClick={() => handleDirDecision(verifyDirDoc, 'return')}
+                      >
+                        <RotateCcw size={14} strokeWidth={1.85} aria-hidden="true" />
+                        <span>Return to Staff</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary tm-btn-icon"
+                        disabled={busyDirId === verifyDirDoc._id}
+                        onClick={() => handleDirDecision(verifyDirDoc, 'approve')}
+                      >
+                        <CheckCircle2 size={14} strokeWidth={1.9} aria-hidden="true" />
+                        <span>
+                          {busyDirId === verifyDirDoc._id ? 'Approving...' : 'Approve DIR'}
+                        </span>
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    disabled={busyDirId === verifyDirDoc._id}
+                    onClick={() => setVerifyDirId('')}
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       <TaskTimelineModal
         task={timelineTask}
         linkedNcr={timelineTask ? ncrByTaskId.get(timelineTask._id) || null : null}
-        onClose={() => setTimelineTaskId('')}
+        verifyMode={timelineModalMode}
+        approvalNotes={
+          timelineTask
+            ? taskNotesById[timelineTask._id] ??
+              (timelineTask.requiresTaskApproval
+                ? timelineTask.taskApprovalNotes
+                : timelineTask.iirReport?.managerReviewNotes) ??
+              ''
+            : ''
+        }
+        busy={Boolean(timelineTask && busyTaskId === timelineTask._id)}
+        canReturn={Boolean(
+          timelineModalMode === 'task' && timelineTask && timelineTask.status === 'Review'
+        )}
+        approveLabel={
+          timelineModalMode === 'grn'
+            ? 'Approve & Close GRN'
+            : timelineTask?.requiresTaskApproval && timelineTask?.status !== 'Review'
+              ? 'Approve Task'
+              : 'Approve'
+        }
+        returnLabel="Return"
+        onChangeApprovalNotes={(val) => {
+          if (!timelineTask) return;
+          setTaskNotesById((prev) => ({ ...prev, [timelineTask._id]: val }));
+        }}
+        onApprove={(t) =>
+          handleTaskDecision(t, timelineModalMode === 'grn' ? 'close_grn' : 'approve')
+        }
+        onReturn={(t) => handleTaskDecision(t, 'return')}
+        onDownloadPdf={downloadIirPdfReport}
+        onClose={() => {
+          setTimelineTaskId('');
+          setTimelineModalMode('');
+        }}
         onOpenIir={onOpenIir}
       />
     </section>

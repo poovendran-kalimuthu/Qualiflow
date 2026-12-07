@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
 import { downloadDrnPdfReport, downloadNcrPdfReport } from '../utils/iirPdfReport.js';
-import { QualityRecordCard, QualityRecordDetailModal } from './QualityRecordCard.jsx';
+import { QualityRecordCard } from './QualityRecordCard.jsx';
+import { notifyError } from '../utils/toastBus.js';
 import {
   addCapaDraftRow,
   formatCapaSummary,
@@ -31,6 +32,7 @@ export default function NcrPanel({
   onReviewNcr,
   onOpenLinkedIir,
   onOpenDrns,
+  onOpenNcrReview,
 }) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
@@ -115,13 +117,15 @@ export default function NcrPanel({
       !['close_grn', 'return_to_engineer', 'approve_ncr'].includes(action) &&
       capaActivities.length === 0
     ) {
+      const msg =
+        action === 'save_capa'
+          ? 'Enter Root Cause, Corrective Action, or Preventive Action to save CAPA.'
+          : 'Add CAPA details before registering DRN, moving to IIR, or approving disposition.';
       setErrorById((prev) => ({
         ...prev,
-        [ncr._id]:
-          action === 'save_capa'
-            ? 'Enter Root Cause, Corrective Action, or Preventive Action to save CAPA.'
-            : 'Add CAPA details before registering DRN, moving to IIR, or approving disposition.',
+        [ncr._id]: msg,
       }));
+      notifyError(msg, 'CAPA Required');
       return;
     }
 
@@ -130,6 +134,7 @@ export default function NcrPanel({
       const check = validateConditionalQty(ncr, conditionalQtyById);
       if (check.error) {
         setErrorById((prev) => ({ ...prev, [ncr._id]: check.error }));
+        notifyError(check.error, 'Conditional Quantity');
         return;
       }
       conditionalQtyPayload = check.qty;
@@ -148,8 +153,14 @@ export default function NcrPanel({
         managerNotes: notesById[ncr._id] ?? ncr.managerNotes ?? '',
         deviationRef: deviationRefsById[ncr._id] ?? ncr.deviationRef ?? '',
       });
+      setConditionalQtyById((prev) => {
+        const next = { ...prev };
+        delete next[ncr._id];
+        return next;
+      });
     } catch (err) {
       setErrorById((prev) => ({ ...prev, [ncr._id]: err.message }));
+      notifyError(err.message, 'NCR Action Failed');
     } finally {
       setBusyId('');
     }
@@ -237,7 +248,7 @@ export default function NcrPanel({
               menuOpen={openMenuId === ncr._id}
               onToggleMenu={(id) => setOpenMenuId((prev) => (prev === id ? '' : id))}
               onCloseMenu={() => setOpenMenuId('')}
-              onOpenDetail={(item) => setSelectedId(item._id)}
+              onOpenDetail={(item) => (onOpenNcrReview ? onOpenNcrReview(item) : setSelectedId(item._id))}
               onDownloadPrimaryPdf={downloadNcrPdfReport}
               onDownloadDrnPdf={downloadDrnPdfReport}
               onOpenLinkedIir={onOpenLinkedIir}
@@ -247,51 +258,6 @@ export default function NcrPanel({
         </div>
       )}
 
-      <QualityRecordDetailModal
-        mode="ncr"
-        record={selectedRecord}
-        isManagerOrAdmin={isManagerOrAdmin}
-        canWorkNcr={canWorkNcr}
-        capaActivities={getCapaDraftRows(selectedRecord, capaDrafts)}
-        deviationRef={
-          selectedRecord ? deviationRefsById[selectedRecord._id] ?? selectedRecord.deviationRef ?? '' : ''
-        }
-        conditionalQty={getConditionalQtyInput(selectedRecord, conditionalQtyById)}
-        managerNotes={
-          selectedRecord ? notesById[selectedRecord._id] ?? selectedRecord.managerNotes ?? '' : ''
-        }
-        error={selectedRecord ? errorById[selectedRecord._id] || '' : ''}
-        busy={Boolean(selectedRecord && busyId === selectedRecord._id)}
-        onClose={() => setSelectedId('')}
-        onChangeCapaRow={(rowIdx, field, value) =>
-          updateCapaField(selectedRecord, rowIdx, field, value)
-        }
-        onAddCapaRow={() => addCapaRow(selectedRecord)}
-        onRemoveCapaRow={(rowIdx) => removeCapaRow(selectedRecord, rowIdx)}
-        onChangeDeviationRef={(value) => {
-          if (!selectedRecord) return;
-          setDeviationRefsById((prev) => ({ ...prev, [selectedRecord._id]: value }));
-        }}
-        onChangeConditionalQty={(value) => {
-          if (!selectedRecord) return;
-          setErrorById((prev) => ({ ...prev, [selectedRecord._id]: '' }));
-          setConditionalQtyById((prev) => ({ ...prev, [selectedRecord._id]: value }));
-        }}
-        onChangeManagerNotes={(value) => {
-          if (!selectedRecord) return;
-          setNotesById((prev) => ({ ...prev, [selectedRecord._id]: value }));
-        }}
-        onSaveDetails={(details) =>
-          selectedRecord && onReviewNcr
-            ? onReviewNcr(selectedRecord._id, { action: 'update_details', ...details })
-            : undefined
-        }
-        onNcrAction={(action) => handleNcrAction(selectedRecord, action)}
-        onDownloadPrimaryPdf={downloadNcrPdfReport}
-        onDownloadDrnPdf={downloadDrnPdfReport}
-        onOpenLinkedIir={onOpenLinkedIir}
-        onSwitchRegister={onOpenDrns}
-      />
     </section>
   );
 }

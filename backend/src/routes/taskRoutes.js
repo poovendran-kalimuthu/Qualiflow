@@ -3,6 +3,7 @@ import {
   acceptTask,
   createTask,
   deleteTask,
+  forceDeleteTasks,
   listAssignees,
   listTasks,
   submitTaskIir,
@@ -13,9 +14,19 @@ import { requireDatabase } from '../middleware/requireDatabase.js';
 
 const router = Router();
 
+function requireAdministration(req, res, next) {
+  if (req.user?.role !== 'Administration') {
+    return res.status(403).json({
+      error: 'Access denied: only Administration can force delete multiple tasks.',
+    });
+  }
+  return next();
+}
+
 router.get('/', requirePermission('tasks', 'view'), requireDatabase, listTasks);
 router.get('/assignees', requirePermission('tasks', 'create'), requireDatabase, listAssignees);
 router.post('/', requirePermission('tasks', 'create'), requireDatabase, createTask);
+router.post('/force-delete', requireAdministration, requireDatabase, forceDeleteTasks);
 router.post('/:id/accept', requirePermission('tasks', 'update'), requireDatabase, acceptTask);
 router.patch('/:id', requirePermission('tasks', 'update'), requireDatabase, updateTask);
 router.put('/:id', requirePermission('tasks', 'update'), requireDatabase, updateTask);

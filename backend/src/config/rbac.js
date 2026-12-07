@@ -136,7 +136,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     users: { view: false, manage: false },
     tasks: {
       view: true,
-      create: true,
+      create: false,
       update: true,
       allowedStatuses: TASK_FULL_STATUSES,
       delete: false,

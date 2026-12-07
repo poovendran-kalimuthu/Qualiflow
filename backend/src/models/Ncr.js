@@ -103,6 +103,18 @@ const ncrSchema = new mongoose.Schema(
     submittedForApprovalBy: { type: String, default: '', trim: true, lowercase: true },
     submittedForApprovalByName: { type: String, default: '', trim: true },
     conditionallyApprovedQty: { type: Number, default: 0 },
+    inspectorAcceptedQty: { type: Number, default: null },
+    inspectorRejectedQty: { type: Number, default: null },
+    conditionalApprovals: [
+      {
+        _id: false,
+        qty: { type: Number, default: 0 },
+        approvedBy: { type: String, default: '', trim: true },
+        approvedByName: { type: String, default: '', trim: true },
+        approvedAt: { type: Date },
+        notes: { type: String, default: '', trim: true },
+      },
+    ],
     drnNumber: { type: String, default: '', trim: true, index: true },
     deviationRef: { type: String, default: '', trim: true },
     grnClosed: { type: Boolean, default: false },
