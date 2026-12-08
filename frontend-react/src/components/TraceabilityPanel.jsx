@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { SyncStatusBadge, TraceabilitySkeletonList } from './SkeletonLoaders.jsx';
 import { formatCapaSummary, getSavedCapaActivities } from '../utils/capaHelpers.js';
+import { getTaskReleaseMeta } from '../utils/releaseLabelHelpers.js';
 
 function StageNodeCard({ className = '', onClick, title, children }) {
   if (typeof onClick === 'function') {
@@ -98,7 +99,11 @@ export default function TraceabilityPanel({
       const drnNumber = ncr?.drnNumber || rpt.drnNumber || '';
       const ncrNumber = ncr?.ncrNumber || rpt.ncrNumber || '';
       const grnNumber =
-        ncr?.grnNumber || d.grnNumber || d.poOrGrnNumber || d.lotNumber || '';
+        task.subCategory === 'Sub - Assembly QC'
+          ? d.workOrderNumber || ncr?.grnNumber || ''
+          : task.category === 'Device Inspection'
+            ? d.productionOrderNumber || d.workOrderNumber || ncr?.grnNumber || ''
+            : ncr?.grnNumber || d.grnNumber || d.poOrGrnNumber || d.lotNumber || '';
       const vendorName = ncr?.vendorName || d.vendorName || d.supplierName || '';
       const partName =
         ncr?.partName || d.partName || d.assemblyName || d.deviceModel || '';
@@ -594,19 +599,30 @@ export default function TraceabilityPanel({
                   <StageNodeCard
                     className={rec.grnClosed ? 'is-done' : 'is-warn'}
                     onClick={openGrnAction}
-                    title={openGrnAction ? 'Open GRN Register' : undefined}
+                    title={openGrnAction ? 'Open GRN / Order Register' : undefined}
                   >
-                    <div className="trace-node-head">
-                      <CheckCircle2 size={13} strokeWidth={2} aria-hidden="true" />
-                      <span>5. GRN</span>
-                      {openGrnAction && (
-                        <ArrowUpRight size={12} className="trace-node-open-icon" aria-hidden="true" />
-                      )}
-                    </div>
-                    <strong>{rec.grnClosed ? 'GRN Closed' : 'GRN Open'}</strong>
-                    <span className="trace-node-sub">
-                      {rec.grnNumber ? `GRN ${rec.grnNumber}` : 'No GRN #'}
-                    </span>
+                    {(() => {
+                      const releaseMeta = getTaskReleaseMeta(task || rec);
+                      return (
+                        <>
+                          <div className="trace-node-head">
+                            <CheckCircle2 size={13} strokeWidth={2} aria-hidden="true" />
+                            <span>
+                              {releaseMeta.isOrderBased ? `5. ${releaseMeta.docType}` : '5. GRN'}
+                            </span>
+                            {openGrnAction && (
+                              <ArrowUpRight size={12} className="trace-node-open-icon" aria-hidden="true" />
+                            )}
+                          </div>
+                          <strong>{rec.grnClosed ? releaseMeta.closedLabel : releaseMeta.openLabel}</strong>
+                          <span className="trace-node-sub">
+                            {releaseMeta.refNumber
+                              ? `${releaseMeta.docType} ${releaseMeta.refNumber}`
+                              : `No ${releaseMeta.docType} #`}
+                          </span>
+                        </>
+                      );
+                    })()}
                     <span className="trace-node-time">
                       {rec.grnClosedAt
                         ? fmtDate(rec.grnClosedAt)

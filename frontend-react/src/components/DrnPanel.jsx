@@ -16,7 +16,12 @@ export default function DrnPanel({
   const [selectedId, setSelectedId] = useState('');
 
   const drnItems = useMemo(
-    () => items.filter((item) => Boolean(item.drnNumber) || item.status === 'DRN Issued'),
+    () =>
+      items.filter(
+        (item) =>
+          (Boolean(item.drnNumber) || item.status === 'DRN Issued') &&
+          (!item.category || item.category === 'Inward Inspection')
+      ),
     [items]
   );
 
@@ -87,7 +92,7 @@ export default function DrnPanel({
           <span>
             {search.trim()
               ? 'No DRN records match your search.'
-              : 'No DRNs issued yet. Add CAPA on an NCR in NCR Register and click "Move to DRN & Close GRN" to issue one.'}
+              : 'No DRNs issued yet. Add CAPA on an Inward Inspection NCR in NCR Register and click "Reject & Move to DRN" to issue one.'}
           </span>
         </div>
       ) : (

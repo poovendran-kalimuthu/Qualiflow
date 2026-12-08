@@ -1,17 +1,24 @@
 export const ROUTE_PATHS = {
   login: '/login',
+  dashboard: '/dashboard',
   tasks: '/tasks',
   approvals: '/approvals',
   traceability: '/traceability',
+  reports: '/reports',
   ncrs: '/ncrs',
   drns: '/drns',
   iirs: '/iirs',
   firs: '/firs',
   virs: '/virs',
   grns: '/grns',
+  dispatches: '/dispatches',
   dirs: '/dirs',
+  complaints: '/complaints',
   users: '/users',
   rbac: '/users/roles',
+  'db-flush': '/admin/database-flush',
+  announcements: '/announcements',
+  support: '/support',
   profile: '/account',
 };
 
@@ -36,14 +43,17 @@ export function parseAppRoute(
   const cleanPath = (pathname || '/').replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(search || '');
 
-  let section = 'default';
+  let section = 'not-found';
   let taskId = '';
   let ncrId = '';
+  let complaintId = '';
   const iirMatch = cleanPath.match(/^\/tasks\/([^/]+)\/iir$/);
   const ncrReviewMatch = cleanPath.match(/^\/ncrs\/([^/]+)\/review$/);
   const drnReviewMatch = cleanPath.match(/^\/drns\/([^/]+)\/review$/);
+  const complaintMatch = cleanPath.match(/^\/complaints\/([^/]+)$/);
 
-  if (cleanPath === '/login') section = 'login';
+  if (cleanPath === '/' || cleanPath === '/index.html') section = 'default';
+  else if (cleanPath === '/login') section = 'login';
   else if (iirMatch) {
     section = 'task-iir';
     taskId = decodeURIComponent(iirMatch[1]);
@@ -53,19 +63,33 @@ export function parseAppRoute(
   } else if (drnReviewMatch) {
     section = 'drn-review';
     ncrId = decodeURIComponent(drnReviewMatch[1]);
-  } else if (cleanPath === '/tasks') section = 'tasks';
+  } else if (cleanPath === '/complaints/new') {
+    section = 'complaint-register';
+  } else if (complaintMatch) {
+    section = 'complaint-detail';
+    complaintId = decodeURIComponent(complaintMatch[1]);
+  } else if (cleanPath === '/dashboard') section = 'dashboard';
+  else if (cleanPath === '/tasks') section = 'tasks';
   else if (cleanPath === '/approvals') section = 'approvals';
   else if (cleanPath === '/traceability') section = 'traceability';
+  else if (cleanPath === '/reports') section = 'reports';
   else if (cleanPath === '/ncrs') section = 'ncrs';
   else if (cleanPath === '/drns') section = 'drns';
   else if (cleanPath === '/iirs') section = 'iirs';
   else if (cleanPath === '/firs') section = 'firs';
   else if (cleanPath === '/virs') section = 'virs';
   else if (cleanPath === '/grns') section = 'grns';
+  else if (cleanPath === '/dispatches') section = 'dispatches';
   else if (cleanPath === '/dirs') section = 'dirs';
+  else if (cleanPath === '/complaints' || cleanPath === '/field-failures') section = 'complaints';
   else if (cleanPath === '/users') section = 'users';
   else if (cleanPath === '/users/roles' || cleanPath === '/rbac') section = 'rbac';
+  else if (cleanPath === '/admin/database-flush' || cleanPath === '/database-flush') section = 'db-flush';
+  else if (cleanPath === '/announcements') section = 'announcements';
+  else if (cleanPath === '/support') section = 'support';
   else if (cleanPath === '/account' || cleanPath === '/profile') section = 'profile';
+  else if (cleanPath === '/unauthorized' || cleanPath === '/401') section = 'unauthorized';
+  else if (cleanPath === '/404') section = 'not-found';
 
   const rawCategory = params.get('category') || '';
   const taskCategory = VALID_TASK_CATEGORIES.has(rawCategory) ? rawCategory : '';
@@ -78,13 +102,14 @@ export function parseAppRoute(
 
   const query = params.get('q') || '';
 
-  return { section, taskId, ncrId, taskCategory, userRole, userPage, query };
+  return { section, taskId, ncrId, complaintId, taskCategory, userRole, userPage, query };
 }
 
 export function buildAppUrl({
   section,
   taskId = '',
   ncrId = '',
+  complaintId = '',
   taskCategory = '',
   userRole = '',
   userPage = 1,
@@ -99,8 +124,22 @@ export function buildAppUrl({
   if (section === 'drn-review' && ncrId) {
     return `/drns/${encodeURIComponent(ncrId)}/review`;
   }
+  if (section === 'complaint-register') {
+    return '/complaints/new';
+  }
+  if (section === 'complaint-detail' && complaintId) {
+    return `/complaints/${encodeURIComponent(complaintId)}`;
+  }
 
-  const basePath = ROUTE_PATHS[section] || ROUTE_PATHS.tasks;
+  if (section === 'not-found' || section === 'unauthorized') {
+    return typeof window !== 'undefined' && window.location?.pathname
+      ? window.location.pathname
+      : section === 'unauthorized'
+        ? '/unauthorized'
+        : '/404';
+  }
+
+  const basePath = ROUTE_PATHS[section] || ROUTE_PATHS.dashboard;
   const params = new URLSearchParams();
 
   if (section === 'tasks' && VALID_TASK_CATEGORIES.has(taskCategory)) {
@@ -126,6 +165,12 @@ export function getPageTitle(section, taskCategory = '') {
   switch (section) {
     case 'login':
       return 'Log in — ikin QMS';
+    case 'not-found':
+      return '404 · Page Not Found — ikin QMS';
+    case 'unauthorized':
+      return '401 · Unauthorized — ikin QMS';
+    case 'dashboard':
+      return 'Dashboard — ikin QMS';
     case 'tasks':
       return taskCategory
         ? `${taskCategory} · Task Manager — ikin QMS`
@@ -136,6 +181,8 @@ export function getPageTitle(section, taskCategory = '') {
       return 'QC Manager Approvals — ikin QMS';
     case 'traceability':
       return 'Traceability — ikin QMS';
+    case 'reports':
+      return 'Reports & Analytics — ikin QMS';
     case 'ncrs':
       return 'NCR Register — ikin QMS';
     case 'ncr-review':
@@ -151,15 +198,29 @@ export function getPageTitle(section, taskCategory = '') {
     case 'virs':
       return 'VIR Register — ikin QMS';
     case 'grns':
-      return 'GRN Register — ikin QMS';
+      return 'GRN / Order Register — ikin QMS';
+    case 'dispatches':
+      return 'Dispatch Register — ikin QMS';
     case 'dirs':
       return 'Daily Work Log (DIR) — ikin QMS';
+    case 'complaints':
+      return 'Field Failure & Complaint Management — ikin QMS';
+    case 'complaint-register':
+      return 'Register Field Failure / Complaint — ikin QMS';
+    case 'complaint-detail':
+      return 'Complaint & Failure Case — ikin QMS';
     case 'users':
       return 'User Management — ikin QMS';
     case 'rbac':
       return 'Role Permissions — ikin QMS';
+    case 'db-flush':
+      return 'Database Flush — ikin QMS';
     case 'profile':
       return 'My Account — ikin QMS';
+    case 'support':
+      return 'Support Center — ikin QMS';
+    case 'announcements':
+      return 'Announcements — ikin QMS';
     default:
       return 'ikin QMS';
   }

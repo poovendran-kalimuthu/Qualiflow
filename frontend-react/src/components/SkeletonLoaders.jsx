@@ -267,3 +267,35 @@ export function ProfileSkeletonCards() {
     </div>
   );
 }
+
+export function DashboardSkeletonView() {
+  return (
+    <div className="dash-skeleton-wrap" role="status" aria-busy="true" aria-label="Loading dashboard">
+      <div className="dash-kpi-grid">
+        {[1, 2, 3, 4].map((item) => (
+          <div key={item} className="dash-kpi-card skeleton-card" aria-hidden="true">
+            <span className="skeleton-block skeleton-pill is-w-64" />
+            <span className="skeleton-block skeleton-title is-w-60" style={{ marginTop: '14px' }} />
+            <span className="skeleton-block skeleton-line is-w-80" style={{ marginTop: '10px' }} />
+          </div>
+        ))}
+      </div>
+      <div className="dash-bento-main">
+        <div className="dash-card skeleton-card" style={{ minHeight: '320px' }} aria-hidden="true">
+          <span className="skeleton-block skeleton-title is-w-45" />
+          <span className="skeleton-block skeleton-line is-w-100" style={{ marginTop: '18px', height: '220px', borderRadius: '12px' }} />
+        </div>
+        <div className="dash-right-stack">
+          <div className="dash-card skeleton-card" style={{ minHeight: '150px' }} aria-hidden="true">
+            <span className="skeleton-block skeleton-title is-w-60" />
+            <span className="skeleton-block skeleton-line is-w-100" style={{ marginTop: '14px', height: '22px' }} />
+          </div>
+          <div className="dash-card skeleton-card" style={{ minHeight: '150px' }} aria-hidden="true">
+            <span className="skeleton-block skeleton-title is-w-60" />
+            <span className="skeleton-block skeleton-line is-w-75" style={{ marginTop: '14px', height: '86px' }} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

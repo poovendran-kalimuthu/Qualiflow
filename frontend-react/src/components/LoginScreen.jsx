@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import ikinLogo from '../assets/ikin-logo.png';
 import { handleFormEnterAdvance } from './CustomSelect.jsx';
-import SaasShowcaseReel from './SaasShowcaseReel.jsx';
 import { notifyError, reportAlert } from '../utils/toastBus.js';
 
 const GSI_SCRIPT_SRC = 'https://accounts.google.com/gsi/client';
@@ -32,6 +31,40 @@ function GoogleLogo() {
 function IkinBrandLogo() {
   return (
     <img src={ikinLogo} alt="ikin logo" className="auth-brand-logo" />
+  );
+}
+
+export function LoginHeroVideo() {
+  return (
+    <div
+      style={{
+        position: 'relative',
+        minHeight: '720px',
+        background: '#05070e',
+        overflow: 'hidden',
+      }}
+    >
+      <video
+        autoPlay
+        muted
+        loop
+        playsInline
+        preload="metadata"
+        poster="/media/ikin-qms-login-promo-poster.jpg"
+        aria-label="ikin QMS Product Intro Video"
+        style={{
+          position: 'absolute',
+          inset: 0,
+          width: '100%',
+          height: '100%',
+          objectFit: 'cover',
+          display: 'block',
+        }}
+      >
+        <source src="/media/ikin-qms-login-promo.webm" type="video/webm" />
+        <source src="/media/ikin-qms-login-promo.mp4" type="video/mp4" />
+      </video>
+    </div>
   );
 }
 
@@ -152,11 +185,54 @@ export default function LoginScreen({
     !authConfig?.oauthConfigured || !gsiReady || submitting;
 
   return (
-    <main className="auth-screen">
-      <SaasShowcaseReel />
+    <main
+      className="auth-screen"
+      style={{
+        minHeight: '100vh',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: 'radial-gradient(circle at 30% 20%, #151b33 0%, #05070e 70%)',
+        padding: '24px',
+      }}
+    >
+      <div
+        style={{
+          width: '100%',
+          maxWidth: '1040px',
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))',
+          borderRadius: '24px',
+          overflow: 'hidden',
+          border: '1px solid rgba(255, 255, 255, 0.12)',
+          boxShadow: '0 32px 90px rgba(0, 0, 0, 0.72)',
+          background: 'linear-gradient(155deg, #0b1020 0%, #070a14 100%)',
+        }}
+      >
+        <LoginHeroVideo />
 
-      <section className="auth-form-pane" aria-label="Authentication Workspace">
-        <div className="auth-card" aria-label="Log in to ikin">
+        <section
+          className="auth-form-pane"
+          aria-label="Authentication Workspace"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '40px 36px',
+            background: 'transparent',
+            minHeight: 'auto',
+          }}
+        >
+          <div
+            className="auth-card is-transparent-glass"
+            aria-label="Log in to ikin"
+            style={{
+              width: '100%',
+              maxWidth: '400px',
+              background: 'rgba(255, 255, 255, 0.03)',
+              border: '1px solid rgba(255, 255, 255, 0.1)',
+            }}
+          >
           <div className="auth-brand">
             <IkinBrandLogo />
 
@@ -241,6 +317,7 @@ export default function LoginScreen({
         </form>
         </div>
       </section>
+      </div>
     </main>
   );
 }

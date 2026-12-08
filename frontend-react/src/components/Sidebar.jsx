@@ -1,139 +1,38 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertOctagon,
+  AlertTriangle,
+  CheckSquare,
+  ChevronDown,
+  ChevronsUpDown,
+  ClipboardList,
+  Cpu,
+  Database,
+  Factory,
+  FileBarChart2,
+  FileCheck2,
+  FileX2,
+  GitBranch,
+  KeyRound,
+  LayoutGrid,
+  LifeBuoy,
+  LogOut,
+  Megaphone,
+  MoreHorizontal,
+  PackageCheck,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Search,
+  Shield,
+  ShieldCheck,
+  User,
+  Users,
+} from 'lucide-react';
 import ikinLogo from '../assets/ikin-logo.png';
 
 function BrandMark() {
   return <img src={ikinLogo} alt="ikin" className="sidebar-brand-logo" />;
-}
-
-function Icon({ name }) {
-  const common = {
-    width: 16,
-    height: 16,
-    viewBox: '0 0 24 24',
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeWidth: 1.75,
-    strokeLinecap: 'round',
-    strokeLinejoin: 'round',
-    'aria-hidden': true,
-  };
-
-  switch (name) {
-    case 'dirs':
-      return (
-        <svg {...common}>
-          <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2" />
-          <rect x="9" y="3" width="6" height="4" rx="1" />
-          <path d="M9 12h6" />
-          <path d="M9 16h4" />
-        </svg>
-      );
-    case 'drns':
-      return (
-        <svg {...common}>
-          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-          <path d="M14 2v6h6" />
-          <path d="m10 13 4 4" />
-          <path d="m14 13-4 4" />
-        </svg>
-      );
-    case 'iirs':
-      return (
-        <svg {...common}>
-          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-          <path d="M14 2v6h6" />
-          <path d="m9 15 2 2 4-4" />
-        </svg>
-      );
-    case 'grns':
-      return (
-        <svg {...common}>
-          <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
-          <path d="m3.3 7 8.7 5 8.7-5" />
-          <path d="M12 22V12" />
-        </svg>
-      );
-    case 'ncrs':
-      return (
-        <svg {...common}>
-          <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
-          <line x1="12" y1="9" x2="12" y2="13" />
-          <line x1="12" y1="17" x2="12.01" y2="17" />
-        </svg>
-      );
-    case 'approvals':
-      return (
-        <svg {...common}>
-          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-          <path d="m9 12 2 2 4-4" />
-        </svg>
-      );
-    case 'traceability':
-      return (
-        <svg {...common}>
-          <circle cx="18" cy="18" r="3" />
-          <circle cx="6" cy="6" r="3" />
-          <path d="M13 6h3a2 2 0 0 1 2 2v7" />
-          <path d="M6 9v12" />
-        </svg>
-      );
-    case 'tasks':
-      return (
-        <svg {...common}>
-          <rect x="3" y="4" width="18" height="17" rx="2" />
-          <path d="M8 2v4" />
-          <path d="M16 2v4" />
-          <path d="m9 14 2 2 4-4" />
-        </svg>
-      );
-    case 'users':
-      return (
-        <svg {...common}>
-          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-          <circle cx="9" cy="7" r="4" />
-          <path d="M19 8v6" />
-          <path d="M22 11h-6" />
-        </svg>
-      );
-    case 'profile':
-      return (
-        <svg {...common}>
-          <circle cx="12" cy="8" r="4" />
-          <path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1" />
-        </svg>
-      );
-    case 'settings':
-      return (
-        <svg {...common}>
-          <circle cx="12" cy="12" r="3" />
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.78 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-        </svg>
-      );
-    case 'collapse':
-      return (
-        <svg {...common}>
-          <path d="M11 17l-5-5 5-5" />
-          <path d="M18 17V7" />
-        </svg>
-      );
-    case 'expand':
-      return (
-        <svg {...common}>
-          <path d="M13 17l5-5-5-5" />
-          <path d="M6 17V7" />
-        </svg>
-      );
-    case 'logout':
-      return (
-        <svg {...common}>
-          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-          <path d="m16 17 5-5-5-5" />
-          <path d="M21 12H9" />
-        </svg>
-      );
-    default:
-      return null;
-  }
 }
 
 export default function Sidebar({
@@ -143,7 +42,6 @@ export default function Sidebar({
   onSelectSection,
   onOpenPassword,
   onSignOut,
-  usersCount = 0,
   tasksCount = 0,
   ncrReviewCount = 0,
   drnCount = 0,
@@ -151,39 +49,87 @@ export default function Sidebar({
   firCount = 0,
   virCount = 0,
   grnCount = 0,
-  dirCount = 0,
+  dispatchCount = 0,
+  isComplaintsOnly = false,
   dirPendingCount = 0,
   approvalsCount = 0,
+  announcementsCount = 0,
+  supportCount = 0,
+  complaintsCount = 0,
   canOpenApprovals,
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [registersExpanded, setRegistersExpanded] = useState(true);
   const [usersExpanded, setUsersExpanded] = useState(true);
   const [openFlyout, setOpenFlyout] = useState('');
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [navSearch, setNavSearch] = useState('');
 
-  const registerItems = [
-    { id: 'iirs', label: 'IIR Register', count: iirCount },
-    { id: 'firs', label: 'FIR Register', count: firCount },
-    { id: 'virs', label: 'VIR Register', count: virCount },
-    { id: 'grns', label: 'GRN Register', count: grnCount },
-    { id: 'ncrs', label: 'NCR Register', count: ncrReviewCount, alert: true },
-    { id: 'drns', label: 'DRN Register', count: drnCount },
-    {
-      id: 'dirs',
-      label: 'DIR Register',
-      count: dirPendingCount || dirCount,
-      alert: dirPendingCount > 0,
-    },
-  ];
-  const isRegisterSection = registerItems.some((item) => item.id === activeSection);
-  const registersAttentionCount = ncrReviewCount + dirPendingCount;
+  const searchInputRef = useRef(null);
+  const sidebarRef = useRef(null);
 
   const canManageUsers = Boolean(user?.permissions?.users?.view);
+  const isAdministration = user?.role === 'Administration';
   const canApprove = Boolean(
     user?.permissions?.approvals?.approve ??
       ['QC Manager', 'Administration'].includes(user?.role)
   );
   const showApprovalsLink = canOpenApprovals !== undefined ? canOpenApprovals : canApprove;
+
+  const registerItems = useMemo(
+    () => [
+      { id: 'iirs', label: 'IIR Register', count: iirCount, icon: FileCheck2 },
+      { id: 'firs', label: 'FIR Register', count: firCount, icon: Cpu },
+      { id: 'virs', label: 'VIR Register', count: virCount, icon: Factory },
+      { id: 'grns', label: 'GRN / Order Register', count: grnCount, icon: PackageCheck },
+      { id: 'dispatches', label: 'Dispatch Register', count: dispatchCount, icon: PackageCheck },
+      { id: 'ncrs', label: 'NCR Register', count: ncrReviewCount, alert: true, icon: AlertTriangle },
+      { id: 'drns', label: 'DRN Register', count: drnCount, icon: FileX2 },
+      {
+        id: 'dirs',
+        label: 'DIR Register',
+        count: dirPendingCount,
+        alert: dirPendingCount > 0,
+        icon: ClipboardList,
+      },
+    ],
+    [iirCount, firCount, virCount, grnCount, dispatchCount, ncrReviewCount, drnCount, dirPendingCount]
+  );
+
+  const userSubItems = useMemo(() => {
+    const items = [
+      { id: 'users', label: 'User Management', icon: Users },
+      { id: 'rbac', label: 'Role Permissions', icon: Shield },
+    ];
+    if (isAdministration) {
+      items.push({ id: 'db-flush', label: 'Database Flush', icon: Database });
+    }
+    return items;
+  }, [isAdministration]);
+
+  const query = navSearch.trim().toLowerCase();
+
+  const filteredRegisterItems = useMemo(
+    () =>
+      query
+        ? registerItems.filter((item) => item.label.toLowerCase().includes(query))
+        : registerItems,
+    [registerItems, query]
+  );
+
+  const filteredUserItems = useMemo(
+    () =>
+      query
+        ? userSubItems.filter((item) => item.label.toLowerCase().includes(query))
+        : userSubItems,
+    [userSubItems, query]
+  );
+
+  const matchesTerm = (label) => !query || label.toLowerCase().includes(query);
+
+  const isRegisterSection = registerItems.some((item) => item.id === activeSection);
+  const registersAttentionCount = ncrReviewCount + dirPendingCount;
+
   const initials = (user?.name || 'Q')
     .split(' ')
     .map((part) => part[0])
@@ -191,165 +137,198 @@ export default function Sidebar({
     .slice(0, 2)
     .toUpperCase();
 
+  useEffect(() => {
+    function handleKeyDown(e) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (collapsed) {
+          setCollapsed(false);
+          setTimeout(() => searchInputRef.current?.focus(), 140);
+        } else {
+          searchInputRef.current?.focus();
+        }
+      } else if (e.key === 'Escape') {
+        setOpenFlyout('');
+        setProfileMenuOpen(false);
+      }
+    }
+    function handleOutside(e) {
+      if (sidebarRef.current && !sidebarRef.current.contains(e.target)) {
+        setProfileMenuOpen(false);
+        setOpenFlyout('');
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('mousedown', handleOutside);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('mousedown', handleOutside);
+    };
+  }, [collapsed]);
+
   function handleNavClick(id) {
     setOpenFlyout('');
+    setProfileMenuOpen(false);
     onSelectSection(id);
+  }
+
+  function handleCollapsedSearchClick() {
+    setCollapsed(false);
+    setOpenFlyout('');
+    setTimeout(() => {
+      searchInputRef.current?.focus();
+    }, 180);
   }
 
   return (
     <aside
+      ref={sidebarRef}
       className={`sidebar ${collapsed ? 'is-collapsed' : 'is-expanded'}`}
       aria-label="Primary navigation"
     >
+      {/* Top Workspace Header (DesignHub style) */}
       <div className="sidebar-brand-row">
         <div className="sidebar-brand">
-          <div className="sidebar-logo-wrap">
+          <div
+            className="sidebar-logo-wrap"
+            onClick={() => collapsed && handleNavClick('dashboard')}
+            title={collapsed ? 'IKIN - QMS' : undefined}
+          >
             <BrandMark />
           </div>
           {!collapsed && (
             <div className="sidebar-brand-text">
               <div className="sidebar-brand-title">IKIN - QMS</div>
-              <div className="sidebar-brand-sub">{user?.role || 'Quality Workspace'}</div>
+              <div className="sidebar-brand-sub">
+                <span className="sidebar-online-dot" aria-hidden="true" />
+                <span>{user?.role || 'Quality Workspace'}</span>
+              </div>
             </div>
           )}
         </div>
-      </div>
 
-      <div className="sidebar-toggle-row">
         <button
           type="button"
           className="sidebar-toggle-btn"
           onClick={() => {
             setCollapsed((prev) => !prev);
             setOpenFlyout('');
+            setProfileMenuOpen(false);
           }}
           aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          title={collapsed ? 'Expand sidebar' : 'Close sidebar'}
+          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         >
-          {!collapsed && <span>Close</span>}
-          <span className="sidebar-toggle-icon">
-            <Icon name={collapsed ? 'expand' : 'collapse'} />
-          </span>
+          {collapsed ? (
+            <PanelLeftOpen size={15} strokeWidth={1.8} />
+          ) : (
+            <PanelLeftClose size={15} strokeWidth={1.8} />
+          )}
         </button>
       </div>
 
-      <nav className="sidebar-nav" aria-label="QMS sections">
-        <div className="sidebar-group">
+      {/* Quick Filter / Search Box */}
+      <div className="sidebar-search-wrap">
+        {collapsed ? (
           <button
             type="button"
-            className={`sidebar-item ${activeSection === 'tasks' ? 'active' : ''}`}
-            onClick={() => handleNavClick('tasks')}
-            title={collapsed ? 'Task Manager' : undefined}
+            className="sidebar-search-collapsed-btn"
+            onClick={handleCollapsedSearchClick}
+            data-tooltip="Search (Ctrl+K)"
+            aria-label="Search navigation"
           >
-            <span className="sidebar-item-icon">
-              <Icon name="tasks" />
-            </span>
-            {!collapsed && (
-              <>
-                <span className="sidebar-item-label">Task Manager</span>
-                {loading && tasksCount === 0 ? (
-                  <span className="skeleton-block skeleton-count" aria-hidden="true" />
-                ) : (
-                  <span className="sidebar-item-count">{tasksCount}</span>
-                )}
-              </>
-            )}
+            <Search size={15} strokeWidth={1.85} />
           </button>
+        ) : (
+          <div className="sidebar-search-box">
+            <Search size={14} strokeWidth={1.85} className="sidebar-search-icon" aria-hidden="true" />
+            <input
+              ref={searchInputRef}
+              type="search"
+              className="sidebar-search-input"
+              placeholder="Search..."
+              aria-label="Filter navigation items"
+              value={navSearch}
+              onChange={(e) => setNavSearch(e.target.value)}
+            />
+            {navSearch ? (
+              <button
+                type="button"
+                className="sidebar-search-clear"
+                onClick={() => setNavSearch('')}
+                aria-label="Clear filter"
+              >
+                ×
+              </button>
+            ) : (
+              <kbd className="sidebar-kbd" aria-hidden="true">⌘K</kbd>
+            )}
+          </div>
+        )}
+      </div>
 
-          <div
-            className="sidebar-submenu-wrap"
-            onMouseLeave={() => {
-              if (collapsed && openFlyout === 'registers') setOpenFlyout('');
-            }}
-          >
+      {/* Scrollable Navigation Sections */}
+      <nav className="sidebar-nav" aria-label="QMS sections">
+        {!isComplaintsOnly && (
+          <>
+        <div className="sidebar-group">
+          {matchesTerm('Dashboard') && (
             <button
               type="button"
-              className={`sidebar-item ${isRegisterSection ? 'active' : ''}`}
-              onClick={() => {
-                if (collapsed) {
-                  setOpenFlyout((prev) => (prev === 'registers' ? '' : 'registers'));
-                } else {
-                  setRegistersExpanded((prev) => !prev);
-                }
-              }}
-              onMouseEnter={() => {
-                if (collapsed) setOpenFlyout('registers');
-              }}
-              aria-expanded={collapsed ? openFlyout === 'registers' : registersExpanded}
-              title={collapsed ? 'Registers' : undefined}
+              className={`sidebar-item ${activeSection === 'dashboard' ? 'active' : ''}`}
+              onClick={() => handleNavClick('dashboard')}
+              data-tooltip={collapsed ? 'Dashboard' : undefined}
             >
               <span className="sidebar-item-icon">
-                <Icon name="iirs" />
+                <LayoutGrid size={16} strokeWidth={1.85} aria-hidden="true" />
+              </span>
+              {!collapsed && <span className="sidebar-item-label">Dashboard</span>}
+            </button>
+          )}
+
+          {matchesTerm('Task Manager') && (
+            <button
+              type="button"
+              className={`sidebar-item ${activeSection === 'tasks' ? 'active' : ''}`}
+              onClick={() => handleNavClick('tasks')}
+              data-tooltip={
+                collapsed
+                  ? tasksCount > 0
+                    ? `Task Manager (${tasksCount})`
+                    : 'Task Manager'
+                  : undefined
+              }
+            >
+              <span className="sidebar-item-icon">
+                <CheckSquare size={16} strokeWidth={1.85} aria-hidden="true" />
               </span>
               {!collapsed && (
                 <>
-                  <span className="sidebar-item-label">Registers</span>
-                  {registersAttentionCount > 0 && (
-                    <span className="sidebar-item-count is-alert">
-                      {registersAttentionCount}
-                    </span>
+                  <span className="sidebar-item-label">Task Manager</span>
+                  {loading && tasksCount === 0 ? (
+                    <span className="skeleton-block skeleton-count" aria-hidden="true" />
+                  ) : (
+                    tasksCount > 0 && <span className="sidebar-item-count">{tasksCount}</span>
                   )}
-                  <span className="sidebar-plusminus">{registersExpanded ? '−' : '+'}</span>
                 </>
               )}
             </button>
+          )}
 
-            {!collapsed && registersExpanded && (
-              <div className="sidebar-sublist">
-                {registerItems.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`sidebar-subitem ${activeSection === item.id ? 'active' : ''}`}
-                    onClick={() => handleNavClick(item.id)}
-                  >
-                    <span className="sidebar-subdot" />
-                    <span style={{ flex: 1, textAlign: 'left' }}>{item.label}</span>
-                    {item.count > 0 && (
-                      <span
-                        className={`sidebar-item-count ${item.alert ? 'is-alert' : ''}`}
-                      >
-                        {item.count}
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {collapsed && openFlyout === 'registers' && (
-              <div className="sidebar-flyout" role="menu" aria-label="Registers menu">
-                {registerItems.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`sidebar-flyout-item ${activeSection === item.id ? 'active' : ''}`}
-                    onClick={() => handleNavClick(item.id)}
-                  >
-                    <span className="sidebar-subdot" />
-                    <span style={{ flex: 1, textAlign: 'left' }}>{item.label}</span>
-                    {item.count > 0 && (
-                      <span
-                        className={`sidebar-item-count ${item.alert ? 'is-alert' : ''}`}
-                      >
-                        {item.count}
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {showApprovalsLink && (
+          {showApprovalsLink && matchesTerm('Approvals') && (
             <button
               type="button"
               className={`sidebar-item ${activeSection === 'approvals' ? 'active' : ''}`}
               onClick={() => handleNavClick('approvals')}
-              title={collapsed ? 'Approvals' : undefined}
+              data-tooltip={
+                collapsed
+                  ? approvalsCount > 0
+                    ? `Approvals (${approvalsCount})`
+                    : 'Approvals'
+                  : undefined
+              }
             >
               <span className="sidebar-item-icon">
-                <Icon name="approvals" />
+                <ShieldCheck size={16} strokeWidth={1.85} aria-hidden="true" />
               </span>
               {!collapsed && (
                 <>
@@ -362,146 +341,411 @@ export default function Sidebar({
             </button>
           )}
 
-          {canApprove && (
+          {canApprove && matchesTerm('Traceability') && (
             <button
               type="button"
               className={`sidebar-item ${activeSection === 'traceability' ? 'active' : ''}`}
               onClick={() => handleNavClick('traceability')}
-              title={collapsed ? 'Traceability' : undefined}
+              data-tooltip={collapsed ? 'Traceability' : undefined}
             >
               <span className="sidebar-item-icon">
-                <Icon name="traceability" />
+                <GitBranch size={16} strokeWidth={1.85} aria-hidden="true" />
               </span>
-              {!collapsed && (
-                <span className="sidebar-item-label">Traceability</span>
-              )}
+              {!collapsed && <span className="sidebar-item-label">Traceability</span>}
+            </button>
+          )}
+
+          {matchesTerm('Reports') && (
+            <button
+              type="button"
+              className={`sidebar-item ${activeSection === 'reports' ? 'active' : ''}`}
+              onClick={() => handleNavClick('reports')}
+              data-tooltip={collapsed ? 'Reports' : undefined}
+            >
+              <span className="sidebar-item-icon">
+                <FileBarChart2 size={16} strokeWidth={1.85} aria-hidden="true" />
+              </span>
+              {!collapsed && <span className="sidebar-item-label">Reports</span>}
             </button>
           )}
         </div>
 
-        <hr className="sidebar-divider" />
+        {/* Section Divider */}
+        {collapsed ? (
+          <div className="sidebar-dot-sep" aria-hidden="true">
+            <MoreHorizontal size={14} strokeWidth={2} />
+          </div>
+        ) : (
+          <hr className="sidebar-divider" />
+        )}
 
-        {canManageUsers && (
-          <>
-            <div className="sidebar-group">
-              <div
-                className="sidebar-submenu-wrap"
-                onMouseLeave={() => {
-                  if (collapsed && openFlyout === 'users') setOpenFlyout('');
-                }}
-              >
+        {/* Collapsible Registers Accordion / Flyout */}
+        {(filteredRegisterItems.length > 0 || !query) && (
+          <div
+            className="sidebar-group sidebar-submenu-wrap"
+            onMouseLeave={() => {
+              if (collapsed && openFlyout === 'registers') setOpenFlyout('');
+            }}
+          >
+            {collapsed ? (
+              <>
                 <button
                   type="button"
-                  className={`sidebar-item ${
-                    activeSection === 'users' || activeSection === 'rbac' ? 'active' : ''
-                  }`}
-                  onClick={() => {
-                    if (collapsed) {
-                      setOpenFlyout((prev) => (prev === 'users' ? '' : 'users'));
-                    } else {
-                      setUsersExpanded((prev) => !prev);
-                    }
-                  }}
-                  onMouseEnter={() => {
-                    if (collapsed) setOpenFlyout('users');
-                  }}
-                  aria-expanded={collapsed ? openFlyout === 'users' : usersExpanded}
-                  title={collapsed ? 'User Management' : undefined}
+                  className={`sidebar-item ${isRegisterSection ? 'active' : ''}`}
+                  onClick={() =>
+                    setOpenFlyout((prev) => (prev === 'registers' ? '' : 'registers'))
+                  }
+                  onMouseEnter={() => setOpenFlyout('registers')}
+                  aria-expanded={openFlyout === 'registers'}
+                  data-tooltip={openFlyout === 'registers' ? undefined : 'Registers'}
                 >
                   <span className="sidebar-item-icon">
-                    <Icon name="users" />
+                    <FileCheck2 size={16} strokeWidth={1.85} aria-hidden="true" />
                   </span>
-                  {!collapsed && (
-                    <>
-                      <span className="sidebar-item-label">Users</span>
-                      {loading && usersCount === 0 ? (
-                        <span className="skeleton-block skeleton-count" aria-hidden="true" />
-                      ) : (
-                        <span className="sidebar-item-count">{usersCount}</span>
-                      )}
-                      <span className="sidebar-plusminus">{usersExpanded ? '−' : '+'}</span>
-                    </>
-                  )}
                 </button>
 
-                {!collapsed && usersExpanded && (
-                  <div className="sidebar-sublist">
-                    <button
-                      type="button"
-                      className={`sidebar-subitem ${activeSection === 'users' ? 'active' : ''}`}
-                      onClick={() => handleNavClick('users')}
-                    >
-                      <span className="sidebar-subdot" />
-                      <span>User Management</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`sidebar-subitem ${activeSection === 'rbac' ? 'active' : ''}`}
-                      onClick={() => handleNavClick('rbac')}
-                    >
-                      <span className="sidebar-subdot" />
-                      <span>Role Permissions</span>
-                    </button>
+                {openFlyout === 'registers' && (
+                  <div className="sidebar-flyout" role="menu" aria-label="Registers menu">
+                    <div className="sidebar-flyout-heading">Registers</div>
+                    {registerItems.map((item) => {
+                      const ItemIcon = item.icon;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={`sidebar-flyout-item ${
+                            activeSection === item.id ? 'active' : ''
+                          }`}
+                          onClick={() => handleNavClick(item.id)}
+                        >
+                          <ItemIcon size={14} strokeWidth={1.8} aria-hidden="true" />
+                          <span style={{ flex: 1, textAlign: 'left' }}>{item.label}</span>
+                          {item.count > 0 && (
+                            <span
+                              className={`sidebar-item-count ${item.alert ? 'is-alert' : ''}`}
+                            >
+                              {item.count}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className={`sidebar-section-trigger ${registersExpanded || query ? 'is-open' : ''}`}
+                  onClick={() => setRegistersExpanded((prev) => !prev)}
+                  aria-expanded={registersExpanded || Boolean(query)}
+                >
+                  <ChevronDown size={13} strokeWidth={2.2} className="sidebar-section-chev" aria-hidden="true" />
+                  <span className="sidebar-section-title">Registers</span>
+                  {registersAttentionCount > 0 && (
+                    <span className="sidebar-item-count is-alert">{registersAttentionCount}</span>
+                  )}
+                  <span className="sidebar-section-box" aria-hidden="true">
+                    <Plus size={11} strokeWidth={2.2} />
+                  </span>
+                </button>
 
-                {collapsed && openFlyout === 'users' && (
-                  <div className="sidebar-flyout" role="menu" aria-label="Users menu">
-                    <button
-                      type="button"
-                      className={`sidebar-flyout-item ${activeSection === 'users' ? 'active' : ''}`}
-                      onClick={() => handleNavClick('users')}
-                    >
-                      <span className="sidebar-subdot" />
-                      <span>User Management</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`sidebar-flyout-item ${activeSection === 'rbac' ? 'active' : ''}`}
-                      onClick={() => handleNavClick('rbac')}
-                    >
-                      <span className="sidebar-subdot" />
-                      <span>Role Permissions</span>
-                    </button>
+                <div
+                  className={`sidebar-accordion ${
+                    registersExpanded || query ? 'is-expanded' : ''
+                  }`}
+                >
+                  <div className="sidebar-accordion-inner">
+                    <div className="sidebar-sublist">
+                      {filteredRegisterItems.map((item) => {
+                        const ItemIcon = item.icon;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className={`sidebar-subitem ${
+                              activeSection === item.id ? 'active' : ''
+                            }`}
+                            onClick={() => handleNavClick(item.id)}
+                          >
+                            <span className="sidebar-subicon">
+                              <ItemIcon size={14} strokeWidth={1.8} aria-hidden="true" />
+                            </span>
+                            <span className="sidebar-item-label">{item.label}</span>
+                            {item.count > 0 && (
+                              <span
+                                className={`sidebar-item-count ${item.alert ? 'is-alert' : ''}`}
+                              >
+                                {item.count}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                )}
-              </div>
-            </div>
-
-            <hr className="sidebar-divider" />
+                </div>
+              </>
+            )}
+          </div>
+        )}
           </>
         )}
 
-        <div className="sidebar-group">
-          <button
-            type="button"
-            className={`sidebar-item ${activeSection === 'profile' ? 'active' : ''}`}
-            onClick={() => handleNavClick('profile')}
-            title={collapsed ? 'My Account' : undefined}
-          >
-            <span className="sidebar-item-icon">
-              <Icon name="profile" />
-            </span>
-            {!collapsed && <span className="sidebar-item-label">My Account</span>}
-          </button>
+        {/* Field Failure & Complaints Module (between Registers and Users) */}
+        {matchesTerm('Field Complaints') && (
+          <>
+            {collapsed ? (
+              <div className="sidebar-dot-sep" aria-hidden="true">
+                <MoreHorizontal size={14} strokeWidth={2} />
+              </div>
+            ) : (
+              <hr className="sidebar-divider" />
+            )}
 
-          <button
-            type="button"
-            className="sidebar-item"
-            onClick={() => {
-              setOpenFlyout('');
-              onOpenPassword();
-            }}
-            title={collapsed ? 'Password Settings' : undefined}
-          >
-            <span className="sidebar-item-icon">
-              <Icon name="settings" />
-            </span>
-            {!collapsed && <span className="sidebar-item-label">Password Settings</span>}
-          </button>
+            <div className="sidebar-group">
+              <button
+                type="button"
+                className={`sidebar-item ${activeSection === 'complaints' ? 'active' : ''}`}
+                onClick={() => handleNavClick('complaints')}
+                data-tooltip={
+                  collapsed
+                    ? complaintsCount > 0
+                      ? `Field Complaints (${complaintsCount})`
+                      : 'Field Complaints'
+                    : undefined
+                }
+              >
+                <span className="sidebar-item-icon">
+                  <AlertOctagon size={16} strokeWidth={1.85} aria-hidden="true" />
+                </span>
+                {!collapsed && (
+                  <>
+                    <span className="sidebar-item-label">Field Complaints</span>
+                    {complaintsCount > 0 && (
+                      <span className="sidebar-item-count is-alert">{complaintsCount}</span>
+                    )}
+                  </>
+                )}
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* Collapsible Users / Admin Accordion / Flyout */}
+        {canManageUsers && (filteredUserItems.length > 0 || !query) && (
+          <>
+            {collapsed ? (
+              <div className="sidebar-dot-sep" aria-hidden="true">
+                <MoreHorizontal size={14} strokeWidth={2} />
+              </div>
+            ) : (
+              <hr className="sidebar-divider" />
+            )}
+
+            <div
+              className="sidebar-group sidebar-submenu-wrap"
+              onMouseLeave={() => {
+                if (collapsed && openFlyout === 'users') setOpenFlyout('');
+              }}
+            >
+              {collapsed ? (
+                <>
+                  <button
+                    type="button"
+                    className={`sidebar-item ${
+                      activeSection === 'users' ||
+                      activeSection === 'rbac' ||
+                      activeSection === 'db-flush'
+                        ? 'active'
+                        : ''
+                    }`}
+                    onClick={() =>
+                      setOpenFlyout((prev) => (prev === 'users' ? '' : 'users'))
+                    }
+                    onMouseEnter={() => setOpenFlyout('users')}
+                    aria-expanded={openFlyout === 'users'}
+                    data-tooltip={openFlyout === 'users' ? undefined : 'Users'}
+                  >
+                    <span className="sidebar-item-icon">
+                      <Users size={16} strokeWidth={1.85} aria-hidden="true" />
+                    </span>
+                  </button>
+
+                  {openFlyout === 'users' && (
+                    <div className="sidebar-flyout" role="menu" aria-label="Users menu">
+                      <div className="sidebar-flyout-heading">Users &amp; Access</div>
+                      {userSubItems.map((item) => {
+                        const ItemIcon = item.icon;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className={`sidebar-flyout-item ${
+                              activeSection === item.id ? 'active' : ''
+                            }`}
+                            onClick={() => handleNavClick(item.id)}
+                          >
+                            <ItemIcon size={14} strokeWidth={1.8} aria-hidden="true" />
+                            <span>{item.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className={`sidebar-section-trigger ${usersExpanded || query ? 'is-open' : ''}`}
+                    onClick={() => setUsersExpanded((prev) => !prev)}
+                    aria-expanded={usersExpanded || Boolean(query)}
+                  >
+                    <ChevronDown size={13} strokeWidth={2.2} className="sidebar-section-chev" aria-hidden="true" />
+                    <span className="sidebar-section-title">Users</span>
+                    <span className="sidebar-section-box" aria-hidden="true">
+                      <Plus size={11} strokeWidth={2.2} />
+                    </span>
+                  </button>
+
+                  <div
+                    className={`sidebar-accordion ${
+                      usersExpanded || query ? 'is-expanded' : ''
+                    }`}
+                  >
+                    <div className="sidebar-accordion-inner">
+                      <div className="sidebar-sublist">
+                        {filteredUserItems.map((item) => {
+                          const ItemIcon = item.icon;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              className={`sidebar-subitem ${
+                                activeSection === item.id ? 'active' : ''
+                              }`}
+                              onClick={() => handleNavClick(item.id)}
+                            >
+                              <span className="sidebar-subicon">
+                                <ItemIcon size={14} strokeWidth={1.8} aria-hidden="true" />
+                              </span>
+                              <span className="sidebar-item-label">{item.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </>
+        )}
+
+        {/* Quick Account / Settings Items */}
+        {!isComplaintsOnly && (
+          <>
+        {collapsed && (
+          <div className="sidebar-dot-sep" aria-hidden="true">
+            <MoreHorizontal size={14} strokeWidth={2} />
+          </div>
+        )}
+        {!collapsed && <hr className="sidebar-divider" />}
+
+        <div className="sidebar-group">
+          {matchesTerm('Announcements') && (
+            <button
+              type="button"
+              className={`sidebar-item ${activeSection === 'announcements' ? 'active' : ''}`}
+              onClick={() => handleNavClick('announcements')}
+              data-tooltip={
+                collapsed
+                  ? announcementsCount > 0
+                    ? `Announcements (${announcementsCount})`
+                    : 'Announcements'
+                  : undefined
+              }
+            >
+              <span className="sidebar-item-icon">
+                <Megaphone size={16} strokeWidth={1.85} aria-hidden="true" />
+              </span>
+              {!collapsed && (
+                <>
+                  <span className="sidebar-item-label">Announcements</span>
+                  {announcementsCount > 0 && (
+                    <span className="sidebar-item-count is-alert">{announcementsCount}</span>
+                  )}
+                </>
+              )}
+            </button>
+          )}
+
+          {matchesTerm('Support') && (
+            <button
+              type="button"
+              className={`sidebar-item ${activeSection === 'support' ? 'active' : ''}`}
+              onClick={() => handleNavClick('support')}
+              data-tooltip={
+                collapsed
+                  ? supportCount > 0
+                    ? `Support (${supportCount})`
+                    : 'Support'
+                  : undefined
+              }
+            >
+              <span className="sidebar-item-icon">
+                <LifeBuoy size={16} strokeWidth={1.85} aria-hidden="true" />
+              </span>
+              {!collapsed && (
+                <>
+                  <span className="sidebar-item-label">Support</span>
+                  {supportCount > 0 && (
+                    <span className="sidebar-item-count is-alert">{supportCount}</span>
+                  )}
+                </>
+              )}
+            </button>
+          )}
+
+          {matchesTerm('My Account') && (
+            <button
+              type="button"
+              className={`sidebar-item ${activeSection === 'profile' ? 'active' : ''}`}
+              onClick={() => handleNavClick('profile')}
+              data-tooltip={collapsed ? 'My Account' : undefined}
+            >
+              <span className="sidebar-item-icon">
+                <User size={16} strokeWidth={1.85} aria-hidden="true" />
+              </span>
+              {!collapsed && <span className="sidebar-item-label">My Account</span>}
+            </button>
+          )}
+
+          {matchesTerm('Password Settings') && (
+            <button
+              type="button"
+              className="sidebar-item"
+              onClick={() => {
+                setOpenFlyout('');
+                setProfileMenuOpen(false);
+                onOpenPassword();
+              }}
+              data-tooltip={collapsed ? 'Password Settings' : undefined}
+            >
+              <span className="sidebar-item-icon">
+                <KeyRound size={16} strokeWidth={1.85} aria-hidden="true" />
+              </span>
+              {!collapsed && <span className="sidebar-item-label">Password Settings</span>}
+            </button>
+          )}
         </div>
+          </>
+        )}
       </nav>
 
+      {/* Bottom Profile Switcher / Menu (Liam Smith style) */}
       <div
         className="sidebar-footer"
         onMouseLeave={() => {
@@ -517,21 +761,144 @@ export default function Sidebar({
               onMouseEnter={() => setOpenFlyout('user')}
               aria-label="Account menu"
             >
-              {user?.picture ? (
-                <img
-                  className="sidebar-avatar"
-                  src={user.picture}
-                  alt={user.name}
-                  referrerPolicy="no-referrer"
-                />
-              ) : (
-                <span className="sidebar-avatar">{initials}</span>
-              )}
+              <span className="sidebar-avatar-wrap">
+                {user?.picture ? (
+                  <img
+                    className="sidebar-avatar"
+                    src={user.picture}
+                    alt={user.name}
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <span className="sidebar-avatar">{initials}</span>
+                )}
+                <span className="sidebar-presence-dot" aria-hidden="true" />
+              </span>
             </button>
 
             {openFlyout === 'user' && (
               <div className="sidebar-flyout sidebar-flyout-user" role="menu">
                 <div className="sidebar-flyout-profile">
+                  <span className="sidebar-avatar-wrap">
+                    {user?.picture ? (
+                      <img
+                        className="sidebar-avatar"
+                        src={user.picture}
+                        alt={user.name}
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <span className="sidebar-avatar">{initials}</span>
+                    )}
+                    <span className="sidebar-presence-dot" aria-hidden="true" />
+                  </span>
+                  <div className="sidebar-user-text">
+                    <div className="sidebar-user-name">{user?.name}</div>
+                    <div className="sidebar-user-role">Online · {user?.role}</div>
+                  </div>
+                </div>
+                <hr className="sidebar-divider" style={{ margin: '10px 0' }} />
+                <button
+                  type="button"
+                  className="sidebar-flyout-item"
+                  onClick={() => handleNavClick('profile')}
+                >
+                  <User size={14} strokeWidth={1.8} />
+                  <span>My Account</span>
+                </button>
+                <button
+                  type="button"
+                  className="sidebar-flyout-item"
+                  onClick={() => {
+                    setOpenFlyout('');
+                    onOpenPassword();
+                  }}
+                >
+                  <KeyRound size={14} strokeWidth={1.8} />
+                  <span>Password Settings</span>
+                </button>
+                <button
+                  type="button"
+                  className="sidebar-flyout-item is-danger"
+                  onClick={() => {
+                    setOpenFlyout('');
+                    onSignOut();
+                  }}
+                >
+                  <LogOut size={14} strokeWidth={1.8} />
+                  <span>Logout</span>
+                </button>
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="sidebar-user-wrap">
+            {profileMenuOpen && (
+              <div className="sidebar-profile-popover" role="menu" aria-label="Profile options">
+                <div className="sidebar-popover-head">
+                  <span className="sidebar-avatar-wrap">
+                    {user?.picture ? (
+                      <img
+                        className="sidebar-avatar"
+                        src={user.picture}
+                        alt={user.name}
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <span className="sidebar-avatar">{initials}</span>
+                    )}
+                    <span className="sidebar-presence-dot" aria-hidden="true" />
+                  </span>
+                  <div className="sidebar-user-text">
+                    <div className="sidebar-user-name">{user?.name}</div>
+                    <div className="sidebar-user-role">Online · {user?.role}</div>
+                  </div>
+                </div>
+                <div className="sidebar-popover-divider" />
+                <button
+                  type="button"
+                  className="sidebar-flyout-item"
+                  onClick={() => handleNavClick('profile')}
+                >
+                  <User size={14} strokeWidth={1.8} />
+                  <span style={{ flex: 1, textAlign: 'left' }}>My Account</span>
+                  <kbd className="sidebar-kbd-sm">A</kbd>
+                </button>
+                <button
+                  type="button"
+                  className="sidebar-flyout-item"
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    onOpenPassword();
+                  }}
+                >
+                  <KeyRound size={14} strokeWidth={1.8} />
+                  <span style={{ flex: 1, textAlign: 'left' }}>Password Settings</span>
+                  <kbd className="sidebar-kbd-sm">P</kbd>
+                </button>
+                <div className="sidebar-popover-divider" />
+                <button
+                  type="button"
+                  className="sidebar-flyout-item is-danger"
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    onSignOut();
+                  }}
+                >
+                  <LogOut size={14} strokeWidth={1.8} />
+                  <span>Sign Out</span>
+                </button>
+              </div>
+            )}
+
+            <div className="sidebar-user-row">
+              <button
+                type="button"
+                className="sidebar-user-trigger"
+                onClick={() => setProfileMenuOpen((prev) => !prev)}
+                aria-expanded={profileMenuOpen}
+              >
+                <span className="sidebar-avatar-wrap">
                   {user?.picture ? (
                     <img
                       className="sidebar-avatar"
@@ -542,64 +909,25 @@ export default function Sidebar({
                   ) : (
                     <span className="sidebar-avatar">{initials}</span>
                   )}
-                  <div>
-                    <div className="sidebar-user-name">{user?.name}</div>
-                    <div className="sidebar-user-role">{user?.role}</div>
-                  </div>
+                  <span className="sidebar-presence-dot" aria-hidden="true" />
+                </span>
+                <div className="sidebar-user-text">
+                  <div className="sidebar-user-name">{user?.name}</div>
+                  <div className="sidebar-user-role">{user?.role}</div>
                 </div>
-                <hr className="sidebar-divider" style={{ margin: '10px 0' }} />
-                <button
-                  type="button"
-                  className="sidebar-flyout-item"
-                  onClick={() => {
-                    setOpenFlyout('');
-                    onOpenPassword();
-                  }}
-                >
-                  <Icon name="settings" />
-                  <span>Password Settings</span>
-                </button>
-                <button
-                  type="button"
-                  className="sidebar-flyout-item"
-                  onClick={() => {
-                    setOpenFlyout('');
-                    onSignOut();
-                  }}
-                >
-                  <Icon name="logout" />
-                  <span>Logout</span>
-                </button>
-              </div>
-            )}
-          </>
-        ) : (
-          <div className="sidebar-user-row">
-            <div className="sidebar-user-info">
-              {user?.picture ? (
-                <img
-                  className="sidebar-avatar"
-                  src={user.picture}
-                  alt={user.name}
-                  referrerPolicy="no-referrer"
-                />
-              ) : (
-                <span className="sidebar-avatar">{initials}</span>
-              )}
-              <div className="sidebar-user-text">
-                <div className="sidebar-user-name">{user?.name}</div>
-                <div className="sidebar-user-role">{user?.role}</div>
-              </div>
+                <ChevronsUpDown size={14} strokeWidth={1.8} className="sidebar-user-chev" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                className="sidebar-logout-btn"
+                onClick={onSignOut}
+                aria-label="Logout"
+                title="Logout"
+              >
+                <LogOut size={15} strokeWidth={1.85} />
+              </button>
             </div>
-            <button
-              type="button"
-              className="sidebar-logout-btn"
-              onClick={onSignOut}
-              aria-label="Logout"
-              title="Logout"
-            >
-              <Icon name="logout" />
-            </button>
           </div>
         )}
       </div>

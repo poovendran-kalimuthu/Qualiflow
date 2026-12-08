@@ -26,6 +26,8 @@ const CREATABLE_ROLES = [
   'QC Engineer',
   'QC Engineer Vendor Line',
   'QC Inspector',
+  'Customer Support Manager (CSM)',
+  'Current Product Support Manager (CPSM)',
 ];
 
 export async function createUser(req, res, next) {

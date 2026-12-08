@@ -60,6 +60,7 @@ export default function NcrPanel({
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase();
     return items.filter((item) => {
+      if (item.category && item.category !== 'Inward Inspection') return false;
       if (statusFilter !== 'All' && item.status !== statusFilter) return false;
       if (!term) return true;
       return (

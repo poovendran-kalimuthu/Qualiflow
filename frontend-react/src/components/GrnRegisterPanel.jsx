@@ -3,13 +3,17 @@ import { ClipboardCheck, Clock, FileDown, FileWarning, Search } from 'lucide-rea
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
 import { TaskTimelineModal } from './TaskTimelineOverview.jsx';
 import { downloadIirPdfReport } from '../utils/iirPdfReport.js';
+import {
+  getTaskReleaseMeta,
+  isOrderOrGrnRegisterTask,
+} from '../utils/releaseLabelHelpers.js';
 
 const GRN_STATUS_FILTERS = [
   'All',
-  'Pending GRN',
+  'Pending Release',
   'Ready for Closure',
   'Blocked by NCR',
-  'GRN Closed',
+  'Closed',
 ];
 
 function getInitials(name = 'Q') {
@@ -43,26 +47,19 @@ export default function GrnRegisterPanel({
   }, [ncrs]);
 
   const grnItems = useMemo(
-    () =>
-      tasks.filter((t) => {
-        const d = t.details || {};
-        const hasGrnRef = Boolean(String(d.grnNumber || d.poOrGrnNumber || '').trim());
-        const isInwardTask = t.category === 'Inward Inspection';
-        const grnClosed = Boolean(t.iirReport?.grnClosed);
-        return hasGrnRef || grnClosed || (isInwardTask && Boolean(t.iirNumber || t.iirReport));
-      }),
+    () => tasks.filter(isOrderOrGrnRegisterTask),
     [tasks]
   );
 
   function getGrnBucket(task) {
-    if (task.iirReport?.grnClosed) return 'GRN Closed';
+    if (task.iirReport?.grnClosed) return 'Closed';
     const linked = ncrByTaskId.get(task._id);
     const hasOpenNcr = Boolean(
       linked && ['Review', 'Pending Approval'].includes(linked.status) && !linked.grnClosed
     );
     if (hasOpenNcr) return 'Blocked by NCR';
     if (task.status === 'Complete') return 'Ready for Closure';
-    return 'Pending GRN';
+    return 'Pending Release';
   }
 
   const openGrnCount = useMemo(
@@ -82,11 +79,13 @@ export default function GrnRegisterPanel({
       const linkedNcr = ncrByTaskId.get(task._id);
       return (
         (d.grnNumber || d.poOrGrnNumber || '').toLowerCase().includes(term) ||
+        (d.workOrderNumber || '').toLowerCase().includes(term) ||
+        (d.productionOrderNumber || '').toLowerCase().includes(term) ||
         (task.iirNumber || '').toLowerCase().includes(term) ||
         (task.taskCode || '').toLowerCase().includes(term) ||
         (task.title || '').toLowerCase().includes(term) ||
-        (d.vendorName || d.supplierName || '').toLowerCase().includes(term) ||
-        (d.partName || d.assemblyName || '').toLowerCase().includes(term) ||
+        (d.vendorName || d.supplierName || d.vendor || '').toLowerCase().includes(term) ||
+        (d.partName || d.assemblyName || d.deviceModel || '').toLowerCase().includes(term) ||
         (d.partNumber || '').toLowerCase().includes(term) ||
         (linkedNcr?.ncrNumber || rpt.ncrNumber || '').toLowerCase().includes(term) ||
         (linkedNcr?.drnNumber || rpt.drnNumber || '').toLowerCase().includes(term) ||
@@ -101,24 +100,24 @@ export default function GrnRegisterPanel({
   );
 
   return (
-    <section className="panel" aria-label="GRN Register">
+    <section className="panel" aria-label="GRN / Order Register">
       <div className="panel-header ncr-header-bar">
         <div>
           <div className="iir-band-title">
-            <h2>Goods Receipt Notes Register (GRN)</h2>
+            <h2>GRN / Order Register</h2>
             <span className="iir-count-tag">{grnItems.length}</span>
             {openGrnCount > 0 && (
-              <span className="iir-balance-pill is-warn">{openGrnCount} open GRN</span>
+              <span className="iir-balance-pill is-warn">{openGrnCount} open</span>
             )}
           </div>
           <p className="panel-subtitle">
-            Track every incoming GRN lot across inspection, linked NCR/DRN dispositions, and final
-            GRN closure.
+            Track every GRN, Production Order, and Work Order across inspection, linked NCR/DRN
+            dispositions, and final closure.
           </p>
         </div>
 
         <div className="kb-header-right">
-          {loading && <SyncStatusBadge label="Syncing GRNs..." />}
+          {loading && <SyncStatusBadge label="Syncing records..." />}
 
           <div className="kb-search-box">
             <span className="kb-search-icon" aria-hidden="true">
@@ -127,8 +126,8 @@ export default function GrnRegisterPanel({
             <input
               type="search"
               autoComplete="off"
-              aria-label="Search GRN register"
-              placeholder="Search GRN #, vendor, part, IIR, NCR..."
+              aria-label="Search GRN / Order register"
+              placeholder="Search GRN / Order #, vendor, part, IIR/FIR, NCR..."
               value={search}
               disabled={loading}
               onChange={(e) => setSearch(e.target.value)}
@@ -137,7 +136,7 @@ export default function GrnRegisterPanel({
         </div>
       </div>
 
-      <div className="ncr-filter-row" role="tablist" aria-label="Filter GRNs by status">
+      <div className="ncr-filter-row" role="tablist" aria-label="Filter GRN and Order records by status">
         {GRN_STATUS_FILTERS.map((st) => {
           const active = statusFilter === st;
           const count =
@@ -161,13 +160,13 @@ export default function GrnRegisterPanel({
       </div>
 
       {loading ? (
-        <TasksSkeletonGrid count={6} label="Loading GRN register" />
+        <TasksSkeletonGrid count={6} label="Loading GRN / Order register" />
       ) : filtered.length === 0 ? (
         <div className="empty-state">
           <span>
             {search.trim() || statusFilter !== 'All'
-              ? 'No GRN records match your current filter.'
-              : 'No GRN records registered yet. Create an Inward Inspection task with or without a GRN number to track it here.'}
+              ? 'No GRN or Order records match your current filter.'
+              : 'No GRN or Order records registered yet. Create an Inward, Sub-Assembly, or Device Inspection task to track it here.'}
           </span>
         </div>
       ) : (
@@ -176,11 +175,21 @@ export default function GrnRegisterPanel({
             const d = task.details || {};
             const rpt = task.iirReport || {};
             const linkedNcr = ncrByTaskId.get(task._id) || null;
-            const grnRef = String(d.grnNumber || d.poOrGrnNumber || '').trim();
+            const releaseMeta = getTaskReleaseMeta(task);
+            const docShortLabel =
+              releaseMeta.docType === 'Production Order' ? 'Prod Order' : releaseMeta.docType;
             const bucket = getGrnBucket(task);
-            const grnClosed = bucket === 'GRN Closed';
+            const grnClosed = bucket === 'Closed';
             const blockedByNcr = bucket === 'Blocked by NCR';
             const readyForClosure = bucket === 'Ready for Closure';
+            const statusPillLabel = grnClosed
+              ? releaseMeta.closedLabel
+              : blockedByNcr || readyForClosure
+                ? bucket
+                : releaseMeta.isOrderBased
+                  ? 'Pending Release'
+                  : 'Pending GRN';
+            const isFirTask = task.category === 'Device Inspection';
             const received = Number(d.receivedQty || d.sampleQty || rpt.receivedQty || 0);
             const accepted = Number(rpt.acceptedQty || 0);
             const rejected = Number(rpt.rejectedQty || 0);
@@ -198,7 +207,9 @@ export default function GrnRegisterPanel({
                 <div className="kb-card-top">
                   <div className="kb-card-tags">
                     <span className="tm-cat-pill tm-cat-inward">
-                      {grnRef ? `GRN ${grnRef}` : 'GRN Pending'}
+                      {releaseMeta.refNumber
+                        ? `${docShortLabel} ${releaseMeta.refNumber}`
+                        : `${docShortLabel} Pending`}
                     </span>
                     <span
                       className={`kb-status-pill ${
@@ -218,7 +229,7 @@ export default function GrnRegisterPanel({
                               : 'kb-dot-progress'
                         }`}
                       />
-                      <span>{bucket}</span>
+                      <span>{statusPillLabel}</span>
                     </span>
                   </div>
                   {task.taskCode && <span className="kb-code-pill">{task.taskCode}</span>}
@@ -259,18 +270,22 @@ export default function GrnRegisterPanel({
                     <div className="kb-detail-item">
                       <span className="kb-detail-label">Vendor</span>
                       <span className="kb-detail-value">
-                        {d.vendorName || d.supplierName || '—'}
+                        {d.vendorName || d.supplierName || d.vendor || '—'}
                       </span>
                     </div>
                     <div className="kb-detail-item">
-                      <span className="kb-detail-label">Part / Material</span>
+                      <span className="kb-detail-label">
+                        {isFirTask ? 'Device / Model' : 'Part / Material'}
+                      </span>
                       <span className="kb-detail-value">
-                        {d.partNumber || d.partName || d.assemblyName || '—'}
+                        {d.partNumber || d.partName || d.assemblyName || d.deviceModel || '—'}
                       </span>
                     </div>
                     <div className="kb-detail-item">
-                      <span className="kb-detail-label">GRN / PO #</span>
-                      <span className="kb-detail-value">{grnRef || 'Pending Entry'}</span>
+                      <span className="kb-detail-label">{releaseMeta.refLabel}</span>
+                      <span className="kb-detail-value">
+                        {releaseMeta.refNumber || 'Pending Entry'}
+                      </span>
                     </div>
                     <div className="kb-detail-item">
                       <span className="kb-detail-label">Accepted / Rejected</span>
@@ -290,19 +305,19 @@ export default function GrnRegisterPanel({
                   <div className="kb-progress-block">
                     <div className="kb-progress-header">
                       <span>
-                        GRN Lifecycle <strong>{progressTarget}/4</strong>
+                        {releaseMeta.closureHeading} <strong>{progressTarget}/4</strong>
                       </span>
                       <span>
                         {grnClosed
                           ? rpt.grnClosedAt
                             ? `Closed ${String(rpt.grnClosedAt).slice(0, 10)}`
-                            : 'GRN Closed'
+                            : releaseMeta.closedLabel
                           : readyForClosure
-                            ? 'Ready in 2. GRN Approvals'
+                            ? 'Ready in 2. GRN / Order Approvals'
                             : blockedByNcr
                               ? 'Awaiting NCR Clearance'
                               : task.status === 'Review'
-                                ? 'Awaiting IIR Approval'
+                                ? `Awaiting ${isFirTask ? 'FIR' : 'IIR'} Approval`
                                 : 'In Inspection'}
                       </span>
                     </div>
@@ -347,7 +362,7 @@ export default function GrnRegisterPanel({
                         <button
                           type="button"
                           className="kb-advance-btn"
-                          title="Download IIR PDF"
+                          title={isFirTask ? 'Download FIR PDF' : 'Download IIR PDF'}
                           onClick={() => downloadIirPdfReport(task)}
                         >
                           <FileDown size={12} strokeWidth={1.85} aria-hidden="true" />
@@ -375,11 +390,11 @@ export default function GrnRegisterPanel({
                         <button
                           type="button"
                           className="kb-advance-btn is-view-iir"
-                          title="Open Task / IIR workspace"
+                          title={isFirTask ? 'Open Task / FIR workspace' : 'Open Task / IIR workspace'}
                           onClick={() => onOpenIir(task)}
                         >
                           <ClipboardCheck size={12} strokeWidth={1.85} aria-hidden="true" />
-                          <span>Open IIR</span>
+                          <span>{isFirTask ? 'Open FIR' : 'Open IIR'}</span>
                         </button>
                       )}
                     </div>

@@ -16,6 +16,7 @@ import {
   getTaskOverview,
   getTaskTimeline,
 } from '../utils/taskTimeline.js';
+import { getTaskReleaseMeta } from '../utils/releaseLabelHelpers.js';
 
 const TONE_PILL_CLASS = {
   todo: 'kb-count-todo',
@@ -39,7 +40,8 @@ export function TaskOverviewTimelineSection({ task, linkedNcr = null }) {
   const overview = getTaskOverview(task, linkedNcr);
   const timeline = getTaskTimeline(task, linkedNcr);
   const d = task.details || {};
-  const grnRef = linkedNcr?.grnNumber || d.grnNumber || d.poOrGrnNumber || '—';
+  const releaseMeta = getTaskReleaseMeta(task);
+  const grnRef = releaseMeta.refNumber || linkedNcr?.grnNumber || '—';
   const vendorRef = linkedNcr?.vendorName || d.vendorName || d.supplierName || '—';
   const assigneesLabel = getTaskAssigneesLabel(task);
   const dueLabel = task.dueDate ? String(task.dueDate).slice(0, 10) : '—';
@@ -61,7 +63,11 @@ export function TaskOverviewTimelineSection({ task, linkedNcr = null }) {
             </div>
           </div>
           <span className={`kb-priority-pill ${overview.grnClosed ? 'kb-tag-low' : 'kb-tag-medium'}`}>
-            {task.iirNumber || task.iirReport ? (overview.grnClosed ? 'GRN Closed' : 'GRN Open') : task.priority}
+            {task.iirNumber || task.iirReport
+              ? overview.grnClosed
+                ? releaseMeta.closedLabel
+                : releaseMeta.openLabel
+              : task.priority}
           </span>
         </div>
 
@@ -84,7 +90,7 @@ export function TaskOverviewTimelineSection({ task, linkedNcr = null }) {
             </strong>
           </div>
           <div className="task-overview-cell">
-            <span>Vendor / GRN</span>
+            <span>Vendor / {releaseMeta.docType}</span>
             <strong>
               {vendorRef} · {grnRef}
             </strong>
@@ -153,11 +159,13 @@ export function TaskTimelineModal({
   linkedNcr = null,
   verifyMode = '',
   approvalNotes = '',
+  orderNumber = '',
   busy = false,
   canReturn = false,
   approveLabel = 'Approve',
   returnLabel = 'Return',
   onChangeApprovalNotes,
+  onChangeOrderNumber,
   onApprove,
   onReturn,
   onDownloadPdf,
@@ -176,6 +184,7 @@ export function TaskTimelineModal({
   if (!task) return null;
 
   const isVerifyModal = verifyMode === 'task' || verifyMode === 'grn';
+  const releaseMeta = getTaskReleaseMeta(task);
 
   return createPortal(
     <div
@@ -206,7 +215,7 @@ export function TaskTimelineModal({
             </div>
             <h3>
               {verifyMode === 'grn'
-                ? `Verify & Close GRN · ${task.title}`
+                ? `${releaseMeta.modalTitlePrefix} · ${task.title}`
                 : verifyMode === 'task'
                   ? `Verify & Approve Task · ${task.title}`
                   : task.title}
@@ -226,10 +235,33 @@ export function TaskTimelineModal({
         <div className="ncr-modal-body">
           <TaskOverviewTimelineSection task={task} linkedNcr={linkedNcr} />
 
+          {verifyMode === 'grn' && !releaseMeta.refNumber && (
+            <div className="auth-field" style={{ marginTop: 14 }}>
+              <label htmlFor="verify-modal-order-ref">
+                {releaseMeta.isOrderBased
+                  ? `${releaseMeta.refLabel} / Work Order No * (Mandatory to Close)`
+                  : `${releaseMeta.refLabel} Number * (Mandatory to Close)`}
+              </label>
+              <input
+                id="verify-modal-order-ref"
+                type="text"
+                autoComplete="off"
+                placeholder={
+                  releaseMeta.isOrderBased
+                    ? 'Enter Production Order / Work Order No (e.g. PO-2026-308)'
+                    : 'Enter GRN Number (e.g. GRN-2026-041)'
+                }
+                value={orderNumber}
+                disabled={busy}
+                onChange={(e) => onChangeOrderNumber?.(e.target.value)}
+              />
+            </div>
+          )}
+
           {isVerifyModal && (
             <div className="auth-field" style={{ marginTop: 14 }}>
               <label htmlFor="verify-modal-approval-notes">
-                {verifyMode === 'grn' ? 'GRN Closure Notes (Optional)' : 'Approval Comment (Optional)'}
+                {verifyMode === 'grn' ? releaseMeta.notesLabel : 'Approval Comment (Optional)'}
               </label>
               <input
                 id="verify-modal-approval-notes"
@@ -237,7 +269,7 @@ export function TaskTimelineModal({
                 autoComplete="off"
                 placeholder={
                   verifyMode === 'grn'
-                    ? 'Optional GRN closure notes after verification...'
+                    ? releaseMeta.notesPlaceholder
                     : 'Optional verification / approval comment...'
                 }
                 value={approvalNotes}
@@ -276,7 +308,17 @@ export function TaskTimelineModal({
                 ) : (
                   <ClipboardCheck size={14} strokeWidth={1.85} aria-hidden="true" />
                 )}
-                <span>{task.iirNumber ? 'Open Task / IIR' : 'Open Task Workspace'}</span>
+                <span>
+                  {task.iirNumber
+                    ? `Open Task / ${
+                        task.category === 'Device Inspection'
+                          ? 'FIR'
+                          : task.category === 'Vendor-line Inspection'
+                            ? 'VIR'
+                            : 'IIR'
+                      }`
+                    : 'Open Task Workspace'}
+                </span>
               </button>
             )}
           </div>

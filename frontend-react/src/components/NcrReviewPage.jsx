@@ -54,6 +54,13 @@ export default function NcrReviewPage({
   });
   const [detailError, setDetailError] = useState('');
   const [savingDetails, setSavingDetails] = useState(false);
+  const [drnConfirmDraft, setDrnConfirmDraft] = useState({
+    partName: '',
+    partNumber: '',
+    vendorName: '',
+    rejectionReason: '',
+    detailsConfirmed: false,
+  });
 
   useEffect(() => {
     setEditingDetails(false);
@@ -64,6 +71,23 @@ export default function NcrReviewPage({
       partNumber: record?.partNumber || '',
       vendorName: record?.vendorName || '',
     });
+    const joinedRejectionReasons = Array.isArray(record?.rejections)
+      ? record.rejections
+          .map((r) => String(r?.reason || '').trim())
+          .filter(Boolean)
+          .join('; ')
+      : '';
+    setDrnConfirmDraft({
+      partName: record?.drnApprovalConfirmation?.partName || record?.partName || '',
+      partNumber: record?.drnApprovalConfirmation?.partNumber || record?.partNumber || '',
+      vendorName: record?.drnApprovalConfirmation?.vendorName || record?.vendorName || '',
+      rejectionReason:
+        record?.drnApprovalConfirmation?.rejectionReason ||
+        joinedRejectionReasons ||
+        record?.remarks ||
+        '',
+      detailsConfirmed: Boolean(record?.drnApprovalConfirmation?.confirmedAt),
+    });
     if (record?._id) {
       setConditionalQtyById((prev) => {
         if (prev[record._id] === undefined) return prev;
@@ -72,7 +96,15 @@ export default function NcrReviewPage({
         return next;
       });
     }
-  }, [record?._id, record?.partName, record?.partNumber, record?.vendorName, record?.rejectedQty, record?.updatedAt]);
+  }, [
+    record?._id,
+    record?.partName,
+    record?.partNumber,
+    record?.vendorName,
+    record?.rejectedQty,
+    record?.drnStatus,
+    record?.updatedAt,
+  ]);
 
   if (loading && !record) {
     return <IirSkeletonSheet />;
@@ -111,6 +143,9 @@ export default function NcrReviewPage({
 
   const isDrnMode = mode === 'drn';
   const hasIssuedDrn = Boolean(record.drnNumber) || record.status === 'DRN Issued';
+  const isDrnApproved = record.drnStatus === 'Approved' || Boolean(record.grnClosed);
+  const awaitingDrnApproval = (isDrnMode || hasIssuedDrn) && !isDrnApproved;
+  const isNcrEligibleCategory = !record.category || record.category === 'Inward Inspection';
   const hasRemainingRejected = Number(record.rejectedQty || 0) > 0;
   const canEditCapa =
     !isDrnMode && canWorkNcr && !record.grnClosed && !hasIssuedDrn && hasRemainingRejected;
@@ -219,6 +254,63 @@ export default function NcrReviewPage({
       });
     } catch (err) {
       reportAlert(setError, err.message, 'NCR Review');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDrnApproveSubmit(e) {
+    e?.preventDefault?.();
+    if (!onReviewNcr || busy) return;
+    const partName = String(drnConfirmDraft.partName || '').trim();
+    const partNumber = String(drnConfirmDraft.partNumber || '').trim();
+    const vendorName = String(drnConfirmDraft.vendorName || '').trim();
+    const rejectionReason = String(drnConfirmDraft.rejectionReason || '').trim();
+
+    if (!partName) {
+      reportAlert(setError, 'Confirm / enter the correct Part Name before approving DRN.', 'DRN Verification');
+      document.getElementById(`drn-confirm-part-name-${record._id}`)?.focus();
+      return;
+    }
+    if (!partNumber) {
+      reportAlert(setError, 'Confirm / enter the correct Part No before approving DRN.', 'DRN Verification');
+      document.getElementById(`drn-confirm-part-no-${record._id}`)?.focus();
+      return;
+    }
+    if (!vendorName) {
+      reportAlert(setError, 'Confirm / enter the correct Vendor Name before approving DRN.', 'DRN Verification');
+      document.getElementById(`drn-confirm-vendor-${record._id}`)?.focus();
+      return;
+    }
+    if (!rejectionReason) {
+      reportAlert(setError, 'Confirm / enter the Rejection Reason before approving DRN.', 'DRN Verification');
+      document.getElementById(`drn-confirm-reason-${record._id}`)?.focus();
+      return;
+    }
+    if (!drnConfirmDraft.detailsConfirmed) {
+      reportAlert(
+        setError,
+        'Tick the confirmation checkbox verifying Part Name, Part No, Vendor Name, and Rejection Reason.',
+        'DRN Verification'
+      );
+      document.getElementById(`drn-confirm-checkbox-${record._id}`)?.focus();
+      return;
+    }
+
+    setError('');
+    setBusy(true);
+    try {
+      await onReviewNcr(record._id, {
+        action: 'approve_drn',
+        partName,
+        partNumber,
+        vendorName,
+        rejectionReason,
+        detailsConfirmed: true,
+        managerNotes,
+      });
+    } catch (err) {
+      reportAlert(setError, err.message, 'DRN Approval');
     } finally {
       setBusy(false);
     }
@@ -353,7 +445,11 @@ export default function NcrReviewPage({
             <strong className="iir-ledger-value">{record.vendorName || '—'}</strong>
           </div>
           <div className="iir-ledger-cell">
-            <span className="iir-ledger-label">GRN / Lot #</span>
+            <span className="iir-ledger-label">
+              {record.subCategory === 'Sub - Assembly QC'
+                ? 'Prod / Work Order #'
+                : 'GRN / Lot #'}
+            </span>
             <strong className="iir-ledger-value">{record.grnNumber || '—'}</strong>
           </div>
           {record.deviationRef && (
@@ -462,10 +558,10 @@ export default function NcrReviewPage({
         <section className="iir-band" aria-label="Lot Quantity & Rejection Summary">
           {(() => {
             const condSummary = getConditionalApprovalSummary({ ncr: record });
-            const inspAcc = condSummary.hasConditionalApproval
+            const inspAcc = condSummary.hasPostNcrDecision
               ? condSummary.inspectorAcceptedQty
               : record.acceptedQty ?? 0;
-            const inspRej = condSummary.hasConditionalApproval
+            const inspRej = condSummary.hasPostNcrDecision
               ? condSummary.inspectorRejectedQty
               : record.rejectedQty ?? 0;
             return (
@@ -480,7 +576,7 @@ export default function NcrReviewPage({
                 </div>
                 <div className="ncr-qty-chip is-pass">
                   <span>
-                    {condSummary.hasConditionalApproval ? 'Inspector Accepted' : 'Accepted (IIR)'}
+                    {condSummary.hasPostNcrDecision ? 'Inspector Accepted' : 'Accepted (IIR)'}
                   </span>
                   <strong>{inspAcc}</strong>
                 </div>
@@ -488,7 +584,7 @@ export default function NcrReviewPage({
                   <span>
                     {isDrnMode
                       ? 'Rejected (DRN)'
-                      : condSummary.hasConditionalApproval
+                      : condSummary.hasPostNcrDecision
                         ? 'Inspector Rejected (NCR)'
                         : 'Rejected (NCR)'}
                   </span>
@@ -527,8 +623,8 @@ export default function NcrReviewPage({
           )}
         </section>
 
-        {getConditionalApprovalSummary({ ncr: record }).hasConditionalApproval && (
-          <section className="iir-band iir-conditional-band" aria-label="QC Manager Conditional Approval">
+        {getConditionalApprovalSummary({ ncr: record }).hasPostNcrDecision && (
+          <section className="iir-band iir-conditional-band" aria-label="QC Manager Post-NCR Decision">
             <ConditionalApprovalSection
               ncr={record}
               iirReport={{ iirNumber: record.iirNumber }}
@@ -906,15 +1002,101 @@ export default function NcrReviewPage({
           )
         )}
 
-        {!canEditCapa && isManagerOrAdmin && awaitingGrnApproval && (
+        {record.drnApprovalConfirmation?.confirmedAt && (
+          <section className="iir-band" aria-label="DRN Approval Confirmation">
+            <div className="iir-manager-review-panel" style={{ borderColor: '#bbf7d0', background: '#f0fdf4' }}>
+              <div className="iir-manager-review-head">
+                <CheckCircle2 size={16} strokeWidth={1.9} aria-hidden="true" style={{ color: '#15803d' }} />
+                <h3>DRN Confirmed &amp; Approved by QC Manager</h3>
+                <span className="iir-balance-pill is-valid">
+                  Confirmed by {record.drnApprovalConfirmation.confirmedByName || record.drnApprovedByName || 'QC Manager'}
+                </span>
+              </div>
+              <div className="iir-ledger" style={{ marginTop: 8 }}>
+                <div className="iir-ledger-cell is-ref">
+                  <span className="iir-ledger-label">Confirmed Part Name</span>
+                  <strong className="iir-ledger-value">{record.drnApprovalConfirmation.partName}</strong>
+                </div>
+                <div className="iir-ledger-cell is-ref">
+                  <span className="iir-ledger-label">Confirmed Part No</span>
+                  <strong className="iir-ledger-value">{record.drnApprovalConfirmation.partNumber}</strong>
+                </div>
+                <div className="iir-ledger-cell is-ref">
+                  <span className="iir-ledger-label">Confirmed Vendor Name</span>
+                  <strong className="iir-ledger-value">{record.drnApprovalConfirmation.vendorName}</strong>
+                </div>
+                <div className="iir-ledger-cell is-ref">
+                  <span className="iir-ledger-label">Confirmed Rejection Reason</span>
+                  <strong className="iir-ledger-value">{record.drnApprovalConfirmation.rejectionReason}</strong>
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {!isDrnMode && awaitingDrnApproval && (
+          <section className="iir-band" aria-label="Moved to DRN Approvals">
+            <div className="notice-info" role="status" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+              <span>
+                <strong>Moved to DRN ({record.drnNumber || 'Issued'}):</strong> This rejected
+                quantity is routed to <strong>Approvals → 5. DRN Approvals</strong> for QC Manager
+                verification &amp; approval (Correct Part Name, Part No, Vendor Name, Rejection
+                Reason).
+              </span>
+              {typeof onSwitchRegister === 'function' && (
+                <button
+                  type="button"
+                  className="btn btn-ghost tm-btn-icon"
+                  onClick={onSwitchRegister}
+                >
+                  <span>Open DRN Register</span>
+                </button>
+              )}
+            </div>
+          </section>
+        )}
+
+        {isDrnMode && !isManagerOrAdmin && awaitingDrnApproval && (
+          <section className="iir-band" aria-label="DRN Pending QC Manager Approval">
+            <div className="notice-info" role="status">
+              <span>
+                <strong>QC Manager DRN Approval Required:</strong> DRN ({record.drnNumber || 'Issued'})
+                is awaiting QC Manager verification &amp; confirmation of Correct Part Name, Part
+                No, Vendor Name, and Rejection Reason.
+              </span>
+            </div>
+          </section>
+        )}
+
+        {!canEditCapa &&
+          isManagerOrAdmin &&
+          isDrnApproved &&
+          !record.grnClosed && (
+            <section className="iir-band" aria-label="Ready in GRN Approvals">
+              <div className="notice-info" role="status">
+                <span>
+                  <strong>DRN Approved ({record.drnNumber || 'DRN'}):</strong> Reflected in{' '}
+                  <strong>Approvals → 2. GRN / Order Approvals</strong> for QC Manager GRN
+                  verification &amp; closure.
+                </span>
+              </div>
+            </section>
+          )}
+
+        {!canEditCapa &&
+          isManagerOrAdmin &&
+          ((isDrnMode && awaitingDrnApproval) ||
+            (!isDrnApproved && !awaitingDrnApproval && awaitingGrnApproval)) && (
           <section className="iir-band" aria-label="DRN Approval & GRN Closure">
             <div className="iir-manager-review-panel">
               <div className="iir-manager-review-head">
                 <ShieldCheck size={16} strokeWidth={1.85} aria-hidden="true" />
                 <h3>
-                  {isDrnMode || hasIssuedDrn
-                    ? 'QC Manager DRN Verification & GRN Closure'
-                    : 'QC Manager Verification & GRN Closure'}
+                  {awaitingDrnApproval
+                    ? 'QC Manager DRN Verification & Approval'
+                    : isDrnMode || hasIssuedDrn
+                      ? 'QC Manager DRN Verification & GRN Closure'
+                      : 'QC Manager Verification & GRN Closure'}
                 </h3>
               </div>
 
@@ -924,35 +1106,218 @@ export default function NcrReviewPage({
                 </div>
               )}
 
-              <div className="iir-cell-field">
-                <label htmlFor={`drn-page-notes-${record._id}`}>
-                  QC Manager Approval Notes
-                </label>
-                <input
-                  id={`drn-page-notes-${record._id}`}
-                  type="text"
-                  autoComplete="off"
-                  placeholder="Optional approval / GRN closure notes..."
-                  disabled={busy}
-                  value={managerNotes}
-                  onChange={(e) =>
-                    setNotesById((prev) => ({ ...prev, [record._id]: e.target.value }))
-                  }
-                />
-              </div>
+              {isDrnMode && awaitingDrnApproval && isNcrEligibleCategory ? (
+                <form onSubmit={handleDrnApproveSubmit} noValidate>
+                  <div
+                    className="ncr-edit-details-grid"
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                      gap: 12,
+                      marginBottom: 12,
+                    }}
+                  >
+                    <div className="iir-cell-field">
+                      <label htmlFor={`drn-confirm-part-name-${record._id}`}>
+                        Correct Part Name *
+                      </label>
+                      <input
+                        id={`drn-confirm-part-name-${record._id}`}
+                        type="text"
+                        autoComplete="off"
+                        disabled={busy}
+                        value={drnConfirmDraft.partName}
+                        onChange={(e) =>
+                          setDrnConfirmDraft((prev) => ({ ...prev, partName: e.target.value }))
+                        }
+                        placeholder="Confirm Part Name"
+                        required
+                      />
+                    </div>
+                    <div className="iir-cell-field">
+                      <label htmlFor={`drn-confirm-part-no-${record._id}`}>
+                        Correct Part No *
+                      </label>
+                      <input
+                        id={`drn-confirm-part-no-${record._id}`}
+                        type="text"
+                        autoComplete="off"
+                        disabled={busy}
+                        value={drnConfirmDraft.partNumber}
+                        onChange={(e) =>
+                          setDrnConfirmDraft((prev) => ({ ...prev, partNumber: e.target.value }))
+                        }
+                        placeholder="Confirm Part No"
+                        required
+                      />
+                    </div>
+                    <div className="iir-cell-field">
+                      <label htmlFor={`drn-confirm-vendor-${record._id}`}>
+                        Correct Vendor Name *
+                      </label>
+                      <input
+                        id={`drn-confirm-vendor-${record._id}`}
+                        type="text"
+                        autoComplete="off"
+                        disabled={busy}
+                        value={drnConfirmDraft.vendorName}
+                        onChange={(e) =>
+                          setDrnConfirmDraft((prev) => ({ ...prev, vendorName: e.target.value }))
+                        }
+                        placeholder="Confirm Vendor Name"
+                        required
+                      />
+                    </div>
+                  </div>
 
-              <div className="ncr-review-bar" style={{ paddingTop: 10, justifyContent: 'flex-end' }}>
-                <button
-                  type="button"
-                  className="btn btn-primary tm-btn-icon"
-                  disabled={busy}
-                  title="Approve disposition and close linked GRN"
-                  onClick={() => handleNcrAction('close_grn')}
-                >
-                  <CheckCircle2 size={14} strokeWidth={1.85} aria-hidden="true" />
-                  <span>{busy ? 'Approving...' : 'Approve & Close GRN'}</span>
-                </button>
-              </div>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                      gap: 12,
+                      marginBottom: 14,
+                    }}
+                  >
+                    <div className="iir-cell-field">
+                      <label htmlFor={`drn-confirm-reason-${record._id}`}>
+                        Confirmed Rejection Reason *
+                      </label>
+                      <input
+                        id={`drn-confirm-reason-${record._id}`}
+                        type="text"
+                        autoComplete="off"
+                        disabled={busy}
+                        value={drnConfirmDraft.rejectionReason}
+                        onChange={(e) =>
+                          setDrnConfirmDraft((prev) => ({
+                            ...prev,
+                            rejectionReason: e.target.value,
+                          }))
+                        }
+                        placeholder="Confirm Rejection Reason"
+                        required
+                      />
+                    </div>
+
+                    <div className="iir-cell-field">
+                      <label htmlFor={`drn-page-notes-${record._id}`}>
+                        QC Manager Approval Notes
+                      </label>
+                      <input
+                        id={`drn-page-notes-${record._id}`}
+                        type="text"
+                        autoComplete="off"
+                        placeholder="Optional approval / GRN closure notes..."
+                        disabled={busy}
+                        value={managerNotes}
+                        onChange={(e) =>
+                          setNotesById((prev) => ({ ...prev, [record._id]: e.target.value }))
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: 12,
+                      paddingTop: 4,
+                    }}
+                  >
+                    <label
+                      htmlFor={`drn-confirm-checkbox-${record._id}`}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 10,
+                        padding: '10px 14px',
+                        borderRadius: 10,
+                        background: '#ffffff',
+                        border: '1px solid #e2e8f0',
+                        fontSize: '0.84rem',
+                        fontWeight: 500,
+                        color: '#1e293b',
+                        cursor: 'pointer',
+                        flex: '1 1 360px',
+                      }}
+                    >
+                      <input
+                        id={`drn-confirm-checkbox-${record._id}`}
+                        type="checkbox"
+                        disabled={busy}
+                        checked={drnConfirmDraft.detailsConfirmed}
+                        style={{
+                          width: 17,
+                          height: 17,
+                          minWidth: 17,
+                          maxWidth: 17,
+                          padding: 0,
+                          margin: 0,
+                          flexShrink: 0,
+                          accentColor: '#0f172a',
+                          cursor: 'pointer',
+                        }}
+                        onChange={(e) =>
+                          setDrnConfirmDraft((prev) => ({
+                            ...prev,
+                            detailsConfirmed: e.target.checked,
+                          }))
+                        }
+                      />
+                      <span>
+                        Confirmed by QC Manager: Correct Part Name, Part No, Vendor Name, and
+                        Rejection Reason are verified.
+                      </span>
+                    </label>
+
+                    <button
+                      id={`drn-approve-btn-${record._id}`}
+                      type="submit"
+                      className="btn btn-primary tm-btn-icon"
+                      disabled={busy}
+                      title="Confirm details and approve DRN (moves to GRN Approvals for GRN verification)"
+                    >
+                      <CheckCircle2 size={14} strokeWidth={1.85} aria-hidden="true" />
+                      <span>{busy ? 'Approving DRN...' : 'Approve DRN'}</span>
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <>
+                  <div className="iir-cell-field">
+                    <label htmlFor={`drn-page-notes-${record._id}`}>
+                      QC Manager Approval Notes
+                    </label>
+                    <input
+                      id={`drn-page-notes-${record._id}`}
+                      type="text"
+                      autoComplete="off"
+                      placeholder="Optional approval / GRN closure notes..."
+                      disabled={busy}
+                      value={managerNotes}
+                      onChange={(e) =>
+                        setNotesById((prev) => ({ ...prev, [record._id]: e.target.value }))
+                      }
+                    />
+                  </div>
+
+                  <div className="ncr-review-bar" style={{ paddingTop: 10, justifyContent: 'flex-end' }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary tm-btn-icon"
+                      disabled={busy}
+                      title="Approve disposition and close linked GRN"
+                      onClick={() => handleNcrAction('close_grn')}
+                    >
+                      <CheckCircle2 size={14} strokeWidth={1.85} aria-hidden="true" />
+                      <span>{busy ? 'Approving...' : 'Approve & Close GRN'}</span>
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           </section>
         )}

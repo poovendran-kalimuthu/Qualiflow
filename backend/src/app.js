@@ -10,6 +10,10 @@ import rbacRoutes from './routes/rbacRoutes.js';
 import dirRoutes from './routes/dirRoutes.js';
 import healthRoutes from './routes/healthRoutes.js';
 import eventRoutes from './routes/eventRoutes.js';
+import adminRoutes from './routes/adminRoutes.js';
+import supportRoutes from './routes/supportRoutes.js';
+import complaintRoutes from './routes/complaintRoutes.js';
+import announcementRoutes from './routes/announcementRoutes.js';
 
 const app = express();
 
@@ -53,6 +57,10 @@ app.use('/api/rbac', requireAuth, rbacRoutes);
 app.use('/api/tasks', requireAuth, taskRoutes);
 app.use('/api/ncrs', requireAuth, ncrRoutes);
 app.use('/api/dirs', requireAuth, dirRoutes);
+app.use('/api/support', requireAuth, supportRoutes);
+app.use('/api/complaints', requireAuth, complaintRoutes);
+app.use('/api/announcements', requireAuth, announcementRoutes);
+app.use('/api/admin', requireAuth, adminRoutes);
 
 app.use((req, res) => {
   res.status(404).json({ error: `Route not found: ${req.method} ${req.originalUrl}` });

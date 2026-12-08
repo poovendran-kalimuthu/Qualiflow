@@ -140,6 +140,7 @@ export const TASK_CATEGORIES = [
       { key: 'serialNumber', label: 'Serial / Unit Number', type: 'text', placeholder: 'e.g. SN-00492', required: true },
       { key: 'firmwareVersion', label: 'Firmware / Build Version', type: 'text', placeholder: 'e.g. v2.4.1', required: false },
       { key: 'testRigId', label: 'Test Rig / Calibration ID', type: 'text', placeholder: 'e.g. RIG-07', required: true },
+      { key: 'productionOrderNumber', label: 'Production Order No', type: 'text', placeholder: 'e.g. PO-2026-308 (optional)', required: false },
       {
         key: 'inspectionStage',
         label: 'Device Stage',
@@ -158,7 +159,13 @@ export const TASK_CATEGORIES = [
     pathLabel: 'Vendor - line QC Path',
     tone: 'amber',
     showTaskCode: false,
-    titleOptions: ['Sample QC', 'In-Process QC', 'Finished Goods QC'],
+    showDueDate: false,
+    titleOptions: [
+      'Development Sample Inspection',
+      'First Article Inspection',
+      'In-Process QC',
+      'Finished Goods QC',
+    ],
     subCategories: [],
     fields: [
       { key: 'vendorName', label: 'Vendor Name', type: 'text', placeholder: 'e.g. Orion Electronics Ltd.', required: true },
@@ -263,7 +270,7 @@ function buildDeviceInspectionFormConfig(inspectionOptions = []) {
     showDueDate: false,
     showTaskCode: false,
     showNotes: false,
-    multiAssign: true,
+    multiAssign: false,
     assignRequired: true,
     fields: [
       {
@@ -274,12 +281,27 @@ function buildDeviceInspectionFormConfig(inspectionOptions = []) {
         required: true,
       },
       {
+        key: 'deviceCategory',
+        label: 'Device Category',
+        type: 'select',
+        options: ['New', 'Refurbished'],
+        defaultValue: 'New',
+        required: true,
+      },
+      {
         key: 'inspectionDescription',
         label: 'Inspection Description',
         type: 'select',
         options: inspectionOptions,
         defaultValue: inspectionOptions[0] || '',
         required: true,
+      },
+      {
+        key: 'productionOrderNumber',
+        label: 'Production Order No',
+        type: 'text',
+        placeholder: 'e.g. PO-2026-308 (optional)',
+        required: false,
       },
     ],
   };
@@ -322,6 +344,13 @@ const SUBCATEGORY_FORM_CONFIG = {
         required: false,
       },
       {
+        key: 'workOrderNumber',
+        label: 'Production Order / Work Order No',
+        type: 'text',
+        placeholder: 'e.g. WO-2026-104 (optional)',
+        required: false,
+      },
+      {
         key: 'receivedQty',
         label: 'Received Quantity',
         type: 'number',
@@ -353,7 +382,7 @@ function getTaskFormConfig(categoryId, subCategory) {
   return {
     showTitle: true,
     titleOptions: cat.titleOptions || null,
-    showDueDate: true,
+    showDueDate: cat.showDueDate ?? true,
     showTaskCode: cat.showTaskCode ?? true,
     showNotes: true,
     multiAssign: false,
@@ -399,7 +428,9 @@ function formatDetailsSummary(task) {
       return [
         d.vendorName || d.supplierName,
         d.deviceName,
-        d.grnNumber || d.poOrGrnNumber,
+        task.subCategory === 'Sub - Assembly QC'
+          ? d.workOrderNumber
+          : d.workOrderNumber || d.grnNumber || d.poOrGrnNumber,
         d.receivedQty ? `Qty ${d.receivedQty}` : '',
       ]
         .filter(Boolean)
@@ -421,9 +452,13 @@ function formatDetailsSummary(task) {
   }
   if (task.category === 'Device Inspection') {
     if (d.inspectionDescription || DEVICE_STREAMLINED_SUBCATEGORIES.has(task.subCategory)) {
-      return [d.deviceModel, d.inspectionDescription].filter(Boolean).join(' · ');
+      return [d.deviceModel, d.deviceCategory, d.inspectionDescription, d.productionOrderNumber]
+        .filter(Boolean)
+        .join(' · ');
     }
-    return [d.deviceModel, d.serialNumber, d.testRigId].filter(Boolean).join(' · ');
+    return [d.deviceModel, d.deviceCategory, d.serialNumber, d.productionOrderNumber, d.testRigId]
+      .filter(Boolean)
+      .join(' · ');
   }
   if (task.category === 'Vendor-line Inspection') {
     return [d.vendorName, d.productionLine, d.batchOrWorkOrder].filter(Boolean).join(' · ');
@@ -438,7 +473,14 @@ function getCardDetailPairs(task) {
       return [
         { label: 'Vendor', value: d.vendorName || d.supplierName || '—' },
         { label: 'Device / Assy', value: d.deviceName || d.assemblyName || '—' },
-        { label: 'GRN / PO', value: d.grnNumber || d.poOrGrnNumber || '—' },
+        {
+          label:
+            task.subCategory === 'Sub - Assembly QC' ? 'Prod / Work Order' : 'GRN / PO',
+          value:
+            task.subCategory === 'Sub - Assembly QC'
+              ? d.workOrderNumber || '—'
+              : d.grnNumber || d.poOrGrnNumber || '—',
+        },
         {
           label: 'Quantity',
           value: d.receivedQty
@@ -475,12 +517,16 @@ function getCardDetailPairs(task) {
     if (d.inspectionDescription || DEVICE_STREAMLINED_SUBCATEGORIES.has(task.subCategory)) {
       return [
         { label: 'Device / Model', value: d.deviceModel || '—' },
+        { label: 'Device Category', value: d.deviceCategory || 'New' },
         { label: 'Inspection', value: d.inspectionDescription || '—' },
+        { label: 'Prod Order No', value: d.productionOrderNumber || '—' },
       ];
     }
     return [
       { label: 'Device Model', value: d.deviceModel || '—' },
+      { label: 'Device Category', value: d.deviceCategory || 'New' },
       { label: 'Serial / Unit', value: d.serialNumber || '—' },
+      { label: 'Prod Order No', value: d.productionOrderNumber || '—' },
       { label: 'Test Rig', value: d.testRigId || '—' },
       { label: 'Stage / FW', value: d.inspectionStage || d.firmwareVersion || '—' },
     ];
@@ -1019,7 +1065,11 @@ export default function TasksPanel({
           assignedToEmail: form.assignedToEmail,
           ...(activeFormConfig.multiAssign
             ? { assignedInspectors: form.assignedInspectors }
-            : {}),
+            : {
+                assignedInspectors: form.assignedTo
+                  ? [{ name: form.assignedTo, email: form.assignedToEmail }]
+                  : [],
+              }),
           dueDate: activeFormConfig.showDueDate ? form.dueDate : '',
           description: activeFormConfig.showNotes ? form.description : '',
           details: form.details,
@@ -1035,7 +1085,11 @@ export default function TasksPanel({
           subCategory: form.subCategory,
           ...(activeFormConfig.multiAssign
             ? { assignedInspectors: form.assignedInspectors }
-            : {}),
+            : {
+                assignedInspectors: form.assignedTo
+                  ? [{ name: form.assignedTo, email: form.assignedToEmail }]
+                  : [],
+              }),
           ...(splitPayload ? { splitAssignments: splitPayload } : {}),
         });
       }
@@ -1151,7 +1205,23 @@ export default function TasksPanel({
                       }}
                     >
                       <ClipboardCheck size={13} strokeWidth={1.75} aria-hidden="true" />
-                      <span>{task.status === 'Review' ? 'Review IIR' : 'Work / Complete IIR'}</span>
+                      <span>
+                        {task.status === 'Review'
+                          ? `Review ${
+                              task.category === 'Device Inspection'
+                                ? 'FIR'
+                                : task.category === 'Vendor-line Inspection'
+                                  ? 'VIR'
+                                  : 'IIR'
+                            }`
+                          : `Work / Complete ${
+                              task.category === 'Device Inspection'
+                                ? 'FIR'
+                                : task.category === 'Vendor-line Inspection'
+                                  ? 'VIR'
+                                  : 'IIR'
+                            }`}
+                      </span>
                     </button>
                   )}
                   {canDownloadReport && (
@@ -1164,7 +1234,15 @@ export default function TasksPanel({
                       }}
                     >
                       <FileDown size={13} strokeWidth={1.75} aria-hidden="true" />
-                      <span>Download IIR (PDF)</span>
+                      <span>
+                        Download{' '}
+                        {task.category === 'Device Inspection'
+                          ? 'FIR'
+                          : task.category === 'Vendor-line Inspection'
+                            ? 'VIR'
+                            : 'IIR'}{' '}
+                        (PDF)
+                      </span>
                     </button>
                   )}
                   <button
@@ -1365,10 +1443,22 @@ export default function TasksPanel({
                 type="button"
                 className="kb-advance-btn is-view-iir"
                 onClick={() => onOpenIir?.(task)}
-                title="View completed Inspection Report (IIR)"
+                title={`View completed Inspection Report (${
+                  task.category === 'Device Inspection'
+                    ? 'FIR'
+                    : task.category === 'Vendor-line Inspection'
+                      ? 'VIR'
+                      : 'IIR'
+                })`}
               >
                 <FileCheck2 size={12} strokeWidth={1.85} aria-hidden="true" />
-                <span>View IIR</span>
+                <span>
+                  {task.category === 'Device Inspection'
+                    ? 'View FIR'
+                    : task.category === 'Vendor-line Inspection'
+                      ? 'View VIR'
+                      : 'View IIR'}
+                </span>
               </button>
             ) : canAccept ? (
               <button
@@ -1394,12 +1484,40 @@ export default function TasksPanel({
                 onClick={() => onOpenIir?.(task)}
                 title={
                   task.status === 'Review'
-                    ? 'Open Approver Review for IIR & NCR'
-                    : 'Open QC Workspace to Complete IIR'
+                    ? `Open Approver Review for ${
+                        task.category === 'Device Inspection'
+                          ? 'FIR'
+                          : task.category === 'Vendor-line Inspection'
+                            ? 'VIR'
+                            : 'IIR & NCR'
+                      }`
+                    : `Open QC Workspace to Complete ${
+                        task.category === 'Device Inspection'
+                          ? 'FIR'
+                          : task.category === 'Vendor-line Inspection'
+                            ? 'VIR'
+                            : 'IIR'
+                      }`
                 }
               >
                 <ClipboardCheck size={12} strokeWidth={1.85} aria-hidden="true" />
-                <span>{task.status === 'Review' ? 'Review IIR →' : 'Complete IIR →'}</span>
+                <span>
+                  {task.status === 'Review'
+                    ? `Review ${
+                        task.category === 'Device Inspection'
+                          ? 'FIR'
+                          : task.category === 'Vendor-line Inspection'
+                            ? 'VIR'
+                            : 'IIR'
+                      } →`
+                    : `Complete ${
+                        task.category === 'Device Inspection'
+                          ? 'FIR'
+                          : task.category === 'Vendor-line Inspection'
+                            ? 'VIR'
+                            : 'IIR'
+                      } →`}
+                </span>
               </button>
             ) : task.status === 'Review' ? (
               <button
@@ -1410,7 +1528,13 @@ export default function TasksPanel({
                   (task.assignedByRole === 'QC Inspector'
                     ? task.taskApprovedByName || task.taskApprovedBy
                     : assignerLabel) || 'assigned Manager/Engineer'
-                } review — click to view IIR`}
+                } review — click to view ${
+                  task.category === 'Device Inspection'
+                    ? 'FIR'
+                    : task.category === 'Vendor-line Inspection'
+                      ? 'VIR'
+                      : 'IIR'
+                }`}
               >
                 <span>QC Review · View</span>
               </button>
@@ -2211,17 +2335,25 @@ export default function TasksPanel({
                   <div className="auth-field">
                     <label htmlFor="modal-task-assignee">
                       Assigned To
-                      <span className="tm-optional-tag">(Optional)</span>
+                      {activeFormConfig.assignRequired ? (
+                        ' *'
+                      ) : (
+                        <span className="tm-optional-tag">(Optional)</span>
+                      )}
                     </label>
                     {users.length > 0 ? (
                       <CustomSelect
                         id="modal-task-assignee"
                         ariaLabel="Assigned To"
+                        required={activeFormConfig.assignRequired}
+                        dataOptional={!activeFormConfig.assignRequired}
                         value={form.assignedToEmail}
                         placeholder="Select inspector or engineer"
                         advanceOnEnter
                         options={[
-                          { value: '', label: 'Unassigned' },
+                          ...(activeFormConfig.assignRequired
+                            ? []
+                            : [{ value: '', label: 'Unassigned' }]),
                           ...inspectorSortedUsers.map((u) => ({
                             value: u.email,
                             label: u.name,
@@ -2245,6 +2377,7 @@ export default function TasksPanel({
                         id="modal-task-assignee"
                         type="text"
                         autoComplete="off"
+                        required={activeFormConfig.assignRequired}
                         placeholder="Inspector or Engineer name"
                         value={form.assignedTo}
                         onChange={(e) => {

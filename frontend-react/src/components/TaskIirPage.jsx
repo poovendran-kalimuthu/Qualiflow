@@ -11,6 +11,7 @@ import {
   Pencil,
   Plus,
   Save,
+  ScanBarcode,
   Send,
   ShieldCheck,
   Trash2,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react';
 import CustomSelect, { focusAdjacentField } from './CustomSelect.jsx';
 import Modal from './Modal.jsx';
+import BarcodeScannerModal, { normalizeScannedProductId } from './BarcodeScannerModal.jsx';
 import { IirSkeletonSheet } from './SkeletonLoaders.jsx';
 import { TaskOverviewTimelineSection } from './TaskTimelineOverview.jsx';
 import ConditionalApprovalSection from './ConditionalApprovalSection.jsx';
@@ -62,7 +64,36 @@ const PREDEFINED_CHECKPOINTS = [
   'Quantity & Batch Verification',
 ];
 
+const PREDEFINED_DEVICE_FAIL_REASONS = [
+  'Power / Boot Failure',
+  'Sensor / Output Drift',
+  'Communication / Interface Fault',
+  'Display / LED Defect',
+  'Enclosure / Cosmetic Damage',
+  'Calibration Out of Spec',
+  'Wiring / Solder Defect',
+  'Missing Accessory / Label',
+  'Other Functional Failure',
+];
+
 const MAX_SAMPLE_COLUMNS = 20;
+const MAX_DEVICE_ROWS = 100;
+const DEVICES_PER_PAGE = 10;
+
+function getTaskVersionKey(t) {
+  if (!t) return '';
+  return [
+    t._id,
+    t.updatedAt || '',
+    t.status || '',
+    t.iirNumber || '',
+    t.details?.grnNumber || t.details?.poOrGrnNumber || '',
+    t.details?.workOrderNumber || '',
+    t.details?.productionOrderNumber || '',
+    t.iirReport?.updatedAt || '',
+    t.iirReport?.grnClosed ? '1' : '0',
+  ].join('|');
+}
 
 const PREDEFINED_PARAMETERS = [
   'Outer Diameter (OD)',
@@ -183,10 +214,91 @@ function parsePositiveSampleCount(val) {
   return Math.min(MAX_SAMPLE_COLUMNS, Math.floor(num));
 }
 
-function getFirstMissingParamField(row, idx, isMechanical, isCheckpointsMode = false) {
+function findDeviceProductIdViolation(rows = []) {
+  const passedRowByPid = new Map();
+  for (let i = 0; i < rows.length; i += 1) {
+    const rawPid = String(rows[i]?.productId ?? rows[i]?.parameter ?? '');
+    if (rawPid && /\s/.test(rawPid)) {
+      const displayPid = rawPid.trim() || rawPid;
+      return {
+        index: i,
+        type: 'spaces',
+        productId: displayPid,
+        message: `Product ID on Device #${String(i + 1).padStart(2, '0')} ("${displayPid}") cannot contain spaces.`,
+      };
+    }
+    const trimmedPid = rawPid.trim();
+    if (!trimmedPid) continue;
+    const pidKey = trimmedPid.toLowerCase();
+    if (passedRowByPid.has(pidKey)) {
+      const passedIdx = passedRowByPid.get(pidKey);
+      return {
+        index: i,
+        passedIndex: passedIdx,
+        type: 'duplicate-after-pass',
+        productId: trimmedPid,
+        message: `Product ID "${trimmedPid}" already Passed on Device #${String(passedIdx + 1).padStart(2, '0')} and cannot be repeated on Device #${String(i + 1).padStart(2, '0')}.`,
+      };
+    }
+    if (rows[i]?.result === 'Pass') {
+      passedRowByPid.set(pidKey, i);
+    }
+  }
+  return null;
+}
+
+function getDeviceProductIdErrors(rows = []) {
+  const passedRowByPid = new Map();
+  const errorMap = new Map();
+  for (let i = 0; i < rows.length; i += 1) {
+    const rawPid = String(rows[i]?.productId ?? rows[i]?.parameter ?? '');
+    if (rawPid && /\s/.test(rawPid)) {
+      errorMap.set(i, 'Spaces are not allowed in Product ID.');
+      continue;
+    }
+    const trimmedPid = rawPid.trim();
+    if (!trimmedPid) continue;
+    const pidKey = trimmedPid.toLowerCase();
+    if (passedRowByPid.has(pidKey)) {
+      const passedIdx = passedRowByPid.get(pidKey);
+      errorMap.set(
+        i,
+        `Already Passed on #${String(passedIdx + 1).padStart(2, '0')} — cannot repeat.`
+      );
+      continue;
+    }
+    if (rows[i]?.result === 'Pass') {
+      passedRowByPid.set(pidKey, i);
+    }
+  }
+  return errorMap;
+}
+
+function getFirstMissingParamField(
+  row,
+  idx,
+  isMechanical,
+  isCheckpointsMode = false,
+  isDeviceFir = false
+) {
+  if (isDeviceFir) {
+    if (!String(row?.productId ?? row?.parameter ?? '').trim()) {
+      return { id: `device-product-id-${idx}`, label: 'Product ID' };
+    }
+    if (!CHECKPOINT_RESULT_OPTIONS.includes(row?.result)) {
+      return { id: `device-result-${idx}`, label: 'Result' };
+    }
+    if (row?.result === 'Fail' && !String(row?.reason || '').trim()) {
+      return { id: `device-reason-${idx}`, label: 'Reason (if Fail)' };
+    }
+    return null;
+  }
   if (isCheckpointsMode) {
     if (!String(row?.parameter || '').trim()) {
       return { id: `check-param-${idx}`, label: 'Check point' };
+    }
+    if (!CHECKPOINT_RESULT_OPTIONS.includes(row?.result)) {
+      return { id: `check-result-${idx}`, label: 'Result' };
     }
     if (row?.result !== 'N/A') {
       const tested = Number(row?.testedQty);
@@ -379,6 +491,7 @@ function analyzeParameterRow(row, fallbackSampleCount = 1) {
 function getSavedChecks(task) {
   if (task?.iirReport?.checks?.length) {
     const reportCount = clampSampleCount(task.iirReport.sampleCount || 1);
+    const isDeviceTask = task?.category === 'Device Inspection';
     return task.iirReport.checks.map((c) => {
       const savedSamples =
         Array.isArray(c.samples) && c.samples.length > 0
@@ -391,8 +504,18 @@ function getSavedChecks(task) {
       );
       const hasQty =
         c.testedQty > 0 || c.passedQty > 0 || c.rejectedQty > 0;
+      const savedProductId = isDeviceTask
+        ? String(c.productId || c.parameter || '')
+          .replace(/\s+/g, '')
+          .toUpperCase()
+        : c.productId || '';
       return {
-        parameter: c.parameter || '',
+        partKey: c.partKey || '',
+        partName: c.partName || '',
+        deviceName: c.deviceName || '',
+        parameter: isDeviceTask ? savedProductId : c.parameter || '',
+        productId: savedProductId,
+        reason: c.reason || '',
         specification: c.specification || '',
         tolerancePlus: c.tolerancePlus || '',
         toleranceMinus: c.toleranceMinus || '',
@@ -404,11 +527,149 @@ function getSavedChecks(task) {
         testedQty: c.testedQty > 0 ? String(c.testedQty) : '',
         passedQty: hasQty ? String(c.passedQty ?? 0) : '',
         rejectedQty: hasQty ? String(c.rejectedQty ?? 0) : '',
-        result: c.result || 'Pass',
+        result: c.result || '',
+        remarks: c.remarks || '',
       };
     });
   }
   return [];
+}
+
+function getSavedVirParts(task, savedChecks = []) {
+  if (task?.category !== 'Vendor-line Inspection') return [];
+  const rawParts = Array.isArray(task?.iirReport?.virParts) ? task.iirReport.virParts : [];
+  if (rawParts.length > 0) {
+    return rawParts.map((p, idx) => {
+      const pSampled = Number(p?.sampledQty || 0);
+      const pAccepted = Number(p?.acceptedQty ?? 0);
+      const hasSampled = pSampled > 0 || pAccepted > 0;
+      const pRej = Math.max(0, pSampled - pAccepted);
+      return {
+        partKey: String(p?.partKey || `part-${idx + 1}`).trim(),
+        partName: String(p?.partName || '').trim(),
+        deviceName: String(p?.deviceName || '').trim(),
+        sampledQty: pSampled > 0 ? String(pSampled) : '',
+        acceptedQty: hasSampled ? String(Math.max(0, pAccepted)) : '',
+        rejectedQty: String(pRej),
+        disposition: String(p?.disposition || '').trim(),
+        rejectionReason: String(p?.rejectionReason || '').trim(),
+        approvedForDispatch: Boolean(p?.approvedForDispatch),
+        dispatchedAt: p?.dispatchedAt || null,
+      };
+    });
+  }
+  const map = new Map();
+  savedChecks.forEach((c, idx) => {
+    const key = String(c?.partKey || '').trim() || `part-legacy-${idx + 1}`;
+    const pName = String(c?.partName || '').trim();
+    const dName = String(c?.deviceName || '').trim();
+    if (c?.partKey && map.has(key)) return;
+    if (!c?.partKey && map.size > 0 && !pName && !dName) return;
+    const dedupeKey = c?.partKey
+      ? key
+      : pName || dName
+        ? `${pName.toLowerCase()}::${dName.toLowerCase()}`
+        : 'part-default';
+    if (!map.has(dedupeKey)) {
+      map.set(dedupeKey, {
+        partKey: c?.partKey ? key : dedupeKey,
+        partName: pName,
+        deviceName: dName,
+        sampledQty: '',
+        acceptedQty: '',
+        rejectedQty: '0',
+        disposition: '',
+        rejectionReason: '',
+        approvedForDispatch: false,
+        dispatchedAt: null,
+      });
+    }
+  });
+  return Array.from(map.values());
+}
+
+function getVirPartGateIssue(part, pIdx, checksList = [], defaultSampleCount = 1, { requireDispatch = true } = {}) {
+  if (!part) return null;
+  const tag = `Part #${String(pIdx + 1).padStart(2, '0')}`;
+  const partName = String(part.partName || '').trim();
+  const deviceName = String(part.deviceName || '').trim();
+  if (!partName) {
+    return {
+      fieldId: `vir-part-name-${pIdx}`,
+      message: `Enter Part Name for ${tag}.`,
+    };
+  }
+  if (!deviceName) {
+    return {
+      fieldId: `vir-device-name-${pIdx}`,
+      message: `Enter Device Name for "${partName}".`,
+    };
+  }
+  const partEntries = checksList
+    .map((row, idx) => ({ row, idx }))
+    .filter(({ row }) => row.partKey === part.partKey);
+  if (partEntries.length === 0) {
+    return {
+      fieldId: `vir-add-param-${pIdx}`,
+      message: `Add at least one Parameter under "${partName}" (${deviceName}).`,
+    };
+  }
+  for (const { row, idx } of partEntries) {
+    const missing = getFirstMissingParamField(row, idx, false);
+    if (missing) {
+      return {
+        fieldId: missing.id,
+        message: `Complete ${missing.label} on "${partName}" parameter row before moving to Approved for Dispatch.`,
+      };
+    }
+    const rowCount = clampSampleCount(row.sampleCount || defaultSampleCount);
+    const allFilled =
+      Array.isArray(row.samples) &&
+      row.samples.length >= rowCount &&
+      row.samples.slice(0, rowCount).every((s) => String(s ?? '').trim().length > 0);
+    if (!allFilled) {
+      return {
+        fieldId: `check-samples-${idx}`,
+        message: `Fill all ${rowCount} sample reading(s) for parameter "${row.parameter}" under "${partName}".`,
+      };
+    }
+  }
+  const sRaw = String(part.sampledQty ?? '').trim();
+  const aRaw = String(part.acceptedQty ?? '').trim();
+  const sNum = Number(part.sampledQty);
+  const aNum = Number(part.acceptedQty);
+  if (!sRaw || !Number.isFinite(sNum) || sNum <= 0) {
+    return {
+      fieldId: `vir-part-sampled-${pIdx}`,
+      message: `Enter Sampled Qty (> 0) in Partwise Summary for "${partName}".`,
+    };
+  }
+  if (!aRaw || !Number.isFinite(aNum) || aNum < 0 || aNum > sNum) {
+    return {
+      fieldId: `vir-part-accepted-${pIdx}`,
+      message: `Enter valid Accepted Qty (0–${sNum}) in Partwise Summary for "${partName}".`,
+    };
+  }
+  const rejNum = Math.max(0, sNum - aNum);
+  if (!String(part.disposition || '').trim()) {
+    return {
+      fieldId: `vir-part-disposition-${pIdx}`,
+      message: `Select Disposition in Partwise Summary for "${partName}".`,
+    };
+  }
+  if (rejNum > 0 && !String(part.rejectionReason || '').trim()) {
+    return {
+      fieldId: `vir-part-reason-${pIdx}`,
+      message: `Enter Rejection Reason for the ${rejNum} rejected unit(s) on "${partName}".`,
+    };
+  }
+  if (requireDispatch && !part.approvedForDispatch) {
+    return {
+      fieldId: `vir-part-dispatch-btn-${pIdx}`,
+      message: `Move "${partName}" to Approved for Dispatch before adding another Part or submitting.`,
+    };
+  }
+  return null;
 }
 
 function getTaskSpecEntries(task) {
@@ -418,11 +679,14 @@ function getTaskSpecEntries(task) {
   if (d.assemblyName) entries.push(['Assembly Name', d.assemblyName]);
   if (d.deviceName) entries.push(['Device Name', d.deviceName]);
   if (d.deviceModel) entries.push(['Device / Model', d.deviceModel]);
+  if (d.deviceCategory) entries.push(['Device Category', d.deviceCategory]);
   if (d.inspectionDescription) entries.push(['Inspection Description', d.inspectionDescription]);
   if (d.vendorName || d.supplierName) entries.push(['Vendor Name', d.vendorName || d.supplierName]);
   if (d.partNumber) entries.push(['Part Number', d.partNumber]);
   if (d.serialNumber) entries.push(['Serial / Unit #', d.serialNumber]);
   if (d.grnNumber || d.poOrGrnNumber) entries.push(['GRN / PO', d.grnNumber || d.poOrGrnNumber]);
+  if (d.workOrderNumber) entries.push(['Prod / Work Order No', d.workOrderNumber]);
+  if (d.productionOrderNumber) entries.push(['Production Order No', d.productionOrderNumber]);
   if (d.lotNumber) entries.push(['Lot Number', d.lotNumber]);
   if (d.receivedQty) entries.push(['Received Qty', d.receivedQty]);
   if (d.lotTotalQty) entries.push(['Lot Total Qty', d.lotTotalQty]);
@@ -438,6 +702,7 @@ function getTaskSpecEntries(task) {
 
 export default function TaskIirPage({
   task,
+  tasks = [],
   ncrs = [],
   currentUser,
   permissions,
@@ -458,7 +723,12 @@ export default function TaskIirPage({
   const [disposition, setDisposition] = useState('');
   const [ncrNumber, setNcrNumber] = useState('');
   const [grnNumber, setGrnNumber] = useState('');
+  const [workOrderNumber, setWorkOrderNumber] = useState('');
+  const [productionOrderNumber, setProductionOrderNumber] = useState('');
+  const [deviceCountInput, setDeviceCountInput] = useState('');
+  const [devicePage, setDevicePage] = useState(1);
   const [rejections, setRejections] = useState([]);
+  const [virParts, setVirParts] = useState([]);
   const [checks, setChecks] = useState([]);
   const [remarks, setRemarks] = useState('');
   const [managerReviewNotes, setManagerReviewNotes] = useState('');
@@ -469,9 +739,11 @@ export default function TaskIirPage({
   const [modalSkeletonCount, setModalSkeletonCount] = useState(null);
   const [editingParamIdx, setEditingParamIdx] = useState(null);
   const [dismissedFillKey, setDismissedFillKey] = useState('');
+  const [barcodeScanTarget, setBarcodeScanTarget] = useState(null); // null | { mode: 'row' | 'continuous', index: number }
   const shortcutActionsRef = useRef(null);
   const sampleResizeTimerRef = useRef(null);
   const loadedTaskVersionRef = useRef('');
+  const preserveLocalStateRef = useRef('');
 
   function clearSampleResizeTimer() {
     if (sampleResizeTimerRef.current) {
@@ -494,17 +766,15 @@ export default function TaskIirPage({
   useEffect(() => {
     if (!task) {
       loadedTaskVersionRef.current = '';
+      preserveLocalStateRef.current = '';
       return;
     }
-    const versionKey = [
-      task._id,
-      task.updatedAt || '',
-      task.status || '',
-      task.iirNumber || '',
-      task.details?.grnNumber || task.details?.poOrGrnNumber || '',
-      task.iirReport?.updatedAt || '',
-      task.iirReport?.grnClosed ? '1' : '0',
-    ].join('|');
+    const versionKey = getTaskVersionKey(task);
+    if (preserveLocalStateRef.current && preserveLocalStateRef.current === task._id) {
+      preserveLocalStateRef.current = '';
+      loadedTaskVersionRef.current = versionKey;
+      return;
+    }
     if (loadedTaskVersionRef.current === versionKey) {
       return;
     }
@@ -543,30 +813,82 @@ export default function TaskIirPage({
     setSampledQty(report.sampledQty > 0 ? String(report.sampledQty) : '');
     setAcceptedQty(savedAcceptedValid ? String(savedAcceptedVal) : '');
     setRejectedQty(String(initialRejectedVal));
-    setDisposition(report.disposition || '');
+    setDisposition(
+      task.category === 'Device Inspection'
+        ? 'Accepted'
+        : report.inspectorDisposition || report.disposition || ''
+    );
     setNcrNumber(report.ncrNumber || '');
-    setGrnNumber(String(task.details?.grnNumber || task.details?.poOrGrnNumber || '').trim());
+    const inheritedSplitGrn = (() => {
+      const own = String(task.details?.grnNumber || task.details?.poOrGrnNumber || '').trim();
+      if (own) return own;
+      const bId = String(task.splitGroup?.batchId || '').trim();
+      if (!bId || !Array.isArray(tasks)) return '';
+      const sib = tasks.find(
+        (t) =>
+          String(t.splitGroup?.batchId || '').trim() === bId &&
+          String(t.details?.grnNumber || t.details?.poOrGrnNumber || '').trim()
+      );
+      return sib ? String(sib.details?.grnNumber || sib.details?.poOrGrnNumber || '').trim() : '';
+    })();
+    setGrnNumber(inheritedSplitGrn);
+    setWorkOrderNumber(String(task.details?.workOrderNumber || '').trim());
+    setProductionOrderNumber(String(task.details?.productionOrderNumber || '').trim());
     setRejections(
       Array.isArray(report.rejections)
         ? report.rejections.map((r) => ({
-            qty: r?.qty !== undefined && r?.qty !== null ? String(r.qty) : '',
-            reason: String(r?.reason || ''),
-            observedMeasurement: String(r?.observedMeasurement || ''),
-          }))
+          qty: r?.qty !== undefined && r?.qty !== null ? String(r.qty) : '',
+          reason: String(r?.reason || ''),
+          observedMeasurement: String(r?.observedMeasurement || ''),
+        }))
         : []
     );
-    setChecks(savedChecks);
+    const restoredVirParts = getSavedVirParts(task, savedChecks);
+    const normalizedVirChecks =
+      task.category === 'Vendor-line Inspection'
+        ? savedChecks.map((row) => {
+          if (row.partKey) return row;
+          const matchPart =
+            restoredVirParts.find(
+              (p) =>
+                p.partName === String(row.partName || '').trim() &&
+                p.deviceName === String(row.deviceName || '').trim()
+            ) || restoredVirParts[0];
+          return matchPart
+            ? {
+              ...row,
+              partKey: matchPart.partKey,
+              partName: row.partName || matchPart.partName,
+              deviceName: row.deviceName || matchPart.deviceName,
+            }
+            : row;
+        })
+        : savedChecks;
+    setVirParts(restoredVirParts);
+    setChecks(normalizedVirChecks);
+    setDevicePage(1);
+    setDeviceCountInput(
+      task.category === 'Device Inspection'
+        ? savedChecks.length > 0
+          ? String(savedChecks.length)
+          : String(report.sampledQty > 0 ? report.sampledQty : '')
+        : ''
+    );
     setRemarks(report.remarks || '');
     setManagerReviewNotes(report.managerReviewNotes || '');
     setFormError('');
     setSampleModalIdx(null);
     setEditingParamIdx(null);
     setDismissedFillKey('');
+    setBarcodeScanTarget(null);
   }, [task]);
 
   const specEntries = useMemo(() => getTaskSpecEntries(task), [task]);
   const linkedNcr = useMemo(
-    () => (task ? ncrs.find((n) => n.taskId === task._id) || null : null),
+    () =>
+      task && task.category !== 'Device Inspection'
+        ? ncrs.find((n) => n.taskId === task._id) || null
+        : null,
     [ncrs, task]
   );
 
@@ -574,22 +896,43 @@ export default function TaskIirPage({
   const isInReview = task?.status === 'Review';
   const isManagerOrAdmin = Boolean(
     currentUser?.permissions?.approvals?.approve ??
-      ['QC Manager', 'Administration'].includes(currentUser?.role)
+    ['QC Manager', 'Administration'].includes(currentUser?.role)
   );
   const canApproveThisIir = task ? canApproveSubmittedIir(task, currentUser) : false;
   const approverDisplayLabel = task
-    ? (task.assignedByRole === 'QC Inspector'
+    ? task.category === 'Device Inspection'
+      ? 'QC Manager'
+      : (task.assignedByRole === 'QC Inspector'
         ? task.taskApprovedByName || task.taskApprovedBy
         : task.assignedByName || task.assignedBy || task.createdBy) || 'the assigned Manager/Engineer'
     : 'the assigned Manager/Engineer';
   const acceptedOwnerLabel = task
     ? task.acceptedByName || task.acceptedBy || task.assignedTo || 'the assigned inspector'
     : 'the assigned inspector';
+  const isSubAssemblyIir = task?.subCategory === 'Sub - Assembly QC';
+  const isDeviceFir = task?.category === 'Device Inspection';
+  const isVendorVir = task?.category === 'Vendor-line Inspection';
+  const isNcrEligible = !isDeviceFir && !isVendorVir;
+  const reportDocCode = isDeviceFir
+    ? 'FIR'
+    : isVendorVir
+      ? 'VIR'
+      : 'IIR';
   const isInwardIir =
-    task?.category === 'Inward Inspection' && task?.subCategory !== 'Sub - Assembly QC';
-  const hasInitialGrn = Boolean(
-    String(task?.details?.grnNumber || task?.details?.poOrGrnNumber || '').trim()
-  );
+    task?.category === 'Inward Inspection' && !isSubAssemblyIir;
+  const splitBatchGrn = useMemo(() => {
+    const own = String(task?.details?.grnNumber || task?.details?.poOrGrnNumber || '').trim();
+    if (own) return own;
+    const bId = String(task?.splitGroup?.batchId || '').trim();
+    if (!bId || !Array.isArray(tasks)) return '';
+    const sib = tasks.find(
+      (t) =>
+        String(t.splitGroup?.batchId || '').trim() === bId &&
+        String(t.details?.grnNumber || t.details?.poOrGrnNumber || '').trim()
+    );
+    return sib ? String(sib.details?.grnNumber || sib.details?.poOrGrnNumber || '').trim() : '';
+  }, [task, tasks]);
+  const hasInitialGrn = Boolean(splitBatchGrn);
   const hasPermission = Boolean(permissions?.update);
   const accepted = task ? isTaskAccepted(task) : false;
   const isAssignee = task ? isTaskAssignee(task, currentUser) : false;
@@ -637,7 +980,7 @@ export default function TaskIirPage({
     iirReport: task?.iirReport,
     ncr: linkedNcr,
   });
-  const showInspectorBaseline = !canEditInspection && condSummary.hasConditionalApproval;
+  const showInspectorBaseline = !canEditInspection && condSummary.hasPostNcrDecision;
   const displayInspectorAccepted = showInspectorBaseline
     ? condSummary.inspectorAcceptedQty
     : acceptedNum;
@@ -647,29 +990,35 @@ export default function TaskIirPage({
   const displayInspectorRatePct = showInspectorBaseline
     ? rateDenominator > 0
       ? Math.min(
-          100,
-          Math.max(0, Math.round((displayInspectorAccepted / rateDenominator) * 100))
-        )
+        100,
+        Math.max(0, Math.round((displayInspectorAccepted / rateDenominator) * 100))
+      )
       : 0
     : passRatePct;
   const qtyMatched = hasReceivedLot
     ? hasAcceptedEntry &&
-      acceptedNum >= 0 &&
-      acceptedNum <= rawReceivedLot &&
-      acceptedNum + rejectedNum === rawReceivedLot
+    acceptedNum >= 0 &&
+    acceptedNum <= rawReceivedLot &&
+    acceptedNum + rejectedNum === rawReceivedLot
     : hasSampledEntry &&
-      sampledNum > 0 &&
-      hasAcceptedEntry &&
-      acceptedNum >= 0 &&
-      acceptedNum <= sampledNum;
+    sampledNum > 0 &&
+    hasAcceptedEntry &&
+    acceptedNum >= 0 &&
+    acceptedNum <= sampledNum;
   const rowAnalyses = checks.map((row) => analyzeParameterRow(row, sampleCount));
   const incompleteRowIdx = checks.findIndex(
-    (row, idx) => getFirstMissingParamField(row, idx, isMechanical, isCheckpointsMode) !== null
+    (row, idx) =>
+      getFirstMissingParamField(row, idx, isMechanical, isCheckpointsMode, isDeviceFir) !== null
   );
   const canAddNextParam = canEditInspection && incompleteRowIdx === -1;
+  const devicePidViolation = isDeviceFir ? findDeviceProductIdViolation(checks) : null;
+  const isDeviceCountLocked = isDeviceFir && checks.length > 0;
   const configuredChecks = checks
     .map((row, idx) => ({ row, idx, analysis: rowAnalyses[idx] }))
     .filter(({ row, analysis }) => {
+      if (isDeviceFir) {
+        return Boolean(String(row.productId || row.parameter || '').trim());
+      }
       if (!row.parameter.trim()) return false;
       if (isCheckpointsMode) {
         return row.result === 'N/A' || Number(row.testedQty) > 0;
@@ -681,7 +1030,7 @@ export default function TaskIirPage({
     (acc, { row, analysis }) => {
       if (row.result === 'Fail') acc.failParams += 1;
       else if (row.result === 'N/A') acc.naParams += 1;
-      else acc.passParams += 1;
+      else if (row.result === 'Pass') acc.passParams += 1;
 
       if (isCheckpointsMode) {
         const t = Number(row.testedQty || 0);
@@ -757,7 +1106,10 @@ export default function TaskIirPage({
     if (!canEditInspection || rowIndex < 0 || rowIndex >= checks.length) return;
     setEditingParamIdx(rowIndex);
     requestAnimationFrame(() => {
-      const target = document.getElementById(focusFieldId || `check-param-${rowIndex}`);
+      const target = document.getElementById(
+        focusFieldId ||
+        (isDeviceFir ? `device-product-id-${rowIndex}` : `check-param-${rowIndex}`)
+      );
       target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       requestAnimationFrame(() => {
         target?.focus({ preventScroll: true });
@@ -776,13 +1128,31 @@ export default function TaskIirPage({
       row,
       rowIndex,
       isMechanical,
-      isCheckpointsMode
+      isCheckpointsMode,
+      isDeviceFir
     );
     if (missing) {
       const missingEl = document.getElementById(missing.id);
       missingEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       requestAnimationFrame(() => missingEl?.focus({ preventScroll: true }));
       return;
+    }
+    if (isDeviceFir) {
+      const pidViolation = findDeviceProductIdViolation(checks);
+      if (
+        pidViolation &&
+        (pidViolation.index === rowIndex || pidViolation.passedIndex === rowIndex)
+      ) {
+        setDevicePage(Math.floor(pidViolation.index / DEVICES_PER_PAGE) + 1);
+        setEditingParamIdx(pidViolation.index);
+        reportAlert(setFormError, pidViolation.message, 'Product ID Validation');
+        requestAnimationFrame(() => {
+          const badEl = document.getElementById(`device-product-id-${pidViolation.index}`);
+          badEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          badEl?.focus({ preventScroll: true });
+        });
+        return;
+      }
     }
     setEditingParamIdx(null);
   }
@@ -848,6 +1218,200 @@ export default function TaskIirPage({
     }
   }
 
+  function createEmptyDeviceRow() {
+    return {
+      parameter: '',
+      productId: '',
+      reason: '',
+      specification: '',
+      tolerancePlus: '',
+      toleranceMinus: '',
+      instrument: '',
+      uom: '',
+      sampleCount: 1,
+      hasCustomSampleCount: false,
+      modalAutoOpened: false,
+      samples: [],
+      testedQty: '',
+      passedQty: '',
+      rejectedQty: '',
+      result: '',
+      remarks: '',
+    };
+  }
+
+  function syncDeviceSummary(nextRows) {
+    if (!isDeviceFir || !canEditInspection) return;
+    const totalCount = nextRows.length;
+    setSampledQty(totalCount > 0 ? String(totalCount) : '');
+    setRejections([]);
+    if (totalCount === 0) {
+      setAcceptedQty('');
+      setRejectedQty('0');
+      return;
+    }
+    const failRows = nextRows.filter((r) => r.result === 'Fail');
+    const accCount = Math.max(0, totalCount - failRows.length);
+    setAcceptedQty(String(accCount));
+    setRejectedQty(String(failRows.length));
+  }
+
+  function applyDeviceRowsCount(targetCount, { forceTrim = false } = {}) {
+    if (!isDeviceFir || !canEditInspection) return;
+    const rawStr = String(targetCount ?? '').trim();
+    if (!rawStr) {
+      reportAlert(setFormError, 'Enter No. of Devices Inspected (1 to 100).', 'Device Count');
+      return;
+    }
+    const parsed = Math.floor(Number(rawStr));
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      reportAlert(setFormError, 'Enter at least 1 inspected device.', 'Device Count');
+      return;
+    }
+    if (parsed > MAX_DEVICE_ROWS) {
+      setDeviceCountInput(String(MAX_DEVICE_ROWS));
+      reportAlert(
+        setFormError,
+        `Maximum ${MAX_DEVICE_ROWS} devices allowed per inspection report.`,
+        'Device Rate Limit'
+      );
+      return;
+    }
+    setFormError('');
+    const capped = Math.min(MAX_DEVICE_ROWS, parsed);
+    const wasEmpty = checks.length === 0;
+    setChecks((prev) => {
+      let nextRows;
+      if (capped > prev.length) {
+        nextRows = [
+          ...prev,
+          ...Array.from({ length: capped - prev.length }, () => createEmptyDeviceRow()),
+        ];
+      } else if (capped < prev.length) {
+        const trailingBlank = prev
+          .slice(capped)
+          .every(
+            (r) =>
+              !String(r.productId || r.parameter || '').trim() &&
+              !String(r.result || '').trim() &&
+              !String(r.reason || '').trim() &&
+              !String(r.remarks || '').trim()
+          );
+        if (!forceTrim && !trailingBlank) {
+          return prev;
+        }
+        nextRows = prev.slice(0, capped);
+      } else {
+        return prev;
+      }
+      const maxPage = Math.max(1, Math.ceil(nextRows.length / DEVICES_PER_PAGE));
+      setDevicePage((p) => (wasEmpty ? 1 : Math.min(p, maxPage)));
+      syncDeviceSummary(nextRows);
+      return nextRows;
+    });
+    if (wasEmpty && capped > 0) {
+      requestAnimationFrame(() => {
+        document.getElementById('device-product-id-0')?.focus();
+      });
+    }
+  }
+
+  function updateDeviceField(index, field, value) {
+    const normalizedValue =
+      field === 'productId' ? String(value ?? '').replace(/\s+/g, '').toUpperCase() : value;
+    setFormError('');
+    setChecks((prev) => {
+      const next = prev.map((row, idx) => {
+        if (idx !== index) return row;
+        if (field === 'productId') {
+          return { ...row, productId: normalizedValue, parameter: normalizedValue };
+        }
+        if (field === 'result') {
+          return {
+            ...row,
+            result: value,
+            reason: value === 'Fail' ? row.reason || '' : '',
+          };
+        }
+        return { ...row, [field]: normalizedValue };
+      });
+      if (field === 'result' || field === 'reason') {
+        syncDeviceSummary(next);
+      }
+      return next;
+    });
+  }
+
+  function openDeviceBarcodeScanner(mode = 'continuous', explicitIndex = null) {
+    if (!isDeviceFir || !canEditInspection || checks.length === 0) return;
+    let targetIdx = explicitIndex;
+    if (targetIdx === null || targetIdx === undefined || targetIdx < 0 || targetIdx >= checks.length) {
+      const firstEmptyIdx = checks.findIndex(
+        (r) => !String(r?.productId ?? r?.parameter ?? '').trim()
+      );
+      targetIdx = firstEmptyIdx !== -1 ? firstEmptyIdx : 0;
+    }
+    setDevicePage(Math.floor(targetIdx / DEVICES_PER_PAGE) + 1);
+    setEditingParamIdx(targetIdx);
+    setBarcodeScanTarget({ mode, index: targetIdx });
+  }
+
+  function handleBarcodeDetected(rawCode) {
+    if (!barcodeScanTarget) return { ok: false, message: 'No active target device row.' };
+    const normalized = normalizeScannedProductId(rawCode);
+    if (!normalized) return { ok: false, message: 'Empty barcode scanned.' };
+    const targetIdx = barcodeScanTarget.index;
+    const simulatedRows = checks.map((row, idx) =>
+      idx === targetIdx ? { ...row, productId: normalized, parameter: normalized } : row
+    );
+    const violation = findDeviceProductIdViolation(simulatedRows);
+    if (violation && violation.index === targetIdx) {
+      return { ok: false, message: violation.message };
+    }
+
+    updateDeviceField(targetIdx, 'productId', normalized);
+    setDevicePage(Math.floor(targetIdx / DEVICES_PER_PAGE) + 1);
+
+    if (barcodeScanTarget.mode === 'continuous') {
+      const nextEmptyIdx = simulatedRows.findIndex(
+        (r, i) => i > targetIdx && !String(r?.productId ?? r?.parameter ?? '').trim()
+      );
+      const wrapEmptyIdx =
+        nextEmptyIdx !== -1
+          ? nextEmptyIdx
+          : simulatedRows.findIndex(
+            (r, i) => i !== targetIdx && !String(r?.productId ?? r?.parameter ?? '').trim()
+          );
+      if (wrapEmptyIdx !== -1) {
+        setBarcodeScanTarget({ mode: 'continuous', index: wrapEmptyIdx });
+        setDevicePage(Math.floor(wrapEmptyIdx / DEVICES_PER_PAGE) + 1);
+        setEditingParamIdx(wrapEmptyIdx);
+        return {
+          ok: true,
+          done: false,
+          message: `Device #${String(targetIdx + 1).padStart(2, '0')} -> ${normalized}. Ready for Device #${String(wrapEmptyIdx + 1).padStart(2, '0')}.`,
+        };
+      }
+      requestAnimationFrame(() => {
+        document.getElementById(`device-result-${targetIdx}`)?.focus();
+      });
+      return {
+        ok: true,
+        done: true,
+        message: `Device #${String(targetIdx + 1).padStart(2, '0')} -> ${normalized}. All devices scanned!`,
+      };
+    }
+
+    requestAnimationFrame(() => {
+      document.getElementById(`device-result-${targetIdx}`)?.focus();
+    });
+    return {
+      ok: true,
+      done: true,
+      message: `Device #${String(targetIdx + 1).padStart(2, '0')} -> ${normalized}`,
+    };
+  }
+
   function updateCheckField(index, field, value) {
     setChecks((prev) =>
       prev.map((row, idx) => {
@@ -860,9 +1424,9 @@ export default function TaskIirPage({
             hasCustomSampleCount: true,
             samples: parsed
               ? Array.from(
-                  { length: Math.max(parsed, row.samples?.length || 0) },
-                  (_, i) => row.samples?.[i] ?? ''
-                )
+                { length: Math.max(parsed, row.samples?.length || 0) },
+                (_, i) => row.samples?.[i] ?? ''
+              )
               : row.samples || [],
           };
           return applyCalculatedResult(nextRow);
@@ -890,18 +1454,14 @@ export default function TaskIirPage({
           if (row.result === 'N/A') {
             return { ...row, testedQty: value, passedQty: '0', rejectedQty: '0' };
           }
-          const prevTested = Number(row.testedQty || 0);
+          const hasPassed = String(row.passedQty ?? '').trim() !== '';
           const prevPassed = Number(row.passedQty || 0);
-          const wasFullPass =
-            String(row.passedQty ?? '').trim() === '' ||
-            (row.result === 'Pass' && prevPassed === prevTested);
-          if (wasFullPass || prevPassed > tNum) {
+          if (!hasPassed || prevPassed > tNum) {
             return {
               ...row,
               testedQty: value,
-              passedQty: String(tNum),
-              rejectedQty: '0',
-              result: 'Pass',
+              passedQty: '',
+              rejectedQty: '',
             };
           }
           const nextRejected = Math.max(0, tNum - prevPassed);
@@ -909,7 +1469,6 @@ export default function TaskIirPage({
             ...row,
             testedQty: value,
             rejectedQty: String(nextRejected),
-            result: nextRejected > 0 ? 'Fail' : 'Pass',
           };
         }
 
@@ -920,18 +1479,14 @@ export default function TaskIirPage({
             return { ...row, result: 'N/A', passedQty: '0', rejectedQty: '0' };
           }
           if (value === 'Pass') {
+            const hasPassed = String(row.passedQty ?? '').trim() !== '';
             return {
               ...row,
               result: 'Pass',
-              ...(hasTested ? { passedQty: String(tNum), rejectedQty: '0' } : {}),
+              ...(!hasPassed && hasTested ? { passedQty: String(tNum), rejectedQty: '0' } : {}),
             };
           }
-          // Switching to Fail: keep split if already > 0 rejected, else prompt passedQty entry
-          const curRej = Number(row.rejectedQty || 0);
-          if (curRej > 0) {
-            return { ...row, result: 'Fail' };
-          }
-          return { ...row, result: 'Fail' };
+          return { ...row, result: value };
         }
 
         if (field === 'passedQty') {
@@ -949,7 +1504,6 @@ export default function TaskIirPage({
               ...row,
               passedQty: value,
               rejectedQty: String(rej),
-              result: rej > 0 ? 'Fail' : 'Pass',
             };
           }
           return { ...row, passedQty: value };
@@ -967,7 +1521,6 @@ export default function TaskIirPage({
               ...row,
               rejectedQty: value,
               passedQty: String(pass),
-              result: rNum > 0 ? 'Fail' : 'Pass',
             };
           }
           return { ...row, rejectedQty: value };
@@ -993,23 +1546,350 @@ export default function TaskIirPage({
     );
   }
 
+  function computeVirOverallSummary(nextParts) {
+    if (!Array.isArray(nextParts) || nextParts.length === 0) {
+      return {
+        sampledQty: '',
+        acceptedQty: '',
+        rejectedQty: '0',
+        disposition: '',
+        rejections: [],
+      };
+    }
+    let totalS = 0;
+    let totalA = 0;
+    let anySampled = false;
+    let anyAccepted = false;
+    const nextRej = [];
+    const disps = [];
+    for (const part of nextParts) {
+      const sRaw = String(part?.sampledQty ?? '').trim();
+      const aRaw = String(part?.acceptedQty ?? '').trim();
+      const s = sRaw !== '' && Number.isFinite(Number(part.sampledQty)) ? Math.max(0, Number(part.sampledQty)) : 0;
+      const a = aRaw !== '' && Number.isFinite(Number(part.acceptedQty)) ? Math.max(0, Number(part.acceptedQty)) : 0;
+      if (sRaw !== '') anySampled = true;
+      if (aRaw !== '') anyAccepted = true;
+      totalS += s;
+      totalA += Math.min(s, a);
+      const partRej = sRaw !== '' && aRaw !== '' ? Math.max(0, s - a) : 0;
+      if (partRej > 0) {
+        nextRej.push({
+          qty: String(partRej),
+          reason: String(part?.rejectionReason || 'Vendor-line Rejection').trim(),
+          observedMeasurement: '',
+        });
+      }
+      if (String(part?.disposition || '').trim()) {
+        disps.push(part.disposition.trim());
+      }
+    }
+    const totalR = anySampled && anyAccepted ? Math.max(0, totalS - totalA) : 0;
+    let nextDisposition = null;
+    if (disps.length === nextParts.length && nextParts.length > 0) {
+      if (disps.includes('Rejected / Hold')) nextDisposition = 'Rejected / Hold';
+      else if (disps.includes('Accepted with Deviation')) nextDisposition = 'Accepted with Deviation';
+      else nextDisposition = 'Accepted';
+    } else if (disps.length === 0) {
+      nextDisposition = '';
+    }
+    return {
+      sampledQty: anySampled ? String(totalS) : '',
+      acceptedQty: anyAccepted ? String(totalA) : '',
+      rejectedQty: String(totalR),
+      disposition: nextDisposition,
+      rejections: nextRej,
+    };
+  }
+
+  function syncVirOverallSummary(nextParts) {
+    if (!isVendorVir || !canEditInspection) return;
+    const summary = computeVirOverallSummary(nextParts);
+    setSampledQty(summary.sampledQty);
+    setAcceptedQty(summary.acceptedQty);
+    setRejectedQty(summary.rejectedQty);
+    setRejections(summary.rejections);
+    if (summary.disposition !== null) {
+      setDisposition(summary.disposition);
+    }
+  }
+
+  function addVirPart() {
+    if (!canEditInspection || !isVendorVir) return;
+    setFormError('');
+    if (virParts.length > 0) {
+      const prevIdx = virParts.length - 1;
+      const issue = getVirPartGateIssue(virParts[prevIdx], prevIdx, checks, sampleCount, {
+        requireDispatch: true,
+      });
+      if (issue) {
+        reportAlert(setFormError, issue.message, 'Complete Previous Part');
+        requestAnimationFrame(() => {
+          document.getElementById(issue.fieldId)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          document.getElementById(issue.fieldId)?.focus?.({ preventScroll: true });
+        });
+        return;
+      }
+    }
+    const nextIdx = virParts.length;
+    const newPart = {
+      partKey: `part-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      partName: '',
+      deviceName: '',
+      sampledQty: '',
+      acceptedQty: '',
+      rejectedQty: '0',
+      disposition: '',
+      rejectionReason: '',
+      approvedForDispatch: false,
+      dispatchedAt: null,
+    };
+    setVirParts((prev) => {
+      const next = [...prev, newPart];
+      syncVirOverallSummary(next);
+      return next;
+    });
+    requestAnimationFrame(() => {
+      document.getElementById(`vir-part-name-${nextIdx}`)?.focus();
+    });
+  }
+
+  function updateVirPartField(partKey, field, value) {
+    setFormError('');
+    setVirParts((prev) => {
+      const next = prev.map((part) => {
+        if (part.partKey !== partKey) return part;
+        const updated = { ...part, [field]: value, approvedForDispatch: false, dispatchedAt: null };
+        if (field === 'sampledQty' || field === 'acceptedQty') {
+          const sRaw = String(updated.sampledQty ?? '').trim();
+          const aRaw = String(updated.acceptedQty ?? '').trim();
+          const sNum = sRaw !== '' ? Number(updated.sampledQty) : 0;
+          const aNum = aRaw !== '' ? Number(updated.acceptedQty) : 0;
+          updated.rejectedQty =
+            sRaw !== '' && aRaw !== '' && Number.isFinite(sNum) && Number.isFinite(aNum)
+              ? String(Math.max(0, sNum - aNum))
+              : '0';
+          if (Number(updated.rejectedQty) === 0) {
+            updated.rejectionReason = '';
+          }
+        }
+        return updated;
+      });
+      syncVirOverallSummary(next);
+      return next;
+    });
+    if (field === 'partName' || field === 'deviceName') {
+      setChecks((prev) =>
+        prev.map((row) => (row.partKey === partKey ? { ...row, [field]: value } : row))
+      );
+    }
+  }
+
+  function approveVirPartForDispatch(partKey, pIdx) {
+    if (!canEditInspection || !isVendorVir) return;
+    const targetPart = virParts.find((p) => p.partKey === partKey);
+    if (!targetPart) return;
+    const issue = getVirPartGateIssue(targetPart, pIdx, checks, sampleCount, {
+      requireDispatch: false,
+    });
+    if (issue) {
+      reportAlert(setFormError, issue.message, 'Part Summary & Disposition');
+      requestAnimationFrame(() => {
+        document.getElementById(issue.fieldId)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        document.getElementById(issue.fieldId)?.focus?.({ preventScroll: true });
+      });
+      return;
+    }
+    setFormError('');
+    const nowIso = new Date().toISOString();
+    const nextParts = virParts.map((part) =>
+      part.partKey === partKey
+        ? { ...part, approvedForDispatch: true, dispatchedAt: nowIso }
+        : part
+    );
+    setVirParts(nextParts);
+    syncVirOverallSummary(nextParts);
+    handleAction('draft', {
+      virPartsOverride: nextParts,
+      summaryOverride: computeVirOverallSummary(nextParts),
+    });
+  }
+
+  function unlockVirPartForEdit(partKey) {
+    if (!canEditInspection || !isVendorVir) return;
+    setFormError('');
+    setVirParts((prev) =>
+      prev.map((part) =>
+        part.partKey === partKey
+          ? { ...part, approvedForDispatch: false, dispatchedAt: null }
+          : part
+      )
+    );
+  }
+
+  function removeVirPart(partKey) {
+    if (!canEditInspection || !isVendorVir) return;
+    setFormError('');
+    setVirParts((prev) => {
+      const next = prev.filter((p) => p.partKey !== partKey);
+      syncVirOverallSummary(next);
+      return next;
+    });
+    setChecks((prev) => prev.filter((row) => row.partKey !== partKey));
+    setEditingParamIdx(null);
+    setSampleModalIdx(null);
+  }
+
+  function addParameterForVirPart(part, partIdx) {
+    if (!canEditInspection || !isVendorVir || !part) return;
+    const cleanPartName = String(part.partName || '').trim();
+    const cleanDeviceName = String(part.deviceName || '').trim();
+    if (!cleanPartName) {
+      reportAlert(
+        setFormError,
+        `Enter Part Name for Part #${String(partIdx + 1).padStart(2, '0')} before adding parameters.`,
+        'Part Details Required'
+      );
+      requestAnimationFrame(() => {
+        document.getElementById(`vir-part-name-${partIdx}`)?.focus();
+      });
+      return;
+    }
+    if (!cleanDeviceName) {
+      reportAlert(
+        setFormError,
+        `Enter Device Name for Part #${String(partIdx + 1).padStart(2, '0')} before adding parameters.`,
+        'Device Details Required'
+      );
+      requestAnimationFrame(() => {
+        document.getElementById(`vir-device-name-${partIdx}`)?.focus();
+      });
+      return;
+    }
+
+    const incompletePartParamIdx = checks.findIndex(
+      (row, idx) =>
+        row.partKey === part.partKey && getFirstMissingParamField(row, idx, false) !== null
+    );
+    if (incompletePartParamIdx !== -1) {
+      const missing = getFirstMissingParamField(
+        checks[incompletePartParamIdx],
+        incompletePartParamIdx,
+        false
+      );
+      if (missing) {
+        requestAnimationFrame(() => {
+          const el = document.getElementById(missing.id);
+          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          el?.focus({ preventScroll: true });
+        });
+      }
+      return;
+    }
+
+    const nextIdx = checks.length;
+    setChecks((prev) => [
+      ...prev,
+      {
+        partKey: part.partKey,
+        partName: cleanPartName,
+        deviceName: cleanDeviceName,
+        parameter: '',
+        specification: '',
+        tolerancePlus: '',
+        toleranceMinus: '',
+        instrument: '',
+        uom: '',
+        sampleCount: '',
+        hasCustomSampleCount: true,
+        modalAutoOpened: false,
+        samples: [],
+        testedQty: '',
+        passedQty: '',
+        rejectedQty: '',
+        result: 'Pass',
+        remarks: '',
+      },
+    ]);
+    setEditingParamIdx(nextIdx);
+    requestAnimationFrame(() => {
+      document.getElementById(`check-param-${nextIdx}`)?.focus();
+    });
+  }
+
   function addCheckRow() {
     if (!canEditInspection) return;
+    if (isDeviceFir && checks.length === 0) {
+      if (!String(deviceCountInput ?? '').trim()) {
+        reportAlert(
+          setFormError,
+          `Enter No. of Devices (1–${MAX_DEVICE_ROWS}) before clicking Add Devices.`,
+          'Device Count'
+        );
+        requestAnimationFrame(() => {
+          document.getElementById('device-inspected-count')?.focus();
+        });
+        return;
+      }
+      applyDeviceRowsCount(deviceCountInput, { forceTrim: false });
+      return;
+    }
+    if (isDeviceFir && checks.length >= MAX_DEVICE_ROWS) {
+      reportAlert(
+        setFormError,
+        `Maximum ${MAX_DEVICE_ROWS} devices allowed per inspection report.`,
+        'Device Rate Limit'
+      );
+      return;
+    }
     if (incompleteRowIdx !== -1) {
+      if (isDeviceFir) {
+        setDevicePage(Math.floor(incompleteRowIdx / DEVICES_PER_PAGE) + 1);
+      }
       const missing = getFirstMissingParamField(
         checks[incompleteRowIdx],
         incompleteRowIdx,
         isMechanical,
-        isCheckpointsMode
+        isCheckpointsMode,
+        isDeviceFir
       );
       if (missing) {
-        const missingEl = document.getElementById(missing.id);
-        missingEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        requestAnimationFrame(() => missingEl?.focus({ preventScroll: true }));
+        requestAnimationFrame(() => {
+          const missingEl = document.getElementById(missing.id);
+          missingEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          missingEl?.focus({ preventScroll: true });
+        });
       }
       return;
     }
+    if (isDeviceFir) {
+      const pidViolation = findDeviceProductIdViolation(checks);
+      if (pidViolation) {
+        setDevicePage(Math.floor(pidViolation.index / DEVICES_PER_PAGE) + 1);
+        setEditingParamIdx(pidViolation.index);
+        reportAlert(setFormError, pidViolation.message, 'Product ID Validation');
+        requestAnimationFrame(() => {
+          const badEl = document.getElementById(`device-product-id-${pidViolation.index}`);
+          badEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          badEl?.focus({ preventScroll: true });
+        });
+        return;
+      }
+    }
     const nextIdx = checks.length;
+    if (isDeviceFir) {
+      setChecks((prev) => {
+        const next = [...prev, createEmptyDeviceRow()];
+        setDeviceCountInput(String(next.length));
+        syncDeviceSummary(next);
+        return next;
+      });
+      setDevicePage(Math.floor(nextIdx / DEVICES_PER_PAGE) + 1);
+      setEditingParamIdx(nextIdx);
+      requestAnimationFrame(() => {
+        document.getElementById(`device-product-id-${nextIdx}`)?.focus();
+      });
+      return;
+    }
     setChecks((prev) => [
       ...prev,
       {
@@ -1026,7 +1906,8 @@ export default function TaskIirPage({
         testedQty: '',
         passedQty: '',
         rejectedQty: '',
-        result: 'Pass',
+        result: isCheckpointsMode ? '' : 'Pass',
+        remarks: '',
       },
     ]);
     setEditingParamIdx(nextIdx);
@@ -1037,7 +1918,14 @@ export default function TaskIirPage({
   }
 
   function removeCheckRow(index) {
-    setChecks((prev) => prev.filter((_, idx) => idx !== index));
+    setChecks((prev) => {
+      const next = prev.filter((_, idx) => idx !== index);
+      if (isDeviceFir) {
+        setDeviceCountInput(next.length > 0 ? String(next.length) : '');
+        syncDeviceSummary(next);
+      }
+      return next;
+    });
     setEditingParamIdx((prev) => {
       if (prev === null) return null;
       if (prev === index) return null;
@@ -1131,54 +2019,89 @@ export default function TaskIirPage({
     });
   }
 
-  async function handleAction(action) {
+  async function handleAction(action, options = {}) {
     setFormError('');
     if (!canWork) return;
     if (isInReview && !['complete', 'return'].includes(action)) return;
     if (!isInReview && action === 'return') return;
 
-    const cleanChecks = checks
-      .map((c) => {
-        const rowCount = clampSampleCount(c.sampleCount || sampleCount);
-        const slicedSamples = Array.from({ length: rowCount }, (_, idx) =>
-          String(c.samples?.[idx] ?? '').trim()
-        );
-        const testedQty = isCheckpointsMode ? Number(c.testedQty || 0) : 0;
-        const passedQty = isCheckpointsMode ? Number(c.passedQty || 0) : 0;
-        const rejectedQty = isCheckpointsMode ? Number(c.rejectedQty || 0) : 0;
-        return {
-          parameter: c.parameter.trim(),
-          specification: c.specification.trim(),
-          tolerancePlus: (c.tolerancePlus || '').trim(),
-          toleranceMinus: (c.toleranceMinus || '').trim(),
-          instrument: (c.instrument || '').trim(),
-          uom: (c.uom || '').trim(),
-          sampleCount: rowCount,
-          samples: slicedSamples,
-          testedQty,
-          passedQty,
-          rejectedQty,
-          observed: isCheckpointsMode
+    const activeVirParts = Array.isArray(options?.virPartsOverride)
+      ? options.virPartsOverride
+      : virParts;
+    const activeSummary = options?.summaryOverride || null;
+
+    const mappedChecks = checks.map((c) => {
+      const rowCount = clampSampleCount(c.sampleCount || sampleCount);
+      const slicedSamples = Array.from({ length: rowCount }, (_, idx) =>
+        String(c.samples?.[idx] ?? '').trim()
+      );
+      const testedQty = isCheckpointsMode ? Number(c.testedQty || 0) : 0;
+      const passedQty = isCheckpointsMode ? Number(c.passedQty || 0) : 0;
+      const rejectedQty = isCheckpointsMode ? Number(c.rejectedQty || 0) : 0;
+      const cleanProductId = isDeviceFir
+        ? String(c.productId || c.parameter || '')
+          .replace(/\s+/g, '')
+          .toUpperCase()
+        : String(c.productId || '').trim();
+      const cleanReason = String(c.reason || '').trim();
+      const cleanResult =
+        isDeviceFir || isCheckpointsMode ? c.result || '' : c.result || 'Pass';
+      const matchedVirPart =
+        isVendorVir && c.partKey ? activeVirParts.find((p) => p.partKey === c.partKey) : null;
+      const cleanPartName = isVendorVir
+        ? String(matchedVirPart?.partName ?? c.partName ?? '').trim()
+        : '';
+      const cleanDeviceName = isVendorVir
+        ? String(matchedVirPart?.deviceName ?? c.deviceName ?? '').trim()
+        : '';
+      return {
+        partKey: isVendorVir ? String(c.partKey || '').trim() : '',
+        partName: cleanPartName,
+        deviceName: cleanDeviceName,
+        parameter: isDeviceFir ? cleanProductId : c.parameter.trim(),
+        productId: cleanProductId,
+        reason: cleanReason,
+        specification: c.specification.trim(),
+        tolerancePlus: (c.tolerancePlus || '').trim(),
+        toleranceMinus: (c.toleranceMinus || '').trim(),
+        instrument: (c.instrument || '').trim(),
+        uom: (c.uom || '').trim(),
+        sampleCount: rowCount,
+        samples: slicedSamples,
+        testedQty,
+        passedQty,
+        rejectedQty,
+        observed: isDeviceFir
+          ? [cleanResult, cleanReason].filter(Boolean).join(' - ')
+          : isCheckpointsMode
             ? `${passedQty}/${testedQty} pass (${rejectedQty} rej)`
             : slicedSamples.filter(Boolean).join(', '),
-          result: c.result || 'Pass',
-        };
-      })
-      .filter(
-        (c) =>
-          c.parameter ||
-          c.specification ||
-          c.tolerancePlus ||
-          c.toleranceMinus ||
-          c.instrument ||
-          c.uom ||
-          c.testedQty > 0 ||
-          c.passedQty > 0 ||
-          c.rejectedQty > 0 ||
-          c.samples.some(Boolean)
-      );
+        result: cleanResult,
+        remarks: String(c.remarks || '').trim(),
+      };
+    });
+    const cleanChecks =
+      isDeviceFir && action === 'draft'
+        ? mappedChecks.slice(0, MAX_DEVICE_ROWS)
+        : mappedChecks.filter(
+          (c) =>
+            c.parameter ||
+            c.productId ||
+            c.reason ||
+            c.specification ||
+            c.tolerancePlus ||
+            c.toleranceMinus ||
+            c.instrument ||
+            c.uom ||
+            c.testedQty > 0 ||
+            c.passedQty > 0 ||
+            c.rejectedQty > 0 ||
+            ((isCheckpointsMode || isDeviceFir) && (Boolean(c.result) || Boolean(c.remarks))) ||
+            c.samples.some(Boolean)
+        );
 
-    const cleanRejections = rejections
+    const activeRejectionsSource = activeSummary ? activeSummary.rejections : rejections;
+    const cleanRejections = activeRejectionsSource
       .map((r) => {
         const reason = String(r?.reason || '').trim();
         return {
@@ -1191,30 +2114,51 @@ export default function TaskIirPage({
       })
       .filter((r) => r.qty > 0 || r.reason || r.observedMeasurement);
 
-    const payloadAcceptedQty = hasAcceptedEntry && Number.isFinite(acceptedNum) ? acceptedNum : 0;
-    const payloadRejectedQty = hasAcceptedEntry ? rejectedNum : 0;
+    const effHasSampled = activeSummary ? String(activeSummary.sampledQty || '').trim() !== '' : hasSampledEntry;
+    const effSampledNum = activeSummary ? Number(activeSummary.sampledQty || 0) : sampledNum;
+    const effHasAccepted = activeSummary ? String(activeSummary.acceptedQty || '').trim() !== '' : hasAcceptedEntry;
+    const effAcceptedNum = activeSummary ? Number(activeSummary.acceptedQty || 0) : acceptedNum;
+    const effRejectedNum = activeSummary ? Number(activeSummary.rejectedQty || 0) : rejectedNum;
+    const effDisposition =
+      activeSummary && activeSummary.disposition !== null ? activeSummary.disposition : disposition;
+    const payloadAcceptedQty = effHasAccepted && Number.isFinite(effAcceptedNum) ? effAcceptedNum : 0;
+    const payloadRejectedQty = effHasAccepted ? effRejectedNum : 0;
+
+    if (isDeviceFir && action === 'draft') {
+      const draftPidViolation = findDeviceProductIdViolation(cleanChecks);
+      if (draftPidViolation) {
+        setDevicePage(Math.floor(draftPidViolation.index / DEVICES_PER_PAGE) + 1);
+        reportAlert(setFormError, draftPidViolation.message, 'Product ID Validation');
+        requestAnimationFrame(() => {
+          document.getElementById(`device-product-id-${draftPidViolation.index}`)?.focus();
+        });
+        return;
+      }
+    }
 
     if (action === 'review' || action === 'complete') {
+      const inspectedLabel = isDeviceFir ? 'Inspected Quantity' : 'Sampled Qty';
+      const passedLabel = isDeviceFir ? 'Passed Quantity' : 'Accepted Qty';
       if (!hasSampledEntry || !Number.isFinite(sampledNum) || sampledNum <= 0) {
-        reportAlert(setFormError, 'Enter Sampled Qty manually (> 0).', 'Inspection Validation');
+        reportAlert(setFormError, `Enter ${inspectedLabel} manually (> 0).`, 'Inspection Validation');
         return;
       }
       if (hasReceivedLot && sampledNum > rawReceivedLot) {
         reportAlert(
           setFormError,
-          `Sampled Qty (${sampledNum}) cannot exceed Received Qty (${rawReceivedLot}).`,
+          `${inspectedLabel} (${sampledNum}) cannot exceed Received Qty (${rawReceivedLot}).`,
           'Inspection Validation'
         );
         return;
       }
       if (!hasAcceptedEntry || !Number.isFinite(acceptedNum) || acceptedNum < 0) {
-        reportAlert(setFormError, 'Enter Accepted Qty manually.', 'Inspection Validation');
+        reportAlert(setFormError, `Enter ${passedLabel} manually.`, 'Inspection Validation');
         return;
       }
       if (hasReceivedLot && acceptedNum > rawReceivedLot) {
         reportAlert(
           setFormError,
-          `Accepted Qty (${acceptedNum}) cannot exceed Received Qty (${rawReceivedLot}).`,
+          `${passedLabel} (${acceptedNum}) cannot exceed Received Qty (${rawReceivedLot}).`,
           'Inspection Validation'
         );
         return;
@@ -1222,12 +2166,12 @@ export default function TaskIirPage({
       if (!hasReceivedLot && acceptedNum > sampledNum) {
         reportAlert(
           setFormError,
-          `Accepted Qty (${acceptedNum}) cannot exceed Sampled Qty (${sampledNum}).`,
+          `${passedLabel} (${acceptedNum}) cannot exceed ${inspectedLabel} (${sampledNum}).`,
           'Inspection Validation'
         );
         return;
       }
-      if (!String(disposition || '').trim()) {
+      if (!isDeviceFir && !String(disposition || '').trim()) {
         reportAlert(
           setFormError,
           'Select Disposition manually before submitting.',
@@ -1235,55 +2179,121 @@ export default function TaskIirPage({
         );
         return;
       }
-      for (let i = 0; i < cleanRejections.length; i += 1) {
-        const rejRow = cleanRejections[i];
-        if (!Number.isFinite(rejRow.qty) || rejRow.qty <= 0) {
-          reportAlert(
-            setFormError,
-            `Enter Rejected Qty (> 0) for rejection row ${i + 1}.`,
-            'Inspection Validation'
-          );
-          return;
+      if (!isDeviceFir) {
+        for (let i = 0; i < cleanRejections.length; i += 1) {
+          const rejRow = cleanRejections[i];
+          if (!Number.isFinite(rejRow.qty) || rejRow.qty <= 0) {
+            reportAlert(
+              setFormError,
+              `Enter Rejected Qty (> 0) for rejection row ${i + 1}.`,
+              'Inspection Validation'
+            );
+            return;
+          }
+          if (!rejRow.reason) {
+            reportAlert(
+              setFormError,
+              `Enter Reason for Rejection on rejection row ${i + 1} (Qty ${rejRow.qty}).`,
+              'Inspection Validation'
+            );
+            return;
+          }
+          if (isDimensionalRejectionReason(rejRow.reason) && !rejRow.observedMeasurement) {
+            reportAlert(
+              setFormError,
+              `Enter Observed Measurement for dimensional rejection on row ${i + 1} (${rejRow.reason}).`,
+              'Inspection Validation'
+            );
+            return;
+          }
         }
-        if (!rejRow.reason) {
-          reportAlert(
-            setFormError,
-            `Enter Reason for Rejection on rejection row ${i + 1} (Qty ${rejRow.qty}).`,
-            'Inspection Validation'
-          );
-          return;
-        }
-        if (isDimensionalRejectionReason(rejRow.reason) && !rejRow.observedMeasurement) {
-          reportAlert(
-            setFormError,
-            `Enter Observed Measurement for dimensional rejection on row ${i + 1} (${rejRow.reason}).`,
-            'Inspection Validation'
-          );
-          return;
+        const expectedRejectedBreakdown = showInspectorBaseline
+          ? displayInspectorRejected
+          : payloadRejectedQty;
+        if (expectedRejectedBreakdown > 0) {
+          if (cleanRejections.length === 0) {
+            reportAlert(
+              setFormError,
+              `Enter the rejection reason(s) for the ${expectedRejectedBreakdown} rejected quantity in Summary.`,
+              'Inspection Validation'
+            );
+            return;
+          }
+          if (itemizedRejectedTotal !== expectedRejectedBreakdown) {
+            reportAlert(
+              setFormError,
+              `Rejection breakdown total (${itemizedRejectedTotal}) must match Rejected Qty (${expectedRejectedBreakdown}).`,
+              'Inspection Validation'
+            );
+            return;
+          }
         }
       }
-      const expectedRejectedBreakdown = showInspectorBaseline
-        ? displayInspectorRejected
-        : payloadRejectedQty;
-      if (expectedRejectedBreakdown > 0) {
-        if (cleanRejections.length === 0) {
+      if (isDeviceFir) {
+        if (cleanChecks.length === 0) {
           reportAlert(
             setFormError,
-            `Enter the rejection reason(s) for the ${expectedRejectedBreakdown} rejected quantity in Summary.`,
+            'Enter No. of Devices Inspected and fill Product ID, Result, and Reason (if Fail).',
             'Inspection Validation'
           );
+          requestAnimationFrame(() => {
+            document.getElementById('device-inspected-count')?.focus();
+          });
           return;
         }
-        if (itemizedRejectedTotal !== expectedRejectedBreakdown) {
-          reportAlert(
-            setFormError,
-            `Rejection breakdown total (${itemizedRejectedTotal}) must match Rejected Qty (${expectedRejectedBreakdown}).`,
-            'Inspection Validation'
-          );
+        for (let i = 0; i < cleanChecks.length; i += 1) {
+          const dev = cleanChecks[i];
+          const rowLabel = `Device #${String(i + 1).padStart(2, '0')}`;
+          if (!dev.productId) {
+            setDevicePage(Math.floor(i / DEVICES_PER_PAGE) + 1);
+            reportAlert(
+              setFormError,
+              `Enter Product ID for ${rowLabel}.`,
+              'Inspection Validation'
+            );
+            requestAnimationFrame(() => {
+              document.getElementById(`device-product-id-${i}`)?.focus();
+            });
+            return;
+          }
+          if (!CHECKPOINT_RESULT_OPTIONS.includes(dev.result)) {
+            setDevicePage(Math.floor(i / DEVICES_PER_PAGE) + 1);
+            reportAlert(
+              setFormError,
+              `Select Result manually (Pass, Fail, or N/A) for Product ID "${dev.productId}".`,
+              'Inspection Validation'
+            );
+            requestAnimationFrame(() => {
+              document.getElementById(`device-result-${i}`)?.focus();
+            });
+            return;
+          }
+        }
+        const pidViolation = findDeviceProductIdViolation(cleanChecks);
+        if (pidViolation) {
+          setDevicePage(Math.floor(pidViolation.index / DEVICES_PER_PAGE) + 1);
+          reportAlert(setFormError, pidViolation.message, 'Product ID Validation');
+          requestAnimationFrame(() => {
+            document.getElementById(`device-product-id-${pidViolation.index}`)?.focus();
+          });
           return;
         }
-      }
-      if (isCheckpointsMode) {
+        for (let i = 0; i < cleanChecks.length; i += 1) {
+          const dev = cleanChecks[i];
+          if (dev.result === 'Fail' && !dev.reason) {
+            setDevicePage(Math.floor(i / DEVICES_PER_PAGE) + 1);
+            reportAlert(
+              setFormError,
+              `Enter Failure Reason for failed Product ID "${dev.productId}".`,
+              'Inspection Validation'
+            );
+            requestAnimationFrame(() => {
+              document.getElementById(`device-reason-${i}`)?.focus();
+            });
+            return;
+          }
+        }
+      } else if (isCheckpointsMode) {
         if (cleanChecks.length === 0) {
           reportAlert(
             setFormError,
@@ -1294,6 +2304,7 @@ export default function TaskIirPage({
         }
         const invalidCheckpoint = cleanChecks.find((c) => {
           if (!c.parameter) return true;
+          if (!CHECKPOINT_RESULT_OPTIONS.includes(c.result)) return true;
           if (c.result === 'N/A') return false;
           if (!Number.isFinite(c.testedQty) || c.testedQty <= 0) return true;
           if (hasReceivedLot && c.testedQty > rawReceivedLot) return true;
@@ -1306,14 +2317,39 @@ export default function TaskIirPage({
         if (invalidCheckpoint) {
           reportAlert(
             setFormError,
-            hasReceivedLot && invalidCheckpoint.testedQty > rawReceivedLot
-              ? `Tested QTY (${invalidCheckpoint.testedQty}) cannot exceed Received Qty (${rawReceivedLot}) on ${invalidCheckpoint.parameter || 'check point'}.`
-              : `Enter Check point name, Tested QTY (> 0), Result, and ensure Passed QTY + Rejected QTY = Tested QTY for ${invalidCheckpoint.parameter || 'every row'}.`,
+            !CHECKPOINT_RESULT_OPTIONS.includes(invalidCheckpoint.result)
+              ? `Select Result manually (Pass, Fail, or N/A) for ${invalidCheckpoint.parameter || 'every check point row'}.`
+              : hasReceivedLot && invalidCheckpoint.testedQty > rawReceivedLot
+                ? `Tested QTY (${invalidCheckpoint.testedQty}) cannot exceed Received Qty (${rawReceivedLot}) on ${invalidCheckpoint.parameter || 'check point'}.`
+                : `Enter Check point name, Tested QTY (> 0), Result, and ensure Passed QTY + Rejected QTY = Tested QTY for ${invalidCheckpoint.parameter || 'every row'}.`,
             'Inspection Validation'
           );
           return;
         }
       } else {
+        if (isVendorVir) {
+          if (virParts.length === 0) {
+            reportAlert(
+              setFormError,
+              'Click Add Part to enter Part Name, Device Name, and add parameters before submitting VIR.',
+              'Inspection Validation'
+            );
+            return;
+          }
+          for (let p = 0; p < virParts.length; p += 1) {
+            const partIssue = getVirPartGateIssue(virParts[p], p, cleanChecks, sampleCount, {
+              requireDispatch: true,
+            });
+            if (partIssue) {
+              reportAlert(setFormError, partIssue.message, 'Partwise Summary Validation');
+              requestAnimationFrame(() => {
+                document.getElementById(partIssue.fieldId)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                document.getElementById(partIssue.fieldId)?.focus?.({ preventScroll: true });
+              });
+              return;
+            }
+          }
+        }
         if (cleanChecks.length === 0) {
           reportAlert(
             setFormError,
@@ -1347,6 +2383,8 @@ export default function TaskIirPage({
     }
 
     const cleanGrnNumber = String(grnNumber || '').trim();
+    const cleanProdOrderNumber = String(productionOrderNumber || '').trim();
+    const cleanWorkOrderNumber = String(workOrderNumber || '').trim();
     if (action === 'complete' && isInwardIir && !cleanGrnNumber) {
       reportAlert(
         setFormError,
@@ -1358,25 +2396,74 @@ export default function TaskIirPage({
       });
       return;
     }
+    if (action === 'complete' && isDeviceFir && !cleanProdOrderNumber) {
+      reportAlert(
+        setFormError,
+        'Enter Production Order / Work Order No before approving this FIR (mandatory).',
+        'Production Order Required'
+      );
+      requestAnimationFrame(() => {
+        document.getElementById('iir-approver-prod-order')?.focus();
+      });
+      return;
+    }
+    if (action === 'complete' && isSubAssemblyIir && !cleanWorkOrderNumber) {
+      reportAlert(
+        setFormError,
+        'Enter Production Order / Work Order No before approving this Work Order inspection.',
+        'Work Order Required'
+      );
+      requestAnimationFrame(() => {
+        document.getElementById('iir-approver-work-order')?.focus();
+      });
+      return;
+    }
 
     setBusyAction(action);
+    if (action === 'draft') {
+      preserveLocalStateRef.current = task._id;
+    }
     try {
-      await onSaveIir(task._id, {
+      const saveRes = await onSaveIir(task._id, {
         action,
         inspectionDate,
         sampleCount,
-        sampledQty: hasSampledEntry && Number.isFinite(sampledNum) ? sampledNum : 0,
+        sampledQty: effHasSampled && Number.isFinite(effSampledNum) ? effSampledNum : 0,
         acceptedQty: payloadAcceptedQty,
         rejectedQty: payloadRejectedQty,
-        disposition,
+        disposition: isDeviceFir ? 'Accepted' : effDisposition,
         grnNumber: cleanGrnNumber,
-        ncrNumber: ncrNumber.trim(),
-        rejections: cleanRejections,
+        ...(isSubAssemblyIir ? { workOrderNumber: String(workOrderNumber || '').trim() } : {}),
+        ...(isDeviceFir ? { productionOrderNumber: String(productionOrderNumber || '').trim() } : {}),
+        ncrNumber: isNcrEligible ? ncrNumber.trim() : '',
+        rejections: isDeviceFir ? [] : cleanRejections,
+        virParts: isVendorVir
+          ? activeVirParts.map((p) => {
+            const pS = String(p.sampledQty ?? '').trim() !== '' ? Math.max(0, Number(p.sampledQty || 0)) : 0;
+            const pA = String(p.acceptedQty ?? '').trim() !== '' ? Math.max(0, Number(p.acceptedQty || 0)) : 0;
+            return {
+              partKey: p.partKey,
+              partName: String(p.partName || '').trim(),
+              deviceName: String(p.deviceName || '').trim(),
+              sampledQty: pS,
+              acceptedQty: pA,
+              rejectedQty: Math.max(0, pS - pA),
+              disposition: String(p.disposition || '').trim(),
+              rejectionReason: String(p.rejectionReason || '').trim(),
+              approvedForDispatch: Boolean(p.approvedForDispatch),
+              dispatchedAt: p.approvedForDispatch ? p.dispatchedAt || new Date().toISOString() : null,
+            };
+          })
+          : [],
         checks: cleanChecks,
         remarks: remarks.trim(),
         managerReviewNotes: managerReviewNotes.trim(),
       });
+      if (action === 'draft' && saveRes?.data?._id) {
+        loadedTaskVersionRef.current = getTaskVersionKey(saveRes.data);
+      }
     } catch (err) {
+      preserveLocalStateRef.current = '';
       setFormError(err.message);
     } finally {
       setBusyAction('');
@@ -1507,14 +2594,14 @@ export default function TaskIirPage({
               id="iir-download-pdf-btn"
               type="button"
               className="btn btn-ghost tm-btn-icon iir-pdf-btn"
-              title="Download IIR Report in PDF format"
+              title={`Download ${reportDocCode} Report in PDF format`}
               onClick={() =>
                 downloadIirPdfReport(task, {
                   inspectionDate,
                   sampledQty: hasSampledEntry ? sampledNum : 0,
                   acceptedQty: hasAcceptedEntry ? acceptedNum : 0,
                   rejectedQty: hasAcceptedEntry ? rejectedNum : 0,
-                  disposition,
+                  disposition: isDeviceFir ? 'Accepted' : disposition,
                   ncrNumber: ncrNumber.trim(),
                   rejections,
                   checks,
@@ -1551,15 +2638,14 @@ export default function TaskIirPage({
           <span className="kb-code-pill">{task.taskCode}</span>
           <span className="kb-priority-pill kb-tag-medium">{task.priority}</span>
           <span
-            className={`kb-status-pill ${
-              task.status === 'Complete'
-                ? 'kb-count-complete'
-                : task.status === 'Review'
-                  ? 'kb-count-review'
-                  : task.status === 'In Progress'
-                    ? 'kb-count-progress'
-                    : 'kb-count-todo'
-            }`}
+            className={`kb-status-pill ${task.status === 'Complete'
+              ? 'kb-count-complete'
+              : task.status === 'Review'
+                ? 'kb-count-review'
+                : task.status === 'In Progress'
+                  ? 'kb-count-progress'
+                  : 'kb-count-todo'
+              }`}
           >
             {task.status}
           </span>
@@ -1567,9 +2653,13 @@ export default function TaskIirPage({
       </div>
 
       {showShortcuts && (
-        <div className="iir-shortcuts-panel" role="region" aria-label="IIR Keyboard Shortcuts">
+        <div
+          className="iir-shortcuts-panel"
+          role="region"
+          aria-label={`${reportDocCode} Keyboard Shortcuts`}
+        >
           <div className="iir-shortcuts-head">
-            <strong>IIR Keyboard Shortcuts</strong>
+            <strong>{reportDocCode} Keyboard Shortcuts</strong>
             <button
               type="button"
               className="iir-shortcuts-close"
@@ -1605,7 +2695,7 @@ export default function TaskIirPage({
               </span>
             </div>
             <div className="iir-shortcut-item">
-              <span>Send to Review / Complete IIR</span>
+              <span>Send to Review / Complete {reportDocCode}</span>
               <span className="iir-shortcut-keys">
                 <kbd>Ctrl+Shift+Enter</kbd> / <kbd>Ctrl+Enter</kbd>
               </span>
@@ -1668,133 +2758,135 @@ export default function TaskIirPage({
           needsAcceptance ||
           (!accepted && !isCompleted) ||
           formError) && (
-          <div className="iir-sheet-alerts">
-            {isCompleted && (
-              <div className="notice-info" role="status">
-                <span className="tm-path-crumb">
-                  <CheckCircle2 size={16} strokeWidth={1.85} aria-hidden="true" />
-                  <span>
-                    Accepted Lot IIR Approved &amp; Completed by{' '}
-                    <strong>
-                      {task.iirReport?.completedByName || task.iirReport?.completedBy || task.assignedTo}
-                    </strong>
-                    {task.iirReport?.completedAt
-                      ? ` on ${new Date(task.iirReport.completedAt).toLocaleString()}`
-                      : ''}
-                    .
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-primary iir-pdf-cta"
-                  onClick={() => downloadIirPdfReport(task)}
-                >
-                  <FileDown size={14} strokeWidth={1.85} aria-hidden="true" />
-                  <span>Download PDF Report</span>
-                </button>
-              </div>
-            )}
-
-            {isInReview && !isCompleted && (
-              <div className="notice-info" role="status">
-                <span>
-                  {canApproveThisIir ? (
-                    <>
-                      <strong>Approver Review Required:</strong> Accepted-quantity IIR completed by{' '}
+            <div className="iir-sheet-alerts">
+              {isCompleted && (
+                <div className="notice-info" role="status">
+                  <span className="tm-path-crumb">
+                    <CheckCircle2 size={16} strokeWidth={1.85} aria-hidden="true" />
+                    <span>
+                      {isDeviceFir ? 'FIR Approved' : 'Accepted Lot IIR Approved'} &amp; Completed by{' '}
                       <strong>
-                        {task.iirReport?.inspectorCompletedByName ||
-                          task.iirReport?.submittedForReviewByName ||
-                          task.assignedTo}
+                        {task.iirReport?.completedByName || task.iirReport?.completedBy || task.assignedTo}
                       </strong>
-                      {ncrNumber ? ` with NCR ${ncrNumber}` : ''}. Review, download PDF, or approve &amp; complete.
-                    </>
-                  ) : (
-                    <>
-                      <strong>Completed &amp; Awaiting Approver Review:</strong> IIR for Accepted
-                      Qty ({hasAcceptedEntry ? acceptedNum : 0}) has been completed and assigned to{' '}
-                      <strong>{approverDisplayLabel}</strong> for approval
-                      {ncrNumber ? ` alongside NCR ${ncrNumber}` : ''}.
-                    </>
-                  )}
-                </span>
-                <div className="iir-banner-actions">
+                      {task.iirReport?.completedAt
+                        ? ` on ${new Date(task.iirReport.completedAt).toLocaleString()}`
+                        : ''}
+                      .
+                    </span>
+                  </span>
                   <button
                     type="button"
                     className="btn btn-primary iir-pdf-cta"
                     onClick={() => downloadIirPdfReport(task)}
                   >
                     <FileDown size={14} strokeWidth={1.85} aria-hidden="true" />
-                    <span>Download PDF</span>
+                    <span>Download PDF Report</span>
                   </button>
-                  {ncrNumber && onOpenNcrs && (
+                </div>
+              )}
+
+              {isInReview && !isCompleted && (
+                <div className="notice-info" role="status">
+                  <span>
+                    {canApproveThisIir ? (
+                      <>
+                        <strong>Approver Review Required:</strong>{' '}
+                        {isDeviceFir ? 'FIR' : 'Accepted-quantity IIR'} completed by{' '}
+                        <strong>
+                          {task.iirReport?.inspectorCompletedByName ||
+                            task.iirReport?.submittedForReviewByName ||
+                            task.assignedTo}
+                        </strong>
+                        {isNcrEligible && ncrNumber ? ` with NCR ${ncrNumber}` : ''}. Review, download PDF, or approve &amp; complete.
+                      </>
+                    ) : (
+                      <>
+                        <strong>Completed &amp; Awaiting Approver Review:</strong> {reportDocCode} for{' '}
+                        {isDeviceFir ? 'Passed Quantity' : 'Accepted Qty'} (
+                        {hasAcceptedEntry ? acceptedNum : 0}) has been completed and assigned to{' '}
+                        <strong>{approverDisplayLabel}</strong> for approval
+                        {isNcrEligible && ncrNumber ? ` alongside NCR ${ncrNumber}` : ''}.
+                      </>
+                    )}
+                  </span>
+                  <div className="iir-banner-actions">
                     <button
                       type="button"
-                      className="btn btn-ghost"
-                      style={{ height: '34px' }}
-                      onClick={onOpenNcrs}
+                      className="btn btn-primary iir-pdf-cta"
+                      onClick={() => downloadIirPdfReport(task)}
                     >
-                      Open {ncrNumber}
+                      <FileDown size={14} strokeWidth={1.85} aria-hidden="true" />
+                      <span>Download PDF</span>
                     </button>
-                  )}
+                    {ncrNumber && onOpenNcrs && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ height: '34px' }}
+                        onClick={onOpenNcrs}
+                      >
+                        Open {ncrNumber}
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {!isInReview && !isCompleted && accepted && task.iirReport?.reviewedAt && (
-              <div className="iir-lock-banner" role="status">
-                <span>
-                  <strong>Returned for Revision</strong>
-                  {task.iirReport?.reviewedByName ? ` by ${task.iirReport.reviewedByName}` : ''}
-                  {task.iirReport?.managerReviewNotes
-                    ? `: ${task.iirReport.managerReviewNotes}`
-                    : ' — update inspection details and resubmit.'}
-                </span>
-              </div>
-            )}
+              {!isInReview && !isCompleted && accepted && task.iirReport?.reviewedAt && (
+                <div className="iir-lock-banner" role="status">
+                  <span>
+                    <strong>Returned for Revision</strong>
+                    {task.iirReport?.reviewedByName ? ` by ${task.iirReport.reviewedByName}` : ''}
+                    {task.iirReport?.managerReviewNotes
+                      ? `: ${task.iirReport.managerReviewNotes}`
+                      : ' — update inspection details and resubmit.'}
+                  </span>
+                </div>
+              )}
 
-            {isLocked && !isCompleted && !isInReview && (
-              <div className="iir-lock-banner" role="status">
-                <Lock size={15} strokeWidth={1.85} aria-hidden="true" />
-                <span>
-                  Read-only — only <strong>{acceptedOwnerLabel}</strong>{' '}
-                  {accepted ? '(who accepted this task) ' : ''}can edit or complete this inspection.
-                </span>
-              </div>
-            )}
+              {isLocked && !isCompleted && !isInReview && (
+                <div className="iir-lock-banner" role="status">
+                  <Lock size={15} strokeWidth={1.85} aria-hidden="true" />
+                  <span>
+                    Read-only — only <strong>{acceptedOwnerLabel}</strong>{' '}
+                    {accepted ? '(who accepted this task) ' : ''}can edit or complete this inspection.
+                  </span>
+                </div>
+              )}
 
-            {needsAcceptance && (
-              <div className="notice-info" role="status">
-                <span>
-                  <strong>Acceptance Required:</strong> Accept this task
-                  {task.iirNumber ? ` (${task.iirNumber})` : ' to assign a reference number'} and
-                  unlock QC entry.
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  style={{ height: '36px' }}
-                  onClick={() => onAccept?.(task)}
-                >
-                  Accept &amp; Start QC
-                </button>
-              </div>
-            )}
+              {needsAcceptance && (
+                <div className="notice-info" role="status">
+                  <span>
+                    <strong>Acceptance Required:</strong> Accept this task
+                    {task.iirNumber ? ` (${task.iirNumber})` : ' to assign a reference number'} and
+                    unlock QC entry.
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ height: '36px' }}
+                    onClick={() => onAccept?.(task)}
+                  >
+                    Accept &amp; Start QC
+                  </button>
+                </div>
+              )}
 
-            {!accepted && !needsAcceptance && !isLocked && !isCompleted && (
-              <div className="iir-pending-banner" role="status">
-                <span>
-                  Awaiting acceptance by <strong>{task.assignedTo || 'assigned inspector'}</strong>.
-                </span>
-              </div>
-            )}
+              {!accepted && !needsAcceptance && !isLocked && !isCompleted && (
+                <div className="iir-pending-banner" role="status">
+                  <span>
+                    Awaiting acceptance by <strong>{task.assignedTo || 'assigned inspector'}</strong>.
+                  </span>
+                </div>
+              )}
 
-            {formError && (
-              <div className="auth-error" role="alert">
-                {formError}
-              </div>
-            )}
-          </div>
-        )}
+              {formError && (
+                <div className="auth-error" role="alert">
+                  {formError}
+                </div>
+              )}
+            </div>
+          )}
 
         {showOverviewTimeline && (
           <div className="iir-timeline-drawer">
@@ -1815,7 +2907,7 @@ export default function TaskIirPage({
               {task.iirNumber || 'Pending acceptance'}
             </strong>
           </div>
-          {(ncrNumber || rejectedNum > 0) && (
+          {isNcrEligible && (ncrNumber || rejectedNum > 0) && (
             <div className={`iir-ledger-cell ${ncrNumber ? 'is-ref' : 'is-pending'}`}>
               <span className="iir-ledger-label">NCR Reference</span>
               <strong className="iir-ledger-value">
@@ -1843,51 +2935,467 @@ export default function TaskIirPage({
           ))}
         </div>
 
-        {/* Band 1: Parameter / Check Points Configuration */}
-        <section className="iir-band" aria-label={isCheckpointsMode ? 'Check Points' : 'Parameters'}>
+        {/* Band 1: Devices Inspected (FIR) / Check Points / Parameters */}
+        <section
+          className="iir-band"
+          aria-label={
+            isDeviceFir
+              ? 'Devices Inspected'
+              : isCheckpointsMode
+                ? 'Check Points'
+                : 'Parameters'
+          }
+        >
           <div className="iir-band-head">
             <div className="iir-band-title">
-              <h2>{isCheckpointsMode ? 'Check Points' : 'Parameters'}</h2>
-              <span className="iir-count-tag">{checks.length}</span>
+              <h2>
+                {isDeviceFir
+                  ? 'Devices Inspected'
+                  : isVendorVir
+                    ? 'Parts & Parameters'
+                    : isCheckpointsMode
+                      ? 'Check Points'
+                      : 'Parameters'}
+              </h2>
+              <span className="iir-count-tag">
+                {isVendorVir ? virParts.length : checks.length}
+              </span>
             </div>
 
             <div className="iir-param-toolbar">
-              {canEditInspection && (
+              {isDeviceFir && canEditInspection && (
+                <div className="iir-device-count-bar">
+                  <label htmlFor="device-inspected-count">
+                    No. of Devices (Max {MAX_DEVICE_ROWS}) *
+                  </label>
+                  <input
+                    id="device-inspected-count"
+                    type="number"
+                    min="1"
+                    max={MAX_DEVICE_ROWS}
+                    autoComplete="off"
+                    disabled={isDeviceCountLocked}
+                    title={
+                      isDeviceCountLocked
+                        ? 'No. of Devices is locked after adding devices.'
+                        : `Enter No. of Devices (1–${MAX_DEVICE_ROWS}) and click Add Devices`
+                    }
+                    placeholder={`1-${MAX_DEVICE_ROWS}`}
+                    value={deviceCountInput}
+                    onChange={(e) => {
+                      if (isDeviceCountLocked) return;
+                      setDeviceCountInput(e.target.value);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (!isDeviceCountLocked) {
+                          addCheckRow();
+                        }
+                      }
+                    }}
+                  />
+                </div>
+              )}
+              {canEditInspection && isVendorVir ? (() => {
+                const lastPartIssue =
+                  virParts.length > 0
+                    ? getVirPartGateIssue(
+                        virParts[virParts.length - 1],
+                        virParts.length - 1,
+                        checks,
+                        sampleCount,
+                        { requireDispatch: true }
+                      )
+                    : null;
+                return (
+                  <button
+                    id="vir-add-part-btn"
+                    type="button"
+                    className="btn btn-primary tm-btn-icon"
+                    disabled={Boolean(lastPartIssue)}
+                    title={
+                      lastPartIssue
+                        ? lastPartIssue.message
+                        : 'Add Part with Part Name & Device Name'
+                    }
+                    onClick={addVirPart}
+                  >
+                    <Plus size={15} strokeWidth={2} aria-hidden="true" />
+                    <span>Add Part</span>
+                  </button>
+                );
+              })() : (
+                canEditInspection && (
+                  <button
+                    id="iir-add-param-btn"
+                    type="button"
+                    className="btn btn-primary tm-btn-icon"
+                    disabled={
+                      isDeviceFir
+                        ? checks.length >= MAX_DEVICE_ROWS ||
+                        (checks.length > 0 && (!canAddNextParam || Boolean(devicePidViolation)))
+                        : !canAddNextParam
+                    }
+                    title={
+                      isDeviceFir
+                        ? checks.length >= MAX_DEVICE_ROWS
+                          ? `Maximum ${MAX_DEVICE_ROWS} devices limit reached`
+                          : checks.length === 0
+                            ? `Enter No. of Devices and click Add Devices`
+                            : devicePidViolation
+                              ? devicePidViolation.message
+                              : canAddNextParam
+                                ? 'Add another device entry (Alt+A)'
+                                : `Complete row ${String(incompleteRowIdx + 1).padStart(2, '0')} details first`
+                        : canAddNextParam
+                          ? `${isCheckpointsMode ? 'Add Check Point' : 'Add Parameter'} (Alt+A)`
+                          : `Complete row ${String(incompleteRowIdx + 1).padStart(2, '0')} details first`
+                    }
+                    onClick={addCheckRow}
+                  >
+                    <Plus size={15} strokeWidth={2} aria-hidden="true" />
+                    <span>
+                      {isDeviceFir
+                        ? 'Add Devices'
+                        : isCheckpointsMode
+                          ? 'Add Check Point'
+                          : 'Add Parameter'}
+                    </span>
+                  </button>
+                )
+              )}
+              {isDeviceFir && canEditInspection && checks.length > 0 && (
                 <button
-                  id="iir-add-param-btn"
+                  id="iir-barcode-scan-btn"
                   type="button"
-                  className="btn btn-primary tm-btn-icon"
-                  disabled={!canAddNextParam}
-                  title={
-                    canAddNextParam
-                      ? `${isCheckpointsMode ? 'Add Check Point' : 'Add Parameter'} (Alt+A)`
-                      : `Complete row ${String(incompleteRowIdx + 1).padStart(2, '0')} details first`
-                  }
-                  onClick={addCheckRow}
+                  className="btn btn-ghost tm-btn-icon"
+                  title="Open Barcode Reader to scan Product IDs into Devices Inspected"
+                  onClick={() => openDeviceBarcodeScanner('continuous')}
                 >
-                  <Plus size={15} strokeWidth={2} aria-hidden="true" />
-                  <span>{isCheckpointsMode ? 'Add Check Point' : 'Add Parameter'}</span>
+                  <ScanBarcode size={15} strokeWidth={1.85} aria-hidden="true" />
+                  <span>Barcode Reader</span>
                 </button>
               )}
             </div>
           </div>
 
-          {checks.length === 0 ? (
+          {isVendorVir && virParts.length === 0 ? (
             <div className="iir-empty-rule">
               {canEditInspection
-                ? isCheckpointsMode
-                  ? 'No check points added. Select Add Check Point to begin.'
-                  : 'No inspection parameters added. Select Add Parameter to begin.'
-                : isCheckpointsMode
-                  ? 'No check points recorded.'
-                  : 'No inspection parameters recorded.'}
+                ? 'No parts added. Select Add Part above to enter Part Name, Device Name, and add parameters.'
+                : 'No parts or parameters recorded.'}
             </div>
+          ) : !isVendorVir && checks.length === 0 ? (
+            <div className="iir-empty-rule">
+              {canEditInspection
+                ? isDeviceFir
+                  ? 'Enter No. of Devices above and click Add Devices to record unit Product IDs.'
+                  : isCheckpointsMode
+                    ? 'No check points added. Select Add Check Point to begin.'
+                    : 'No inspection parameters added. Select Add Parameter to begin.'
+                : isDeviceFir
+                  ? 'No inspected devices recorded.'
+                  : isCheckpointsMode
+                    ? 'No check points recorded.'
+                    : 'No inspection parameters recorded.'}
+            </div>
+          ) : isDeviceFir ? (
+            (() => {
+              const deviceTotalPages = Math.max(1, Math.ceil(checks.length / DEVICES_PER_PAGE));
+              const safeDevicePage = Math.min(Math.max(1, devicePage), deviceTotalPages);
+              const deviceStartIdx = (safeDevicePage - 1) * DEVICES_PER_PAGE;
+              const deviceEndIdx = Math.min(checks.length, deviceStartIdx + DEVICES_PER_PAGE);
+              const visibleDeviceEntries = checks
+                .slice(deviceStartIdx, deviceEndIdx)
+                .map((row, localIdx) => ({ row, idx: deviceStartIdx + localIdx }));
+
+              const devicePidErrors = getDeviceProductIdErrors(checks);
+
+              return (
+                <>
+                  <div
+                    className={`iir-param-table is-device-fir ${canEditInspection ? '' : 'is-readonly'
+                      }`.trim()}
+                  >
+                    <div className="iir-param-table-head" aria-hidden="true">
+                      <span>#</span>
+                      <span>Product ID *</span>
+                      <span>Result *</span>
+                      <span>Reason (if Fail)</span>
+                      <span>Remarks</span>
+                      {canEditInspection && <span />}
+                    </div>
+
+                    {visibleDeviceEntries.map(({ row, idx }) => {
+                      const isRowComplete =
+                        getFirstMissingParamField(row, idx, false, false, true) === null;
+                      const isFail = row.result === 'Fail';
+                      const rowPidError = devicePidErrors.get(idx) || '';
+                      const isRowEditing =
+                        canEditInspection &&
+                        (editingParamIdx === idx || !isRowComplete || Boolean(rowPidError));
+                      return (
+                        <div
+                          key={idx}
+                          className={`iir-param-row-wrap ${isRowEditing ? 'is-editing' : ''}`}
+                        >
+                          <div className="iir-param-table-row">
+                            <span className="iir-row-num">{String(idx + 1).padStart(2, '0')}</span>
+
+                            <div className="iir-cell-field">
+                              <label htmlFor={`device-product-id-${idx}`} className="iir-mobile-label">
+                                Product ID *
+                              </label>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                <input
+                                  id={`device-product-id-${idx}`}
+                                  type="text"
+                                  autoComplete="off"
+                                  disabled={!isRowEditing}
+                                  aria-invalid={rowPidError ? 'true' : undefined}
+                                  style={{
+                                    flex: 1,
+                                    minWidth: 0,
+                                    textTransform: 'uppercase',
+                                    ...(rowPidError
+                                      ? { borderColor: '#dc2626', backgroundColor: '#fef2f2' }
+                                      : {}),
+                                  }}
+                                  placeholder={isRowEditing ? 'e.g. QF-SN-001' : '—'}
+                                  value={row.productId ?? row.parameter ?? ''}
+                                  onChange={(e) =>
+                                    updateDeviceField(idx, 'productId', e.target.value)
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === ' ') {
+                                      e.preventDefault();
+                                      return;
+                                    }
+                                    handleEnterAdvance(e);
+                                  }}
+                                />
+                                {canEditInspection && (
+                                  <button
+                                    id={`device-scan-pid-${idx}`}
+                                    type="button"
+                                    className="btn btn-ghost"
+                                    disabled={!isRowEditing}
+                                    title={`Scan barcode / QR into Device #${String(idx + 1).padStart(2, '0')}`}
+                                    aria-label={`Scan barcode for Device #${String(idx + 1).padStart(2, '0')}`}
+                                    style={{
+                                      height: 36,
+                                      width: 36,
+                                      minWidth: 36,
+                                      padding: 0,
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                      flexShrink: 0,
+                                    }}
+                                    onClick={() => openDeviceBarcodeScanner('row', idx)}
+                                  >
+                                    <ScanBarcode size={15} strokeWidth={1.85} aria-hidden="true" />
+                                  </button>
+                                )}
+                              </div>
+                              {rowPidError && (
+                                <div
+                                  role="alert"
+                                  style={{
+                                    fontSize: '0.72rem',
+                                    color: '#dc2626',
+                                    marginTop: 4,
+                                    lineHeight: 1.25,
+                                  }}
+                                >
+                                  {rowPidError}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="iir-cell-field">
+                              <label htmlFor={`device-result-${idx}`} className="iir-mobile-label">
+                                Result *
+                              </label>
+                              <CustomSelect
+                                id={`device-result-${idx}`}
+                                ariaLabel={`Result for device ${idx + 1}`}
+                                disabled={!isRowEditing}
+                                value={row.result || ''}
+                                placeholder="Select result"
+                                options={CHECKPOINT_RESULT_OPTIONS}
+                                advanceOnEnter
+                                onChange={(val) => {
+                                  updateDeviceField(idx, 'result', val);
+                                  if (val === 'Fail') {
+                                    requestAnimationFrame(() => {
+                                      document
+                                        .getElementById(`device-reason-${idx}`)
+                                        ?.focus({ preventScroll: true });
+                                    });
+                                  }
+                                }}
+                              />
+                            </div>
+
+                            <div className="iir-cell-field">
+                              <label htmlFor={`device-reason-${idx}`} className="iir-mobile-label">
+                                Reason (if Fail)
+                              </label>
+                              {isFail ? (
+                                <CustomSelect
+                                  id={`device-reason-${idx}`}
+                                  ariaLabel={`Failure reason for device ${idx + 1}`}
+                                  disabled={!isRowEditing}
+                                  value={row.reason || ''}
+                                  placeholder="Select or type fail reason"
+                                  options={PREDEFINED_DEVICE_FAIL_REASONS}
+                                  allowCustom
+                                  inlineSearch
+                                  advanceOnEnter
+                                  onChange={(val) =>
+                                    updateDeviceField(idx, 'reason', val)
+                                  }
+                                />
+                              ) : (
+                                <input
+                                  id={`device-reason-${idx}`}
+                                  type="text"
+                                  autoComplete="off"
+                                  disabled
+                                  placeholder="Only required if Fail"
+                                  value=""
+                                />
+                              )}
+                            </div>
+
+                            <div className="iir-cell-field">
+                              <label htmlFor={`device-remarks-${idx}`} className="iir-mobile-label">
+                                Remarks
+                              </label>
+                              <input
+                                id={`device-remarks-${idx}`}
+                                type="text"
+                                autoComplete="off"
+                                data-optional="true"
+                                disabled={!isRowEditing}
+                                placeholder={isRowEditing ? 'Notes / remarks (optional)' : '—'}
+                                value={row.remarks ?? ''}
+                                onChange={(e) =>
+                                  updateDeviceField(idx, 'remarks', e.target.value)
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.altKey) return;
+                                  e.preventDefault();
+                                  if (e.shiftKey) {
+                                    focusAdjacentField(e.currentTarget, -1);
+                                    return;
+                                  }
+                                  if (isRowComplete) {
+                                    finishEditingParam(idx);
+                                  }
+                                }}
+                              />
+                            </div>
+
+                            {canEditInspection && (
+                              <div className="iir-param-actions">
+                                {isRowEditing ? (
+                                  <button
+                                    type="button"
+                                    className="iir-param-edit-btn is-done"
+                                    title="Save device row"
+                                    onClick={() => finishEditingParam(idx)}
+                                  >
+                                    <Check size={13} strokeWidth={2.2} aria-hidden="true" />
+                                    <span>Done</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="iir-param-edit-btn"
+                                    title={`Edit device ${idx + 1}`}
+                                    onClick={() => startEditingParam(idx)}
+                                  >
+                                    <Pencil size={13} strokeWidth={1.85} aria-hidden="true" />
+                                    <span>Edit</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="iir-row-remove"
+                                  aria-label={`Remove device ${idx + 1}`}
+                                  onClick={() => removeCheckRow(idx)}
+                                >
+                                  <Trash2 size={14} strokeWidth={1.75} />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {deviceTotalPages > 1 && (
+                    <div className="iir-device-pagination" aria-label="Devices pagination">
+                      <span className="iir-device-page-meta">
+                        Showing {deviceStartIdx + 1}–{deviceEndIdx} of {checks.length} devices · Page{' '}
+                        {safeDevicePage} of {deviceTotalPages}
+                      </span>
+                      <div className="iir-device-page-controls">
+                        <button
+                          type="button"
+                          className="iir-page-btn"
+                          disabled={safeDevicePage <= 1}
+                          onClick={() => setDevicePage(Math.max(1, safeDevicePage - 1))}
+                        >
+                          Prev
+                        </button>
+                        {Array.from({ length: deviceTotalPages }, (_, pIdx) => pIdx + 1).map((pageNum) => (
+                          <button
+                            key={pageNum}
+                            type="button"
+                            className={`iir-page-btn ${safeDevicePage === pageNum ? 'is-active' : ''}`}
+                            onClick={() => setDevicePage(pageNum)}
+                          >
+                            {pageNum}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          className="iir-page-btn"
+                          disabled={safeDevicePage >= deviceTotalPages}
+                          onClick={() => setDevicePage(Math.min(deviceTotalPages, safeDevicePage + 1))}
+                        >
+                          Next
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {canEditInspection && incompleteRowIdx !== -1 && (
+                    <p className="iir-param-helper-note">
+                      Complete{' '}
+                      {getFirstMissingParamField(
+                        checks[incompleteRowIdx],
+                        incompleteRowIdx,
+                        false,
+                        false,
+                        true
+                      )?.label || 'required details'}{' '}
+                      on device row {String(incompleteRowIdx + 1).padStart(2, '0')} before adding another device.
+                    </p>
+                  )}
+                </>
+              );
+            })()
           ) : isCheckpointsMode ? (
             <>
               <div
-                className={`iir-param-table is-checkpoints ${
-                  canEditInspection ? '' : 'is-readonly'
-                }`.trim()}
+                className={`iir-param-table is-checkpoints ${canEditInspection ? '' : 'is-readonly'
+                  }`.trim()}
               >
                 <div className="iir-param-table-head" aria-hidden="true">
                   <span>#</span>
@@ -1896,6 +3404,7 @@ export default function TaskIirPage({
                   <span>Result *</span>
                   <span className="iir-head-center">Passed QTY *</span>
                   <span className="iir-head-center">Rejected QTY</span>
+                  <span>Remarks</span>
                   {canEditInspection && <span />}
                 </div>
 
@@ -1960,8 +3469,8 @@ export default function TaskIirPage({
                             id={`check-result-${idx}`}
                             ariaLabel={`Result for check point ${idx + 1}`}
                             disabled={!isRowEditing}
-                            value={row.result || 'Pass'}
-                            placeholder="Result"
+                            value={row.result || ''}
+                            placeholder="Select result"
                             options={CHECKPOINT_RESULT_OPTIONS}
                             advanceOnEnter
                             onChange={(val) => {
@@ -2013,6 +3522,23 @@ export default function TaskIirPage({
                             value={isNa ? '0' : row.rejectedQty ?? ''}
                             onFocus={(e) => e.currentTarget.select()}
                             onChange={(e) => updateCheckpointField(idx, 'rejectedQty', e.target.value)}
+                            onKeyDown={handleEnterAdvance}
+                          />
+                        </div>
+
+                        <div className="iir-cell-field">
+                          <label htmlFor={`check-remarks-${idx}`} className="iir-mobile-label">
+                            Remarks
+                          </label>
+                          <input
+                            id={`check-remarks-${idx}`}
+                            type="text"
+                            autoComplete="off"
+                            data-optional="true"
+                            disabled={!isRowEditing}
+                            placeholder={isRowEditing ? 'Notes / remarks (optional)' : '—'}
+                            value={row.remarks ?? ''}
+                            onChange={(e) => updateCheckpointField(idx, 'remarks', e.target.value)}
                             onKeyDown={(e) => {
                               if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.altKey) return;
                               e.preventDefault();
@@ -2075,12 +3601,521 @@ export default function TaskIirPage({
                 </p>
               )}
             </>
+          ) : isVendorVir ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              {virParts.map((part, pIdx) => {
+                const partRowEntries = checks
+                  .map((row, idx) => ({ row, idx }))
+                  .filter(({ row }) => row.partKey === part.partKey);
+                const partIncompleteIdx = partRowEntries.findIndex(
+                  ({ row, idx }) => getFirstMissingParamField(row, idx, false) !== null
+                );
+                return (
+                  <div
+                    key={part.partKey}
+                    style={{
+                      border: '1px solid #dbe2ea',
+                      borderRadius: 10,
+                      padding: 14,
+                      background: '#f8fafc',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 12,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        alignItems: 'flex-end',
+                        gap: 12,
+                      }}
+                    >
+                      <span className="tm-cat-pill tm-cat-vendor" style={{ alignSelf: 'center' }}>
+                        Part #{String(pIdx + 1).padStart(2, '0')}
+                      </span>
+
+                      <div className="iir-cell-field" style={{ flex: '1 1 200px' }}>
+                        <label htmlFor={`vir-part-name-${pIdx}`}>Part Name *</label>
+                        <input
+                          id={`vir-part-name-${pIdx}`}
+                          type="text"
+                          autoComplete="off"
+                          disabled={!canEditInspection}
+                          placeholder="e.g. Housing Bracket"
+                          value={part.partName || ''}
+                          onChange={(e) =>
+                            updateVirPartField(part.partKey, 'partName', e.target.value)
+                          }
+                        />
+                      </div>
+
+                      <div className="iir-cell-field" style={{ flex: '1 1 200px' }}>
+                        <label htmlFor={`vir-device-name-${pIdx}`}>Device Name *</label>
+                        <input
+                          id={`vir-device-name-${pIdx}`}
+                          type="text"
+                          autoComplete="off"
+                          disabled={!canEditInspection}
+                          placeholder="e.g. QF-Sensor Pro v3"
+                          value={part.deviceName || ''}
+                          onChange={(e) =>
+                            updateVirPartField(part.partKey, 'deviceName', e.target.value)
+                          }
+                        />
+                      </div>
+
+                      {canEditInspection && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <button
+                            id={`vir-add-param-${pIdx}`}
+                            type="button"
+                            className="btn btn-primary tm-btn-icon"
+                            disabled={partIncompleteIdx !== -1}
+                            title={
+                              partIncompleteIdx !== -1
+                                ? 'Complete the current parameter row first'
+                                : `Add Parameter for ${part.partName || `Part #${pIdx + 1}`}`
+                            }
+                            onClick={() => addParameterForVirPart(part, pIdx)}
+                          >
+                            <Plus size={14} strokeWidth={2} aria-hidden="true" />
+                            <span>Add Parameter</span>
+                          </button>
+
+                          <button
+                            id={`vir-remove-part-${pIdx}`}
+                            type="button"
+                            className="iir-row-remove"
+                            aria-label={`Remove Part ${pIdx + 1}`}
+                            title="Remove this Part and its parameters"
+                            onClick={() => removeVirPart(part.partKey)}
+                          >
+                            <Trash2 size={14} strokeWidth={1.75} />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {partRowEntries.length === 0 ? (
+                      <div className="iir-empty-rule" style={{ background: '#ffffff' }}>
+                        {canEditInspection
+                          ? 'Enter Part Name & Device Name above, then click Add Parameter for this part.'
+                          : 'No parameters added for this part.'}
+                      </div>
+                    ) : (
+                      <div
+                        className={`iir-param-table ${canEditInspection ? '' : 'is-readonly'}`.trim()}
+                        style={{ background: '#ffffff', borderRadius: 8 }}
+                      >
+                        <div className="iir-param-table-head" aria-hidden="true">
+                          <span>#</span>
+                          <span>Check Parameter *</span>
+                          <span>Specification</span>
+                          <span>Tol (-)</span>
+                          <span>Tol (+)</span>
+                          <span className="iir-head-center">Samples *</span>
+                          <span />
+                        </div>
+
+                        {partRowEntries.map(({ row, idx }, localIdx) => {
+                          const rowAnalysis = rowAnalyses[idx];
+                          const isRowComplete = getFirstMissingParamField(row, idx, false) === null;
+                          const isRowEditing =
+                            canEditInspection && (editingParamIdx === idx || !isRowComplete);
+                          const showCalcBar = rowAnalysis.hasLimits;
+                          return (
+                            <div
+                              key={idx}
+                              className={`iir-param-row-wrap ${isRowEditing ? 'is-editing' : ''}`}
+                            >
+                              <div className="iir-param-table-row">
+                                <span className="iir-row-num">
+                                  {String(localIdx + 1).padStart(2, '0')}
+                                </span>
+
+                                <div className="iir-cell-field">
+                                  <label htmlFor={`check-param-${idx}`} className="iir-mobile-label">
+                                    Check Parameter *
+                                  </label>
+                                  <CustomSelect
+                                    id={`check-param-${idx}`}
+                                    ariaLabel={`Parameter ${localIdx + 1}`}
+                                    disabled={!isRowEditing}
+                                    value={row.parameter || ''}
+                                    placeholder="Select parameter"
+                                    options={PREDEFINED_PARAMETERS}
+                                    allowCustom
+                                    inlineSearch
+                                    advanceOnEnter
+                                    onChange={(val) => updateCheckField(idx, 'parameter', val)}
+                                  />
+                                </div>
+
+                                <div className="iir-cell-field">
+                                  <label htmlFor={`check-spec-${idx}`} className="iir-mobile-label">
+                                    Specification
+                                  </label>
+                                  <input
+                                    id={`check-spec-${idx}`}
+                                    type="text"
+                                    autoComplete="off"
+                                    disabled={!isRowEditing}
+                                    placeholder={isRowEditing ? 'Nominal' : '—'}
+                                    value={row.specification}
+                                    onChange={(e) =>
+                                      updateCheckField(idx, 'specification', e.target.value)
+                                    }
+                                    onKeyDown={handleEnterAdvance}
+                                  />
+                                </div>
+
+                                <div className="iir-cell-field">
+                                  <label htmlFor={`check-tol-minus-${idx}`} className="iir-mobile-label">
+                                    Tol (-)
+                                  </label>
+                                  <input
+                                    id={`check-tol-minus-${idx}`}
+                                    type="text"
+                                    autoComplete="off"
+                                    disabled={!isRowEditing}
+                                    placeholder={isRowEditing ? '-0.05' : '—'}
+                                    value={row.toleranceMinus || ''}
+                                    onChange={(e) =>
+                                      updateCheckField(idx, 'toleranceMinus', e.target.value)
+                                    }
+                                    onKeyDown={handleEnterAdvance}
+                                  />
+                                </div>
+
+                                <div className="iir-cell-field">
+                                  <label htmlFor={`check-tol-plus-${idx}`} className="iir-mobile-label">
+                                    Tol (+)
+                                  </label>
+                                  <input
+                                    id={`check-tol-plus-${idx}`}
+                                    type="text"
+                                    autoComplete="off"
+                                    disabled={!isRowEditing}
+                                    placeholder={isRowEditing ? '+0.05' : '—'}
+                                    value={row.tolerancePlus || ''}
+                                    onChange={(e) =>
+                                      updateCheckField(idx, 'tolerancePlus', e.target.value)
+                                    }
+                                    onKeyDown={handleEnterAdvance}
+                                  />
+                                </div>
+
+                                <div className="iir-cell-field iir-cell-sample-count">
+                                  <label htmlFor={`check-samples-${idx}`} className="iir-mobile-label">
+                                    Samples *
+                                  </label>
+                                  <input
+                                    id={`check-samples-${idx}`}
+                                    type="number"
+                                    min="1"
+                                    max={MAX_SAMPLE_COLUMNS}
+                                    autoComplete="off"
+                                    disabled={!isRowEditing}
+                                    placeholder="Qty"
+                                    value={row.sampleCount}
+                                    onChange={(e) => updateCheckField(idx, 'sampleCount', e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.altKey)
+                                        return;
+                                      e.preventDefault();
+                                      if (e.shiftKey) {
+                                        focusAdjacentField(e.currentTarget, -1, {
+                                          skipOptional: true,
+                                        });
+                                        return;
+                                      }
+                                      if (isRowComplete) {
+                                        setEditingParamIdx(null);
+                                        openSampleModal(idx);
+                                      }
+                                    }}
+                                  />
+                                </div>
+
+                                {canEditInspection ? (
+                                  <div className="iir-param-actions">
+                                    {isRowEditing ? (
+                                      <button
+                                        type="button"
+                                        className="iir-param-edit-btn is-done"
+                                        title="Save parameter row"
+                                        onClick={() => finishEditingParam(idx)}
+                                      >
+                                        <Check size={13} strokeWidth={2.2} aria-hidden="true" />
+                                        <span>Done</span>
+                                      </button>
+                                    ) : (
+                                      <>
+                                        <button
+                                          type="button"
+                                          className="iir-param-samples-btn is-compact"
+                                          title={`View / edit ${rowAnalysis.rowSampleCount} sample(s)`}
+                                          onClick={() => openSampleModal(idx)}
+                                        >
+                                          Samples ({rowAnalysis.rowSampleCount})
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="iir-param-edit-btn"
+                                          title={`Edit parameter ${localIdx + 1}`}
+                                          onClick={() => startEditingParam(idx)}
+                                        >
+                                          <Pencil size={13} strokeWidth={1.85} aria-hidden="true" />
+                                          <span>Edit</span>
+                                        </button>
+                                      </>
+                                    )}
+                                    <button
+                                      type="button"
+                                      className="iir-row-remove"
+                                      aria-label={`Remove parameter ${localIdx + 1}`}
+                                      onClick={() => removeCheckRow(idx)}
+                                    >
+                                      <Trash2 size={14} strokeWidth={1.75} />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="iir-param-actions">
+                                    <button
+                                      type="button"
+                                      className="iir-param-samples-btn is-compact"
+                                      title={`View ${rowAnalysis.rowSampleCount} recorded sample(s)`}
+                                      onClick={() => openSampleModal(idx)}
+                                    >
+                                      View Samples ({rowAnalysis.rowSampleCount})
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+
+                              {showCalcBar && (
+                                <div className="iir-param-calc-row">
+                                  <span className="iir-calc-chip is-range">
+                                    Range:{' '}
+                                    <strong>
+                                      {formatCalcNumber(rowAnalysis.minLimit)} –{' '}
+                                      {formatCalcNumber(rowAnalysis.maxLimit)}
+                                      {row.uom ? ` ${row.uom}` : ''}
+                                    </strong>
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Partwise Summary, Disposition & Approved for Dispatch */}
+                    {(() => {
+                      const pSRaw = String(part.sampledQty ?? '').trim();
+                      const pARaw = String(part.acceptedQty ?? '').trim();
+                      const pSNum = pSRaw !== '' ? Number(part.sampledQty) : 0;
+                      const pANum = pARaw !== '' ? Number(part.acceptedQty) : 0;
+                      const pRejNum =
+                        pSRaw !== '' && pARaw !== '' && Number.isFinite(pSNum) && Number.isFinite(pANum)
+                          ? Math.max(0, pSNum - pANum)
+                          : 0;
+                      const pRatePct =
+                        pSRaw !== '' && pSNum > 0 && pARaw !== '' && Number.isFinite(pANum)
+                          ? Math.min(100, Math.max(0, Math.round((pANum / pSNum) * 100)))
+                          : null;
+                      const isPartLocked = Boolean(part.approvedForDispatch);
+                      const isLastPart = pIdx === virParts.length - 1;
+                      return (
+                        <div
+                          style={{
+                            background: '#ffffff',
+                            border: `1px solid ${isPartLocked ? '#bbf7d0' : '#e2e8f0'}`,
+                            borderRadius: 8,
+                            padding: 12,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 10,
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexWrap: 'wrap',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 8,
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <strong style={{ fontSize: '0.86rem' }}>
+                                Part #{String(pIdx + 1).padStart(2, '0')} Summary &amp; Disposition
+                              </strong>
+                              <span
+                                className={`iir-balance-pill ${
+                                  isPartLocked ? 'is-valid' : 'is-warn'
+                                }`}
+                              >
+                                {isPartLocked ? 'Approved for Dispatch' : 'Pending Dispatch'}
+                              </span>
+                            </div>
+
+                            {pRatePct !== null && (
+                              <span className="iir-calc-chip is-pass">
+                                {pANum} acc · {pRejNum} rej · {pRatePct}% pass
+                              </span>
+                            )}
+                          </div>
+
+                          <div
+                            style={{
+                              display: 'grid',
+                              gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                              gap: 10,
+                            }}
+                          >
+                            <div className="iir-cell-field">
+                              <label htmlFor={`vir-part-sampled-${pIdx}`}>Sampled Qty *</label>
+                              <input
+                                id={`vir-part-sampled-${pIdx}`}
+                                type="number"
+                                min="1"
+                                autoComplete="off"
+                                disabled={!canEditInspection || isPartLocked}
+                                placeholder="Sampled qty"
+                                value={part.sampledQty ?? ''}
+                                onChange={(e) =>
+                                  updateVirPartField(part.partKey, 'sampledQty', e.target.value)
+                                }
+                              />
+                            </div>
+
+                            <div className="iir-cell-field">
+                              <label htmlFor={`vir-part-accepted-${pIdx}`}>Accepted Qty *</label>
+                              <input
+                                id={`vir-part-accepted-${pIdx}`}
+                                type="number"
+                                min="0"
+                                max={pSNum > 0 ? pSNum : undefined}
+                                autoComplete="off"
+                                disabled={!canEditInspection || isPartLocked}
+                                placeholder="Accepted qty"
+                                value={part.acceptedQty ?? ''}
+                                onChange={(e) =>
+                                  updateVirPartField(part.partKey, 'acceptedQty', e.target.value)
+                                }
+                              />
+                            </div>
+
+                            <div className="iir-cell-field">
+                              <label htmlFor={`vir-part-rejected-${pIdx}`}>Rejected Qty</label>
+                              <input
+                                id={`vir-part-rejected-${pIdx}`}
+                                type="number"
+                                min="0"
+                                disabled
+                                value={String(pRejNum)}
+                              />
+                            </div>
+
+                            <div className="iir-cell-field">
+                              <label htmlFor={`vir-part-disposition-${pIdx}`}>Disposition *</label>
+                              <CustomSelect
+                                id={`vir-part-disposition-${pIdx}`}
+                                ariaLabel={`Disposition for Part ${pIdx + 1}`}
+                                disabled={!canEditInspection || isPartLocked}
+                                value={part.disposition || ''}
+                                placeholder="Select disposition"
+                                options={DISPOSITION_OPTIONS}
+                                advanceOnEnter
+                                onChange={(val) =>
+                                  updateVirPartField(part.partKey, 'disposition', val)
+                                }
+                              />
+                            </div>
+                          </div>
+
+                          {pRejNum > 0 && (
+                            <div className="iir-cell-field">
+                              <label htmlFor={`vir-part-reason-${pIdx}`}>
+                                Rejection Reason ({pRejNum} pcs) *
+                              </label>
+                              <CustomSelect
+                                id={`vir-part-reason-${pIdx}`}
+                                ariaLabel={`Rejection reason for Part ${pIdx + 1}`}
+                                disabled={!canEditInspection || isPartLocked}
+                                value={part.rejectionReason || ''}
+                                placeholder="Select or type rejection reason"
+                                options={PREDEFINED_REJECTION_REASONS}
+                                allowCustom
+                                inlineSearch
+                                onChange={(val) =>
+                                  updateVirPartField(part.partKey, 'rejectionReason', val)
+                                }
+                              />
+                            </div>
+                          )}
+
+                          {canEditInspection && (
+                            <div
+                              style={{
+                                display: 'flex',
+                                flexWrap: 'wrap',
+                                alignItems: 'center',
+                                justifyContent: 'flex-end',
+                                gap: 8,
+                                paddingTop: 4,
+                              }}
+                            >
+                              {isPartLocked ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost tm-btn-icon"
+                                    onClick={() => unlockVirPartForEdit(part.partKey)}
+                                  >
+                                    <Pencil size={13} strokeWidth={1.85} aria-hidden="true" />
+                                    <span>Edit Part Summary</span>
+                                  </button>
+                                  {isLastPart && (
+                                    <button
+                                      id={`vir-open-next-part-${pIdx}`}
+                                      type="button"
+                                      className="btn btn-primary tm-btn-icon"
+                                      onClick={addVirPart}
+                                    >
+                                      <Plus size={14} strokeWidth={2} aria-hidden="true" />
+                                      <span>Open Next Part</span>
+                                    </button>
+                                  )}
+                                </>
+                              ) : (
+                                <button
+                                  id={`vir-part-dispatch-btn-${pIdx}`}
+                                  type="button"
+                                  className="btn btn-primary tm-btn-icon"
+                                  onClick={() => approveVirPartForDispatch(part.partKey, pIdx)}
+                                >
+                                  <CheckCircle2 size={14} strokeWidth={1.9} aria-hidden="true" />
+                                  <span>Move to Approved for Dispatch</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                );
+              })}
+            </div>
           ) : (
             <>
               <div
-                className={`iir-param-table ${isMechanical ? 'is-mechanical' : ''} ${
-                  canEditInspection ? '' : 'is-readonly'
-                }`.trim()}
+                className={`iir-param-table ${isMechanical ? 'is-mechanical' : ''} ${canEditInspection ? '' : 'is-readonly'
+                  }`.trim()}
               >
                 <div className="iir-param-table-head" aria-hidden="true">
                   <span>#</span>
@@ -2330,7 +4365,7 @@ export default function TaskIirPage({
         </section>
 
         {/* Band 2: Sample Measurements (Dimensional / Variable IIR) */}
-        {!isCheckpointsMode && configuredChecks.length > 0 && (
+        {!isCheckpointsMode && !isDeviceFir && configuredChecks.length > 0 && (
           <section className="iir-band" aria-label="Sample Measurements">
             <div className="iir-band-head">
               <div className="iir-band-title">
@@ -2358,6 +4393,11 @@ export default function TaskIirPage({
                           {String(displayIdx + 1).padStart(2, '0')}
                         </span>
                         <div className="iir-measure-heading">
+                          {isVendorVir && (row.partName || row.deviceName) && (
+                            <span className="tm-cat-pill tm-cat-vendor" style={{ marginRight: 6 }}>
+                              {[row.partName, row.deviceName].filter(Boolean).join(' · ')}
+                            </span>
+                          )}
                           <strong>{row.parameter.trim()}</strong>
                           {targetText && (
                             <button
@@ -2381,9 +4421,8 @@ export default function TaskIirPage({
                           <div className="iir-measure-stats">
                             {analysis.hasLimits && analysis.evaluatedCount > 0 && (
                               <span
-                                className={`iir-stat-fraction ${
-                                  analysis.outOfSpecCount > 0 ? 'is-fail' : 'is-pass'
-                                }`}
+                                className={`iir-stat-fraction ${analysis.outOfSpecCount > 0 ? 'is-fail' : 'is-pass'
+                                  }`}
                               >
                                 {analysis.inSpecCount}/{analysis.evaluatedCount} pass
                               </span>
@@ -2431,13 +4470,12 @@ export default function TaskIirPage({
                         return (
                           <div
                             key={sIdx}
-                            className={`iir-sample-cell ${
-                              evalState.status === 'pass'
-                                ? 'is-sample-pass'
-                                : evalState.status === 'fail'
-                                  ? 'is-sample-fail'
-                                  : ''
-                            }`}
+                            className={`iir-sample-cell ${evalState.status === 'pass'
+                              ? 'is-sample-pass'
+                              : evalState.status === 'fail'
+                                ? 'is-sample-fail'
+                                : ''
+                              }`}
                           >
                             <div className="iir-sample-cell-head">
                               <span className="iir-sample-cell-label">S{sIdx + 1}</span>
@@ -2474,34 +4512,50 @@ export default function TaskIirPage({
             <div className="iir-band-badges">
               {configuredChecks.length > 0 && (
                 <span
-                  className={`iir-balance-pill ${
-                    overallCalc.failParams > 0 ? 'is-fail' : 'is-valid'
-                  }`}
+                  className={`iir-balance-pill ${overallCalc.failParams > 0 ? 'is-fail' : 'is-valid'
+                    }`}
                 >
-                  {isCheckpointsMode
+                  {isDeviceFir
                     ? overallCalc.failParams > 0
-                      ? `${overallCalc.failParams} check point${overallCalc.failParams === 1 ? '' : 's'} failed · ${overallCalc.totalRejectedQty} rejected`
-                      : `${overallCalc.passParams}/${configuredChecks.length} check points pass`
-                    : overallCalc.failParams > 0
-                      ? `${overallCalc.failParams} parameter${overallCalc.failParams === 1 ? '' : 's'} failed${
-                          overallCalc.outOfSpecSamples > 0
-                            ? ` · ${overallCalc.outOfSpecSamples} out of spec`
-                            : ''
+                      ? `${overallCalc.failParams} device${overallCalc.failParams === 1 ? '' : 's'} failed`
+                      : `${overallCalc.passParams}/${configuredChecks.length} devices pass`
+                    : isCheckpointsMode
+                      ? overallCalc.failParams > 0
+                        ? `${overallCalc.failParams} check point${overallCalc.failParams === 1 ? '' : 's'} failed · ${overallCalc.totalRejectedQty} rejected`
+                        : `${overallCalc.passParams}/${configuredChecks.length} check points pass`
+                      : overallCalc.failParams > 0
+                        ? `${overallCalc.failParams} parameter${overallCalc.failParams === 1 ? '' : 's'} failed${overallCalc.outOfSpecSamples > 0
+                          ? ` · ${overallCalc.outOfSpecSamples} out of spec`
+                          : ''
                         }`
-                      : overallCalc.evaluatedSamples > 0
-                        ? `${overallCalc.passParams}/${configuredChecks.length} parameters pass · ${overallCalc.inSpecSamples}/${overallCalc.evaluatedSamples} in spec`
-                        : `${overallCalc.passParams}/${configuredChecks.length} parameters pass`}
+                        : overallCalc.evaluatedSamples > 0
+                          ? `${overallCalc.passParams}/${configuredChecks.length} parameters pass · ${overallCalc.inSpecSamples}/${overallCalc.evaluatedSamples} in spec`
+                          : `${overallCalc.passParams}/${configuredChecks.length} parameters pass`}
                 </span>
               )}
               <span className={`iir-balance-pill ${qtyMatched ? 'is-valid' : 'is-warn'}`}>
-                {hasReceivedLot
-                  ? `${displayInspectorAccepted} acc + ${displayInspectorRejected} rej / ${rawReceivedLot} received`
-                  : `${displayInspectorAccepted} acc + ${displayInspectorRejected} rej / ${sampledNum || 0} sampled`}
+                {isDeviceFir
+                  ? hasReceivedLot
+                    ? `${displayInspectorAccepted} pass + ${displayInspectorRejected} fail / ${rawReceivedLot} received`
+                    : `${displayInspectorAccepted} pass + ${displayInspectorRejected} fail / ${sampledNum || 0} inspected`
+                  : hasReceivedLot
+                    ? `${displayInspectorAccepted} acc + ${displayInspectorRejected} rej / ${rawReceivedLot} received`
+                    : `${displayInspectorAccepted} acc + ${displayInspectorRejected} rej / ${sampledNum || 0} sampled`}
               </span>
-              {condSummary.hasConditionalApproval && (
-                <span className="iir-balance-pill is-valid">
-                  +{condSummary.conditionallyApprovedQty} Conditionally Approved · Total{' '}
-                  {condSummary.finalAcceptedQty} acc
+              {condSummary.hasPostNcrDecision && (
+                <span
+                  className={`iir-balance-pill ${condSummary.hasDrnIssued && !condSummary.hasConditionalApproval
+                    ? 'is-fail'
+                    : 'is-valid'
+                    }`}
+                >
+                  {condSummary.hasConditionalApproval
+                    ? `+${condSummary.conditionallyApprovedQty} Conditionally Approved`
+                    : condSummary.postNcrDisposition || 'Post-NCR Updated'}
+                  {condSummary.hasDrnIssued
+                    ? ` · ${condSummary.rejectedToDrnQty} Rejected (${condSummary.drnNumber || 'DRN'})`
+                    : ''}
+                  {` · Total ${condSummary.finalAcceptedQty} acc`}
                 </span>
               )}
             </div>
@@ -2513,12 +4567,20 @@ export default function TaskIirPage({
               <strong className="iir-summary-value">{receivedQtyLabel}</strong>
             </div>
             <div className="iir-summary-card">
-              <span className="iir-summary-label">Sampled Qty</span>
+              <span className="iir-summary-label">
+                {isDeviceFir ? 'Inspected Quantity' : 'Sampled Qty'}
+              </span>
               <strong className="iir-summary-value">{hasSampledEntry ? sampledNum : '—'}</strong>
             </div>
             <div className="iir-summary-card is-pass">
               <span className="iir-summary-label">
-                {showInspectorBaseline ? 'Inspector Accepted' : 'Accepted Qty'}
+                {isDeviceFir
+                  ? showInspectorBaseline
+                    ? 'Inspector Passed'
+                    : 'Passed Quantity'
+                  : showInspectorBaseline
+                    ? 'Inspector Accepted'
+                    : 'Accepted Qty'}
               </span>
               <strong className="iir-summary-value">
                 {hasAcceptedEntry || showInspectorBaseline ? displayInspectorAccepted : '—'}
@@ -2526,7 +4588,13 @@ export default function TaskIirPage({
             </div>
             <div className={`iir-summary-card ${displayInspectorRejected > 0 ? 'is-fail' : ''}`}>
               <span className="iir-summary-label">
-                {showInspectorBaseline ? 'Inspector Rejected' : 'Rejected Qty'}
+                {isDeviceFir
+                  ? showInspectorBaseline
+                    ? 'Inspector Failed'
+                    : 'Failed Quantity'
+                  : showInspectorBaseline
+                    ? 'Inspector Rejected'
+                    : 'Rejected Qty'}
               </span>
               <strong className="iir-summary-value">
                 {hasAcceptedEntry || showInspectorBaseline ? displayInspectorRejected : '0'}
@@ -2557,15 +4625,25 @@ export default function TaskIirPage({
             </div>
 
             <div className="iir-cell-field">
-              <label htmlFor="iir-sampled">Sampled Qty * (Manual)</label>
+              <label htmlFor="iir-sampled">
+                {isDeviceFir ? 'Inspected Quantity *' : 'Sampled Qty * (Manual)'}
+              </label>
               <input
                 id="iir-sampled"
                 type="number"
                 min="1"
                 max={hasReceivedLot ? rawReceivedLot : undefined}
                 autoComplete="off"
-                disabled={!canEditInspection}
-                placeholder={hasReceivedLot ? `Max ${rawReceivedLot}` : 'Enter sampled qty'}
+                disabled={!canEditInspection || isVendorVir}
+                placeholder={
+                  hasReceivedLot
+                    ? `Max ${rawReceivedLot}`
+                    : isDeviceFir
+                      ? 'Enter inspected qty'
+                      : isVendorVir
+                        ? 'Auto-summed from parts'
+                        : 'Enter sampled qty'
+                }
                 value={sampledQty}
                 onKeyDown={handleEnterAdvance}
                 onChange={(e) => setSampledQty(e.target.value)}
@@ -2574,7 +4652,13 @@ export default function TaskIirPage({
 
             <div className="iir-cell-field">
               <label htmlFor="iir-accepted">
-                {showInspectorBaseline ? 'Inspector Accepted Qty' : 'Accepted Qty * (Manual)'}
+                {isDeviceFir
+                  ? showInspectorBaseline
+                    ? 'Inspector Passed Quantity'
+                    : 'Passed Quantity *'
+                  : showInspectorBaseline
+                    ? 'Inspector Accepted Qty'
+                    : 'Accepted Qty * (Manual)'}
               </label>
               <input
                 id="iir-accepted"
@@ -2582,8 +4666,16 @@ export default function TaskIirPage({
                 min="0"
                 max={hasReceivedLot ? rawReceivedLot : undefined}
                 autoComplete="off"
-                disabled={!canEditInspection}
-                placeholder={hasReceivedLot ? `Out of ${rawReceivedLot}` : 'Enter accepted qty'}
+                disabled={!canEditInspection || isVendorVir}
+                placeholder={
+                  hasReceivedLot
+                    ? `Out of ${rawReceivedLot}`
+                    : isDeviceFir
+                      ? 'Enter passed qty'
+                      : isVendorVir
+                        ? 'Auto-summed from parts'
+                        : 'Enter accepted qty'
+                }
                 value={showInspectorBaseline ? String(displayInspectorAccepted) : acceptedQty}
                 onKeyDown={handleEnterAdvance}
                 onChange={(e) => handleAcceptedQtyChange(e.target.value)}
@@ -2592,9 +4684,13 @@ export default function TaskIirPage({
 
             <div className="iir-cell-field">
               <label htmlFor="iir-rejected">
-                {showInspectorBaseline
-                  ? 'Inspector Rejected Qty'
-                  : `Rejected Qty (${hasReceivedLot ? 'Received − Accepted' : 'Sampled − Accepted'})`}
+                {isDeviceFir
+                  ? showInspectorBaseline
+                    ? 'Inspector Failed Quantity'
+                    : `Failed Quantity (${hasReceivedLot ? 'Received − Passed' : 'Inspected − Passed'})`
+                  : showInspectorBaseline
+                    ? 'Inspector Rejected Qty'
+                    : `Rejected Qty (${hasReceivedLot ? 'Received − Accepted' : 'Sampled − Accepted'})`}
               </label>
               <input
                 id="iir-rejected"
@@ -2613,152 +4709,171 @@ export default function TaskIirPage({
             </div>
 
             <div className="iir-cell-field">
-              <label htmlFor="iir-disposition">Disposition * (Manual)</label>
+              <label htmlFor="iir-disposition">
+                {isDeviceFir ? 'Disposition' : 'Disposition * (Manual)'}
+              </label>
               <CustomSelect
                 id="iir-disposition"
                 ariaLabel="Overall Disposition"
-                disabled={!canEditInspection}
-                value={disposition}
+                disabled={isDeviceFir || isVendorVir || !canEditInspection}
+                value={isDeviceFir ? 'Accepted' : disposition}
                 placeholder="Select disposition"
                 options={
-                  disposition && !DISPOSITION_OPTIONS.includes(disposition)
-                    ? [...DISPOSITION_OPTIONS, disposition]
-                    : DISPOSITION_OPTIONS
+                  isDeviceFir
+                    ? ['Accepted']
+                    : disposition && !DISPOSITION_OPTIONS.includes(disposition)
+                      ? [...DISPOSITION_OPTIONS, disposition]
+                      : DISPOSITION_OPTIONS
                 }
                 advanceOnEnter
-                onChange={(val) => setDisposition(val)}
+                onChange={(val) => {
+                  if (isDeviceFir) return;
+                  setDisposition(val);
+                }}
               />
             </div>
           </div>
 
-          <div className="iir-rejection-panel">
-            <div className="iir-rejection-head">
-              <div className="iir-rejection-title">
-                <h3>Rejection Summary &amp; Reasons</h3>
-                <span className="iir-count-tag">{rejections.length}</span>
-                {displayInspectorRejected > 0 && (
-                  <span
-                    className={`iir-balance-pill ${
-                      itemizedRejectedTotal === displayInspectorRejected ? 'is-valid' : 'is-warn'
-                    }`}
+          {isDeviceFir ? (
+            <div style={{ margin: '6px 0 14px' }}>
+              <span className="iir-balance-pill is-valid">
+                No NCR Required · Manager FIR Review Only
+              </span>
+            </div>
+          ) : isVendorVir ? (
+            <div style={{ margin: '6px 0 14px' }}>
+              <span className="iir-balance-pill is-valid">
+                Partwise Summary &amp; Approved for Dispatch ({virParts.filter((p) => p.approvedForDispatch).length}/{virParts.length} parts ready · No NCR / DRN Required)
+              </span>
+            </div>
+          ) : (
+            <div className="iir-rejection-panel">
+              <div className="iir-rejection-head">
+                <div className="iir-rejection-title">
+                  <h3>Rejection Summary &amp; Reasons</h3>
+                  <span className="iir-count-tag">{rejections.length}</span>
+                  {displayInspectorRejected > 0 && (
+                    <span
+                      className={`iir-balance-pill ${itemizedRejectedTotal === displayInspectorRejected ? 'is-valid' : 'is-warn'
+                        }`}
+                    >
+                      Allocated: {itemizedRejectedTotal} / {displayInspectorRejected} rejected
+                      {!showInspectorBaseline && remainingRejectedToAllocate > 0
+                        ? ` (${remainingRejectedToAllocate} remaining)`
+                        : ''}
+                    </span>
+                  )}
+                  {displayInspectorRejected > 0 && (
+                    <span className="iir-balance-pill is-fail">
+                      {ncrNumber
+                        ? `NCR Linked: ${ncrNumber}`
+                        : 'Auto-creates NCR for QC Manager Review'}
+                    </span>
+                  )}
+                </div>
+
+                {canEditInspection && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost iir-add-rejection-btn"
+                    onClick={addRejectionRow}
                   >
-                    Allocated: {itemizedRejectedTotal} / {displayInspectorRejected} rejected
-                    {!showInspectorBaseline && remainingRejectedToAllocate > 0
-                      ? ` (${remainingRejectedToAllocate} remaining)`
-                      : ''}
-                  </span>
-                )}
-                {displayInspectorRejected > 0 && (
-                  <span className="iir-balance-pill is-fail">
-                    {ncrNumber
-                      ? `NCR Linked: ${ncrNumber}`
-                      : 'Auto-creates NCR for QC Manager Review'}
-                  </span>
+                    <Plus size={14} strokeWidth={2} aria-hidden="true" />
+                    <span>Add Rejection</span>
+                  </button>
                 )}
               </div>
 
-              {canEditInspection && (
-                <button
-                  type="button"
-                  className="btn btn-ghost iir-add-rejection-btn"
-                  onClick={addRejectionRow}
-                >
-                  <Plus size={14} strokeWidth={2} aria-hidden="true" />
-                  <span>Add Rejection</span>
-                </button>
-              )}
-            </div>
+              {hasRejectionRows ? (
+                <div className="iir-rejection-list">
+                  {rejections.map((rej, rIdx) => {
+                    const needsObservedMeasurement = isDimensionalRejectionReason(rej.reason);
+                    return (
+                      <div
+                        key={rIdx}
+                        className={`iir-rejection-row ${needsObservedMeasurement ? 'has-measurement' : ''} ${!canEditInspection ? 'is-readonly' : ''
+                          }`.trim()}
+                      >
+                        <span className="iir-row-num">{String(rIdx + 1).padStart(2, '0')}</span>
 
-            {hasRejectionRows ? (
-              <div className="iir-rejection-list">
-                {rejections.map((rej, rIdx) => {
-                  const needsObservedMeasurement = isDimensionalRejectionReason(rej.reason);
-                  return (
-                    <div
-                      key={rIdx}
-                      className={`iir-rejection-row ${needsObservedMeasurement ? 'has-measurement' : ''} ${
-                        !canEditInspection ? 'is-readonly' : ''
-                      }`.trim()}
-                    >
-                      <span className="iir-row-num">{String(rIdx + 1).padStart(2, '0')}</span>
-
-                      <div className="iir-cell-field">
-                        <label htmlFor={`rejection-qty-${rIdx}`}>Rejected Qty *</label>
-                        <input
-                          id={`rejection-qty-${rIdx}`}
-                          type="number"
-                          min="1"
-                          autoComplete="off"
-                          disabled={!canEditInspection}
-                          placeholder="Qty"
-                          value={rej.qty}
-                          onFocus={(e) => e.currentTarget.select()}
-                          onChange={(e) => updateRejectionRow(rIdx, 'qty', e.target.value)}
-                          onKeyDown={handleEnterAdvance}
-                        />
-                      </div>
-
-                      <div className="iir-cell-field">
-                        <label htmlFor={`rejection-reason-${rIdx}`}>Reason for Rejection *</label>
-                        <CustomSelect
-                          id={`rejection-reason-${rIdx}`}
-                          ariaLabel={`Reason for rejection ${rIdx + 1}`}
-                          disabled={!canEditInspection}
-                          value={rej.reason || ''}
-                          placeholder="Select or type rejection reason"
-                          options={PREDEFINED_REJECTION_REASONS}
-                          allowCustom
-                          inlineSearch
-                          advanceOnEnter
-                          onChange={(val) => updateRejectionRow(rIdx, 'reason', val)}
-                        />
-                      </div>
-
-                      {needsObservedMeasurement && (
                         <div className="iir-cell-field">
-                          <label htmlFor={`rejection-observed-${rIdx}`}>
-                            Observed Measurement *
-                          </label>
+                          <label htmlFor={`rejection-qty-${rIdx}`}>Rejected Qty *</label>
                           <input
-                            id={`rejection-observed-${rIdx}`}
-                            type="text"
+                            id={`rejection-qty-${rIdx}`}
+                            type="number"
+                            min="1"
                             autoComplete="off"
                             disabled={!canEditInspection}
-                            placeholder="e.g. 24.85 mm (Spec 25.0 ± 0.1)"
-                            value={rej.observedMeasurement || ''}
+                            placeholder="Qty"
+                            value={rej.qty}
                             onFocus={(e) => e.currentTarget.select()}
-                            onChange={(e) =>
-                              updateRejectionRow(rIdx, 'observedMeasurement', e.target.value)
-                            }
+                            onChange={(e) => updateRejectionRow(rIdx, 'qty', e.target.value)}
                             onKeyDown={handleEnterAdvance}
                           />
                         </div>
-                      )}
 
-                      {canEditInspection && (
-                        <button
-                          type="button"
-                          className="iir-row-remove iir-rejection-remove"
-                          aria-label={`Remove rejection row ${rIdx + 1}`}
-                          onClick={() => removeRejectionRow(rIdx)}
-                        >
-                          <Trash2 size={14} strokeWidth={1.75} />
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="iir-rejection-empty">
-                {rejectedNum > 0
-                  ? `Enter reasons explaining the ${rejectedNum} rejected units. Click "Add Rejection" to assign quantities and defect reasons.`
-                  : canEditInspection
-                    ? '0 rejected quantities (Accepted Qty matches Received Qty). Submitting routes the accepted IIR to QC Manager review.'
-                    : 'No rejections recorded for this inspection.'}
-              </p>
-            )}
-          </div>
+                        <div className="iir-cell-field">
+                          <label htmlFor={`rejection-reason-${rIdx}`}>Reason for Rejection *</label>
+                          <CustomSelect
+                            id={`rejection-reason-${rIdx}`}
+                            ariaLabel={`Reason for rejection ${rIdx + 1}`}
+                            disabled={!canEditInspection}
+                            value={rej.reason || ''}
+                            placeholder="Select or type rejection reason"
+                            options={PREDEFINED_REJECTION_REASONS}
+                            allowCustom
+                            inlineSearch
+                            advanceOnEnter
+                            onChange={(val) => updateRejectionRow(rIdx, 'reason', val)}
+                          />
+                        </div>
+
+                        {needsObservedMeasurement && (
+                          <div className="iir-cell-field">
+                            <label htmlFor={`rejection-observed-${rIdx}`}>
+                              Observed Measurement *
+                            </label>
+                            <input
+                              id={`rejection-observed-${rIdx}`}
+                              type="text"
+                              autoComplete="off"
+                              disabled={!canEditInspection}
+                              placeholder="e.g. 24.85 mm (Spec 25.0 ± 0.1)"
+                              value={rej.observedMeasurement || ''}
+                              onFocus={(e) => e.currentTarget.select()}
+                              onChange={(e) =>
+                                updateRejectionRow(rIdx, 'observedMeasurement', e.target.value)
+                              }
+                              onKeyDown={handleEnterAdvance}
+                            />
+                          </div>
+                        )}
+
+                        {canEditInspection && (
+                          <button
+                            type="button"
+                            className="iir-row-remove iir-rejection-remove"
+                            aria-label={`Remove rejection row ${rIdx + 1}`}
+                            onClick={() => removeRejectionRow(rIdx)}
+                          >
+                            <Trash2 size={14} strokeWidth={1.75} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="iir-rejection-empty">
+                  {rejectedNum > 0
+                    ? `Enter reasons explaining the ${rejectedNum} rejected units. Click "Add Rejection" to assign quantities and defect reasons.`
+                    : canEditInspection
+                      ? '0 rejected quantities (Accepted Qty matches Received Qty). Submitting routes the accepted IIR to QC Manager review.'
+                      : 'No rejections recorded for this inspection.'}
+                </p>
+              )}
+            </div>
+          )}
 
           <div className="iir-remarks-block">
             <label htmlFor="iir-remarks">Inspector Remarks</label>
@@ -2773,9 +4888,9 @@ export default function TaskIirPage({
           </div>
         </section>
 
-        {/* Post-Inspection Band: QC Manager Conditional Approval (Reflected from NCR) */}
-        {condSummary.hasConditionalApproval && (
-          <section className="iir-band iir-conditional-band" aria-label="QC Manager Conditional Approval">
+        {/* Post-Inspection Band: QC Manager Conditional Approval & Post-NCR Disposition */}
+        {condSummary.hasPostNcrDecision && (
+          <section className="iir-band iir-conditional-band" aria-label="QC Manager Post-NCR Decision">
             <ConditionalApprovalSection
               iirReport={{ ...task?.iirReport, iirNumber: task?.iirNumber }}
               ncr={linkedNcr}
@@ -2800,6 +4915,46 @@ export default function TaskIirPage({
                   </span>
                 )}
               </div>
+              {isDeviceFir && (isInReview || isCompleted || productionOrderNumber) && (
+                <div className="iir-cell-field" style={{ marginBottom: 12 }}>
+                  <label htmlFor="iir-approver-prod-order">
+                    Production Order / Work Order No
+                    {!isCompleted ? ' * (Mandatory to Approve FIR)' : ''}
+                  </label>
+                  <input
+                    id="iir-approver-prod-order"
+                    type="text"
+                    autoComplete="off"
+                    disabled={!canWork || !canApproveThisIir}
+                    placeholder="Enter Production Order / Work Order No before approving FIR (e.g. PO-2026-308)"
+                    value={productionOrderNumber}
+                    onChange={(e) => {
+                      setProductionOrderNumber(e.target.value);
+                      if (formError) setFormError('');
+                    }}
+                  />
+                </div>
+              )}
+              {isSubAssemblyIir && (isInReview || isCompleted || workOrderNumber) && (
+                <div className="iir-cell-field" style={{ marginBottom: 12 }}>
+                  <label htmlFor="iir-approver-work-order">
+                    Production Order / Work Order No
+                    {!isCompleted ? ' * (Mandatory to Approve IIR)' : ''}
+                  </label>
+                  <input
+                    id="iir-approver-work-order"
+                    type="text"
+                    autoComplete="off"
+                    disabled={!canWork || !canApproveThisIir}
+                    placeholder="Enter Production Order / Work Order No (e.g. WO-2026-104)"
+                    value={workOrderNumber}
+                    onChange={(e) => {
+                      setWorkOrderNumber(e.target.value);
+                      if (formError) setFormError('');
+                    }}
+                  />
+                </div>
+              )}
               {isInwardIir && (!hasInitialGrn || isInReview || isCompleted) && (
                 <div className="iir-cell-field" style={{ marginBottom: 12 }}>
                   <label htmlFor="iir-approver-grn">
@@ -2818,6 +4973,23 @@ export default function TaskIirPage({
                       if (formError) setFormError('');
                     }}
                   />
+                  {Number(task?.splitGroup?.total || 0) > 1 && (
+                    <span
+                      style={{
+                        fontSize: '12px',
+                        color: 'var(--text-secondary)',
+                        marginTop: 4,
+                      }}
+                    >
+                      Split Lot ({task.splitGroup.batchId} · Part {task.splitGroup.part}/
+                      {task.splitGroup.total}
+                      {task.splitGroup.totalLotQty
+                        ? ` · Total Lot ${task.splitGroup.totalLotQty} pcs`
+                        : ''}
+                      ): Entering &amp; approving a GRN here updates the same GRN across the total
+                      lot and queues it for final GRN Approval.
+                    </span>
+                  )}
                 </div>
               )}
               <div className="iir-remarks-block">
@@ -2893,7 +5065,13 @@ export default function TaskIirPage({
                       onClick={() => handleAction('review')}
                     >
                       <Send size={15} strokeWidth={1.75} aria-hidden="true" />
-                      <span>{busyAction === 'review' ? 'Submitting...' : 'Send to Review'}</span>
+                      <span>
+                        {busyAction === 'review'
+                          ? 'Submitting...'
+                          : isVendorVir
+                            ? 'Send for Dispatch Approval'
+                            : 'Send to Review'}
+                      </span>
                     </button>
                   )}
 
@@ -2901,16 +5079,28 @@ export default function TaskIirPage({
                     type="button"
                     className="btn btn-primary tm-btn-icon"
                     disabled={Boolean(busyAction)}
-                    title="Approve IIR for Accepted Qty only (Ctrl+Enter)"
+                    title={
+                      isDeviceFir
+                        ? 'Approve & complete Device Inspection FIR (Manager Only) (Ctrl+Enter)'
+                        : isVendorVir
+                          ? 'Approve & complete Vendor-line Inspection VIR (Closed VIR) (Ctrl+Enter)'
+                          : 'Approve IIR for Accepted Qty only (Ctrl+Enter)'
+                    }
                     onClick={() => handleAction('complete')}
                   >
                     <CheckCircle2 size={15} strokeWidth={1.85} aria-hidden="true" />
                     <span>
                       {busyAction === 'complete'
                         ? 'Approving...'
-                        : rejectedNum > 0
-                          ? `Approve IIR (${acceptedNum} Accepted pcs)`
-                          : 'Approve & Complete IIR'}
+                        : isDeviceFir
+                          ? rejectedNum > 0
+                            ? `Approve FIR (${acceptedNum} Passed pcs)`
+                            : 'Approve & Complete FIR'
+                          : isVendorVir
+                            ? 'Approve & Complete VIR'
+                            : rejectedNum > 0
+                              ? `Approve IIR (${acceptedNum} Accepted pcs)`
+                              : 'Approve & Complete IIR'}
                     </span>
                   </button>
                 </>
@@ -2919,16 +5109,26 @@ export default function TaskIirPage({
                   type="button"
                   className="btn btn-primary tm-btn-icon"
                   disabled={Boolean(busyAction)}
-                  title="Submit IIR & any NCR for Assigned Approver Review (Ctrl+Enter)"
+                  title={
+                    isDeviceFir
+                      ? 'Submit FIR for QC Manager review & approval (Ctrl+Enter)'
+                      : isVendorVir
+                        ? 'Submit VIR for Dispatch Approval (Ctrl+Enter)'
+                        : 'Submit IIR & any NCR for Assigned Approver Review (Ctrl+Enter)'
+                  }
                   onClick={() => handleAction('review')}
                 >
                   <Send size={15} strokeWidth={1.85} aria-hidden="true" />
                   <span>
                     {busyAction === 'review'
                       ? 'Submitting for Review...'
-                      : rejectedNum > 0
-                        ? 'Create NCR & Send for Approval'
-                        : 'Submit for Approval'}
+                      : isDeviceFir
+                        ? 'Submit FIR for Manager Review'
+                        : isVendorVir
+                          ? 'Send for Dispatch Approval'
+                          : rejectedNum > 0
+                            ? 'Create NCR & Send for Approval'
+                            : 'Submit for Approval'}
                   </span>
                 </button>
               )}
@@ -2993,9 +5193,8 @@ export default function TaskIirPage({
                     <div className="iir-measure-stats">
                       {modalAnalysis.hasLimits && modalAnalysis.evaluatedCount > 0 && (
                         <span
-                          className={`iir-stat-fraction ${
-                            modalAnalysis.outOfSpecCount > 0 ? 'is-fail' : 'is-pass'
-                          }`}
+                          className={`iir-stat-fraction ${modalAnalysis.outOfSpecCount > 0 ? 'is-fail' : 'is-pass'
+                            }`}
                         >
                           {modalAnalysis.inSpecCount}/{modalAnalysis.evaluatedCount} pass
                         </span>
@@ -3050,9 +5249,8 @@ export default function TaskIirPage({
               </div>
 
               <div
-                className={`iir-samples-strip ${
-                  isModalGridLoading ? 'is-skeleton-loading' : 'is-settled'
-                }`}
+                className={`iir-samples-strip ${isModalGridLoading ? 'is-skeleton-loading' : 'is-settled'
+                  }`}
                 style={{ '--strip-cols': getBalancedStripCols(displaySampleCount) }}
                 aria-busy={isModalGridLoading}
               >
@@ -3081,13 +5279,12 @@ export default function TaskIirPage({
                   return (
                     <div
                       key={sIdx}
-                      className={`iir-sample-cell ${
-                        evalState.status === 'pass'
-                          ? 'is-sample-pass'
-                          : evalState.status === 'fail'
-                            ? 'is-sample-fail'
-                            : ''
-                      }`}
+                      className={`iir-sample-cell ${evalState.status === 'pass'
+                        ? 'is-sample-pass'
+                        : evalState.status === 'fail'
+                          ? 'is-sample-fail'
+                          : ''
+                        }`}
                     >
                       <div className="iir-sample-cell-head">
                         <label htmlFor={`modal-sample-${sIdx}`}>S{sIdx + 1}</label>
@@ -3218,6 +5415,18 @@ export default function TaskIirPage({
           </Modal>
         );
       })()}
+      <BarcodeScannerModal
+        open={Boolean(barcodeScanTarget)}
+        title="Scan Device Product ID Barcode"
+        continuous={barcodeScanTarget?.mode === 'continuous'}
+        targetLabel={
+          barcodeScanTarget
+            ? `Device #${String(barcodeScanTarget.index + 1).padStart(2, '0')} of ${String(checks.length).padStart(2, '0')}`
+            : ''
+        }
+        onClose={() => setBarcodeScanTarget(null)}
+        onDetected={handleBarcodeDetected}
+      />
     </section>
   );
 }

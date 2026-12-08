@@ -3,6 +3,7 @@ import { ClipboardCheck, Clock, FileDown, Search } from 'lucide-react';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
 import { TaskTimelineModal } from './TaskTimelineOverview.jsx';
 import { downloadIirPdfReport } from '../utils/iirPdfReport.js';
+import { getTaskReleaseMeta } from '../utils/releaseLabelHelpers.js';
 
 const IIR_STATUS_FILTERS = ['All', 'To Do', 'In Progress', 'Pending Approval', 'Approved'];
 
@@ -42,7 +43,7 @@ const REGISTER_MODE_META = {
     category: 'Vendor-line Inspection',
     title: 'VIR Register (Vendor-line Inspection)',
     subtitle:
-      'Vendor-line Inspection reports (VIR) across Sample QC, In-Process QC, and Finished Goods QC.',
+      'Vendor-line Inspection reports (VIR) across Development Sample Inspection, First Article Inspection, In-Process QC, and Finished Goods QC.',
     ariaLabel: 'VIR Register',
   },
   all: {
@@ -111,6 +112,8 @@ export default function IirRegisterPanel({
         (d.partName || d.assemblyName || d.deviceModel || '').toLowerCase().includes(term) ||
         (d.partNumber || d.serialNumber || '').toLowerCase().includes(term) ||
         (d.grnNumber || d.poOrGrnNumber || '').toLowerCase().includes(term) ||
+        (d.workOrderNumber || '').toLowerCase().includes(term) ||
+        (d.productionOrderNumber || '').toLowerCase().includes(term) ||
         (rpt.disposition || '').toLowerCase().includes(term) ||
         (linkedNcr?.ncrNumber || rpt.ncrNumber || '').toLowerCase().includes(term) ||
         (linkedNcr?.drnNumber || rpt.drnNumber || '').toLowerCase().includes(term)
@@ -271,16 +274,18 @@ export default function IirRegisterPanel({
 
                 <div className="kb-card-refs-row">
                   {task.iirNumber && <span className="tm-iir-badge">{task.iirNumber}</span>}
-                  {(linkedNcr?.ncrNumber || rpt.ncrNumber) && (
-                    <span className="tm-ncr-badge">
-                      {linkedNcr?.ncrNumber || rpt.ncrNumber}
-                    </span>
-                  )}
-                  {(linkedNcr?.drnNumber || rpt.drnNumber) && (
-                    <span className="tm-drn-badge">
-                      {linkedNcr?.drnNumber || rpt.drnNumber}
-                    </span>
-                  )}
+                  {task.category !== 'Vendor-line Inspection' &&
+                    (linkedNcr?.ncrNumber || rpt.ncrNumber) && (
+                      <span className="tm-ncr-badge">
+                        {linkedNcr?.ncrNumber || rpt.ncrNumber}
+                      </span>
+                    )}
+                  {task.category !== 'Vendor-line Inspection' &&
+                    (linkedNcr?.drnNumber || rpt.drnNumber) && (
+                      <span className="tm-drn-badge">
+                        {linkedNcr?.drnNumber || rpt.drnNumber}
+                      </span>
+                    )}
                   {task.splitGroup?.total > 1 && (
                     <span className="tm-split-badge">
                       Split {task.splitGroup.part}/{task.splitGroup.total}
@@ -291,26 +296,46 @@ export default function IirRegisterPanel({
                 <div className="kb-details-box">
                   <div className="kb-details-grid">
                     <div className="kb-detail-item">
-                      <span className="kb-detail-label">Vendor / Line</span>
+                      <span className="kb-detail-label">
+                        {task.category === 'Device Inspection' ? 'Device Category' : 'Vendor / Line'}
+                      </span>
                       <span className="kb-detail-value">
-                        {d.vendorName || d.supplierName || d.productionLine || '—'}
+                        {task.category === 'Device Inspection'
+                          ? d.deviceCategory || 'New'
+                          : d.vendorName || d.supplierName || d.productionLine || '—'}
                       </span>
                     </div>
                     <div className="kb-detail-item">
-                      <span className="kb-detail-label">Part / GRN</span>
+                      <span className="kb-detail-label">
+                        {task.subCategory === 'Sub - Assembly QC'
+                          ? 'Prod / Work Order'
+                          : task.category === 'Device Inspection'
+                            ? 'Prod Order No'
+                            : 'Part / GRN'}
+                      </span>
                       <span className="kb-detail-value">
-                        {[d.partNumber || d.deviceModel, d.grnNumber || d.poOrGrnNumber]
-                          .filter(Boolean)
-                          .join(' · ') || '—'}
+                        {task.subCategory === 'Sub - Assembly QC'
+                          ? d.workOrderNumber || '—'
+                          : task.category === 'Device Inspection'
+                            ? d.productionOrderNumber || d.deviceModel || '—'
+                            : [d.partNumber || d.deviceModel, d.grnNumber || d.poOrGrnNumber]
+                                .filter(Boolean)
+                                .join(' · ') || '—'}
                       </span>
                     </div>
                     <div className="kb-detail-item">
-                      <span className="kb-detail-label">Accepted / Sampled</span>
+                      <span className="kb-detail-label">
+                        {task.category === 'Device Inspection'
+                          ? 'Passed / Inspected'
+                          : 'Accepted / Sampled'}
+                      </span>
                       <span className="kb-detail-value">
                         {received > 0
                           ? `${accepted} / ${received} pcs`
                           : sampled > 0
-                            ? `${accepted} / ${sampled} sampled`
+                            ? `${accepted} / ${sampled} ${
+                                task.category === 'Device Inspection' ? 'inspected' : 'sampled'
+                              }`
                             : 'Draft'}
                         {Number(rpt.conditionallyApprovedQty || 0) > 0
                           ? ` (+${rpt.conditionallyApprovedQty} cond.)`
@@ -320,7 +345,9 @@ export default function IirRegisterPanel({
                     <div className="kb-detail-item">
                       <span className="kb-detail-label">Disposition</span>
                       <span className="kb-detail-value">
-                        {rpt.disposition || (rejected > 0 ? `${rejected} rejected` : 'Pending')}
+                        {task.category === 'Device Inspection'
+                          ? 'Accepted'
+                          : rpt.disposition || (rejected > 0 ? `${rejected} rejected` : 'Pending')}
                       </span>
                     </div>
                   </div>
@@ -334,9 +361,11 @@ export default function IirRegisterPanel({
                       </span>
                       <span>
                         {grnClosed
-                          ? 'GRN Closed'
+                          ? getTaskReleaseMeta(task).closedLabel
                           : isComplete
-                            ? 'IIR Approved'
+                            ? task.category === 'Device Inspection'
+                              ? 'FIR Approved'
+                              : 'IIR Approved'
                             : isReview
                               ? 'Awaiting Approver'
                               : 'Inspection Active'}
@@ -382,7 +411,13 @@ export default function IirRegisterPanel({
                       <button
                         type="button"
                         className="kb-advance-btn"
-                        title="Download IIR PDF"
+                        title={`Download ${
+                          task.category === 'Device Inspection'
+                            ? 'FIR'
+                            : task.category === 'Vendor-line Inspection'
+                              ? 'VIR'
+                              : 'IIR'
+                        } PDF`}
                         onClick={() => downloadIirPdfReport(task)}
                       >
                         <FileDown size={12} strokeWidth={1.85} aria-hidden="true" />
@@ -393,11 +428,23 @@ export default function IirRegisterPanel({
                         <button
                           type="button"
                           className="kb-advance-btn is-view-iir"
-                          title="Open inspection report workspace"
+                          title={`Open ${
+                            task.category === 'Device Inspection'
+                              ? 'FIR'
+                              : task.category === 'Vendor-line Inspection'
+                                ? 'VIR'
+                                : 'IIR'
+                          } inspection workspace`}
                           onClick={() => onOpenIir(task)}
                         >
                           <ClipboardCheck size={12} strokeWidth={1.85} aria-hidden="true" />
-                          <span>Open IIR</span>
+                          <span>
+                            {task.category === 'Device Inspection'
+                              ? 'Open FIR'
+                              : task.category === 'Vendor-line Inspection'
+                                ? 'Open VIR'
+                                : 'Open IIR'}
+                          </span>
                         </button>
                       )}
                     </div>

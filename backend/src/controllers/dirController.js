@@ -226,7 +226,7 @@ function buildEligibleTaskOption(task) {
   };
 }
 
-function computeTotals(entries = []) {
+function computeTotals(entries = [], rawPlannedWorkedHours = 0) {
   let totalManualWorkedHours = 0;
   let totalActualMinutes = 0;
   let totalQtyInspected = 0;
@@ -241,7 +241,21 @@ function computeTotals(entries = []) {
     totalQtyFailed += Number(row.qtyFailed || 0);
   }
 
+  const plannedWorkedHoursNum = Number(rawPlannedWorkedHours || 0);
+  const plannedWorkedHours =
+    Number.isFinite(plannedWorkedHoursNum) && plannedWorkedHoursNum > 0
+      ? Math.round(plannedWorkedHoursNum * 100) / 100
+      : 0;
+  const plannedWorkedMinutes = Math.round(plannedWorkedHours * 60);
+  const shortageMinutes =
+    plannedWorkedMinutes > 0 ? Math.max(0, plannedWorkedMinutes - totalActualMinutes) : 0;
+  const shortageHours = Math.round((shortageMinutes / 60) * 100) / 100;
+
   return {
+    plannedWorkedHours,
+    plannedWorkedMinutes,
+    shortageMinutes,
+    shortageHours,
     totalManualWorkedHours: Math.round(totalManualWorkedHours * 100) / 100,
     totalActualWorkedHours: Math.round((totalActualMinutes / 60) * 100) / 100,
     totalActualMinutes,
@@ -258,6 +272,7 @@ async function sanitizeDirEntries({
   requireCompleteFields,
   allowLinkedFieldEdit,
   isApprover,
+  isOwner = false,
 }) {
   if (!Array.isArray(rawEntries)) {
     return { error: 'DIR entries must be an array.' };
@@ -338,8 +353,8 @@ async function sanitizeDirEntries({
       entryType = taskDefaults.entryType;
       taskCode = taskDefaults.taskCode;
       refNumber = taskDefaults.refNumber;
-      const canEditLinkedValues = Boolean(allowLinkedFieldEdit || isApprover);
-      linkedLocked = !canEditLinkedValues;
+      const canEditLinkedValues = Boolean(isOwner || allowLinkedFieldEdit);
+      linkedLocked = !isOwner && !allowLinkedFieldEdit;
 
       if (canEditLinkedValues) {
         qcCategory = String(item.qcCategory ?? taskDefaults.qcCategory).trim();
@@ -628,6 +643,7 @@ export async function createDir(req, res, next) {
       requireCompleteFields: action === 'submit',
       allowLinkedFieldEdit: false,
       isApprover,
+      isOwner: true,
     });
     if (entryError) {
       return res.status(400).json({ error: entryError });
@@ -635,7 +651,7 @@ export async function createDir(req, res, next) {
 
     const dirNumber = await generateNextDirNumber(new Date());
     const now = new Date();
-    const totals = computeTotals(entries);
+    const totals = computeTotals(entries, req.body?.plannedWorkedHours ?? 0);
     const submissionDate = action === 'submit' ? getLocalDateKey(now) : '';
 
     const created = await Dir.create({
@@ -705,13 +721,17 @@ export async function updateDir(req, res, next) {
       requireCompleteFields: action === 'submit',
       allowLinkedFieldEdit: Boolean(existing.allowLinkedFieldEdit),
       isApprover,
+      isOwner,
     });
     if (entryError) {
       return res.status(400).json({ error: entryError });
     }
 
     existing.entries = entries;
-    existing.totals = computeTotals(entries);
+    existing.totals = computeTotals(
+      entries,
+      req.body?.plannedWorkedHours ?? existing.totals?.plannedWorkedHours ?? 0
+    );
     if (req.body?.overallRemarks !== undefined) {
       existing.overallRemarks = String(req.body.overallRemarks || '').trim();
     }

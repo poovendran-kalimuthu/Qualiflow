@@ -1,5 +1,12 @@
 import { formatCapaSummary, getSavedCapaActivities } from './capaHelpers.js';
 import { getTaskAssigneesLabel, isTaskAccepted } from './taskAccess.js';
+import { getTaskReleaseMeta } from './releaseLabelHelpers.js';
+
+export function getReportKindLabel(category) {
+  if (category === 'Device Inspection') return 'FIR';
+  if (category === 'Vendor-line Inspection') return 'VIR';
+  return 'IIR';
+}
 
 export function formatTimelineDate(val) {
   if (!val) return '';
@@ -33,6 +40,8 @@ export function getTaskOverview(task, linkedNcr = null) {
   const rpt = task.iirReport || {};
   const hasIir = Boolean(task.iirNumber || task.iirReport);
   const grnClosed = Boolean(linkedNcr ? linkedNcr.grnClosed : rpt.grnClosed);
+  const reportKindLabel = getReportKindLabel(task.category);
+  const releaseMeta = getTaskReleaseMeta(task);
   const receivedQty = Number(d.receivedQty || d.sampleQty || rpt.receivedQty || linkedNcr?.receivedQty || 0);
   const sampledQty = Number(rpt.sampledQty || linkedNcr?.sampledQty || 0);
   const acceptedQty = Number(rpt.acceptedQty || linkedNcr?.acceptedQty || 0);
@@ -60,8 +69,8 @@ export function getTaskOverview(task, linkedNcr = null) {
     tone = 'progress';
     nextOwner = assigneesLabel !== 'Unassigned' ? assigneesLabel : 'Assigned Inspector';
     summary = checksCount > 0
-      ? `${task.iirNumber || 'IIR'} active with ${checksCount} check(s) saved.`
-      : `${task.iirNumber || 'IIR'} started; awaiting inspection results.`;
+      ? `${task.iirNumber || reportKindLabel} active with ${checksCount} check(s) saved.`
+      : `${task.iirNumber || reportKindLabel} started; awaiting inspection results.`;
   } else if (task.status === 'Review') {
     if (linkedNcr && !linkedNcr.grnClosed) {
       if (linkedNcr.status === 'Pending Approval') {
@@ -75,15 +84,20 @@ export function getTaskOverview(task, linkedNcr = null) {
         nextOwner = 'QC Engineer / Manager';
         summary = `${linkedNcr.ncrNumber} open for ${rejectedQty} rejected pcs; CAPA and disposition required.`;
       } else if (linkedNcr.status === 'DRN Issued') {
-        label = 'DRN Issued — Pending GRN Closure';
+        const isDrnConfirmed = linkedNcr.drnStatus === 'Approved';
+        label = isDrnConfirmed
+          ? `DRN Approved — Pending ${releaseMeta.docType} Closure`
+          : 'DRN · Pending Manager Approval';
         tone = 'warn';
         nextOwner = 'QC Manager / Admin';
-        summary = `${linkedNcr.drnNumber || 'DRN'} registered; awaiting GRN closure in Approvals.`;
+        summary = isDrnConfirmed
+          ? `${linkedNcr.drnNumber || 'DRN'} confirmed & approved; awaiting ${releaseMeta.docType} closure in Approvals.`
+          : `${linkedNcr.drnNumber || 'DRN'} issued; awaiting QC Manager verification (Part Name, Part No, Vendor Name & Rejection Reason) in Approvals > 5. DRN Approvals.`;
       } else if (linkedNcr.status === 'Approved') {
-        label = 'NCR Moved to IIR — Pending Approval';
+        label = `NCR Moved to ${reportKindLabel} — Pending Approval`;
         tone = 'review';
         nextOwner = 'QC Manager / Admin';
-        summary = `${linkedNcr.ncrNumber} cleared back to ${task.iirNumber || 'IIR'}; awaiting final IIR & GRN approval.`;
+        summary = `${linkedNcr.ncrNumber} cleared back to ${task.iirNumber || reportKindLabel}; awaiting final ${reportKindLabel} & ${releaseMeta.docType} approval.`;
       } else {
         label = `NCR ${linkedNcr.status}`;
         tone = 'review';
@@ -91,11 +105,11 @@ export function getTaskOverview(task, linkedNcr = null) {
         summary = linkedNcr.managerDecision || `${linkedNcr.ncrNumber} awaiting closure.`;
       }
     } else {
-      label = hasIir ? 'IIR Awaiting Manager Approval' : 'Awaiting Task Approval';
+      label = hasIir ? `${reportKindLabel} Awaiting Manager Approval` : 'Awaiting Task Approval';
       tone = 'review';
-      nextOwner = 'QC Manager / Admin';
+      nextOwner = task.category === 'Device Inspection' ? 'QC Manager Only' : 'QC Manager / Admin';
       summary = hasIir
-        ? `${task.iirNumber || 'IIR'} submitted by ${rpt.inspectorCompletedByName || assigneesLabel}; ready in Approvals > 3. IIR Approvals.`
+        ? `${task.iirNumber || reportKindLabel} submitted by ${rpt.inspectorCompletedByName || assigneesLabel}; ready in Approvals > 3. IIR / FIR Approvals.`
         : 'Submitted for QC Manager review.';
     }
   } else if (task.status === 'Complete') {
@@ -115,19 +129,19 @@ export function getTaskOverview(task, linkedNcr = null) {
           : 'QC Engineer / Manager';
       summary =
         linkedNcr.status === 'Pending Approval'
-          ? `${task.iirNumber || 'IIR'} accepted qty approved; ${linkedNcr.ncrNumber} awaiting Manager approval in Approvals > 4. NCR Approvals.`
-          : `${task.iirNumber || 'IIR'} accepted qty approved; ${linkedNcr.ncrNumber} (${rejectedQty} rejected pcs) open for CAPA & NCR approval.`;
+          ? `${task.iirNumber || reportKindLabel} accepted qty approved; ${linkedNcr.ncrNumber} awaiting Manager approval in Approvals > 4. NCR Approvals.`
+          : `${task.iirNumber || reportKindLabel} accepted qty approved; ${linkedNcr.ncrNumber} (${rejectedQty} rejected pcs) open for CAPA & NCR approval.`;
     } else if (hasIir && !grnClosed) {
-      label = 'IIR Approved — Pending GRN Closure';
+      label = `${reportKindLabel} Approved — ${releaseMeta.awaitingLabel}`;
       tone = 'warn';
       nextOwner = 'QC Manager / Admin';
-      summary = `${task.iirNumber || 'IIR'} approved; waiting for GRN release in Approvals > 2. GRN Approvals.`;
+      summary = `${task.iirNumber || reportKindLabel} approved; waiting for ${releaseMeta.docType} release in Approvals > 2. ${releaseMeta.docType} Approvals.`;
     } else {
-      label = grnClosed ? 'Completed & GRN Closed' : 'Task Completed';
+      label = grnClosed ? `Completed & ${releaseMeta.closedLabel}` : 'Task Completed';
       tone = 'complete';
       nextOwner = 'Closed';
       summary = grnClosed
-        ? `Inspection, disposition, and GRN closure completed.`
+        ? `Inspection, disposition, and ${releaseMeta.docType} closure completed.`
         : `Task completed cleanly.`;
     }
   }
@@ -153,6 +167,7 @@ export function getTaskTimeline(task, linkedNcr = null) {
   const accepted = isTaskAccepted(task);
   const hasIir = Boolean(task.iirNumber || task.iirReport);
   const grnClosed = Boolean(linkedNcr ? linkedNcr.grnClosed : rpt.grnClosed);
+  const reportKindLabel = getReportKindLabel(task.category);
   const assigneesLabel = getTaskAssigneesLabel(task);
   const creatorLabel =
     task.assignedByName || task.assignedBy || task.createdBy || 'System';
@@ -210,9 +225,9 @@ export function getTaskTimeline(task, linkedNcr = null) {
   if (submittedAt || task.status === 'Review' || task.status === 'Complete') {
     events.push({
       id: 'iir-submitted',
-      title: hasIir ? 'IIR Inspection Completed' : 'Submitted for Review',
+      title: hasIir ? `${reportKindLabel} Inspection Completed` : 'Submitted for Review',
       detail: hasIir
-        ? `${rpt.acceptedQty ?? 0} accepted · ${rpt.rejectedQty ?? 0} rejected (${rpt.disposition || 'Recorded'})`
+        ? `${rpt.acceptedQty ?? 0} ${task.category === 'Device Inspection' ? 'passed' : 'accepted'} · ${rpt.rejectedQty ?? 0} ${task.category === 'Device Inspection' ? 'failed' : 'rejected'} (${rpt.disposition || 'Recorded'})`
         : 'Task submitted for review.',
       actor:
         rpt.inspectorCompletedByName ||
@@ -303,11 +318,11 @@ export function getTaskTimeline(task, linkedNcr = null) {
     }
   }
 
-  // 6. IIR Manager Approval
+  // 6. IIR / FIR Manager Approval
   if (task.status === 'Complete') {
     events.push({
       id: 'iir-approved',
-      title: hasIir ? 'IIR Approved' : 'Task Marked Complete',
+      title: hasIir ? `${reportKindLabel} Approved` : 'Task Marked Complete',
       detail: rpt.managerReviewNotes || 'Approved and released.',
       actor:
         rpt.completedByName ||
@@ -320,31 +335,34 @@ export function getTaskTimeline(task, linkedNcr = null) {
   } else if (task.status === 'Review' && (!linkedNcr || linkedNcr.status === 'Approved')) {
     events.push({
       id: 'iir-approved',
-      title: 'Awaiting IIR Approval',
-      detail: 'Ready in Approvals > 3. IIR Approvals.',
-      actor: 'QC Manager / Admin',
+      title: `Awaiting ${reportKindLabel} Approval`,
+      detail: 'Ready in Approvals > 3. IIR / FIR Approvals.',
+      actor: task.category === 'Device Inspection' ? 'QC Manager Only' : 'QC Manager / Admin',
       timestamp: null,
       state: 'current',
     });
   } else if (hasIir) {
     events.push({
       id: 'iir-approved',
-      title: 'IIR Approval',
+      title: `${reportKindLabel} Approval`,
       detail: 'Occurs after inspection is submitted.',
-      actor: 'QC Manager / Admin',
+      actor: task.category === 'Device Inspection' ? 'QC Manager Only' : 'QC Manager / Admin',
       timestamp: null,
       state: 'pending',
     });
   }
 
-  // 7. GRN Closure (for IIR-linked tasks)
+  // 7. GRN / Order Closure (for IIR / FIR-linked tasks)
   if (hasIir) {
+    const releaseMeta = getTaskReleaseMeta(task);
     const grnClosedAt = linkedNcr?.grnClosedAt || rpt.grnClosedAt;
     if (grnClosed) {
       events.push({
         id: 'grn-closed',
-        title: 'GRN Released & Closed',
-        detail: d.grnNumber || d.poOrGrnNumber ? `GRN ${d.grnNumber || d.poOrGrnNumber} closed.` : 'GRN closed.',
+        title: `${releaseMeta.docType} Released & Closed`,
+        detail: releaseMeta.refNumber
+          ? `${releaseMeta.docType} ${releaseMeta.refNumber} closed.`
+          : `${releaseMeta.docType} closed.`,
         actor:
           linkedNcr?.reviewedByName ||
           rpt.reviewedByName ||
@@ -356,8 +374,8 @@ export function getTaskTimeline(task, linkedNcr = null) {
     } else {
       events.push({
         id: 'grn-closed',
-        title: 'GRN Release & Closure',
-        detail: 'Completed in Approvals > 2. GRN Approvals once IIR / NCR clears.',
+        title: `${releaseMeta.docType} Release & Closure`,
+        detail: `Completed in Approvals once ${task.category === 'Device Inspection' ? 'FIR' : 'IIR'} / NCR clears.`,
         actor: 'QC Manager / Admin',
         timestamp: null,
         state: task.status === 'Complete' || linkedNcr?.status === 'DRN Issued' ? 'current' : 'pending',

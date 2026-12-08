@@ -83,6 +83,10 @@ const dirSchema = new mongoose.Schema(
       default: [],
     },
     totals: {
+      plannedWorkedHours: { type: Number, default: 0 },
+      plannedWorkedMinutes: { type: Number, default: 0 },
+      shortageHours: { type: Number, default: 0 },
+      shortageMinutes: { type: Number, default: 0 },
       totalManualWorkedHours: { type: Number, default: 0 },
       totalActualWorkedHours: { type: Number, default: 0 },
       totalActualMinutes: { type: Number, default: 0 },

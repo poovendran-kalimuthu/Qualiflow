@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { IKIN_LOGO_DATA_URI } from './brandLogo.js';
+import { deliverPdfReport } from './pdfPreviewBus.js';
 
 function cleanText(raw = '') {
   return String(raw ?? '')
@@ -240,7 +241,11 @@ export function downloadDirPdfReport(dir) {
   });
 
   const safeRef = cleanText(dir.dirNumber || dir.reportDate || 'DIR').replace(/[\\/:*?"<>|\s]+/g, '_');
-  doc.save(`${safeRef}_Daily_QC_Work_Log.pdf`);
+  deliverPdfReport(
+    doc,
+    `${safeRef}_Daily_QC_Work_Log.pdf`,
+    `Daily QC Work Log — ${cleanText(dir.dirNumber || dir.reportDate || 'DIR')}`
+  );
 }
 
 export function downloadConsolidatedDirPdfReport(consolidated, filters = {}) {
@@ -345,8 +350,10 @@ export function downloadConsolidatedDirPdfReport(consolidated, filters = {}) {
     headStyles: { fillColor: [226, 232, 240], textColor: [15, 23, 42], fontStyle: 'bold', lineColor: [51, 65, 85], lineWidth: 0.25 },
   });
 
-  doc.save(
-    `Consolidated_QC_Work_Log_${consolidated.fromDate}_to_${consolidated.toDate}.pdf`
+  deliverPdfReport(
+    doc,
+    `Consolidated_QC_Work_Log_${consolidated.fromDate}_to_${consolidated.toDate}.pdf`,
+    `Consolidated QC Work Log (${consolidated.fromDate} to ${consolidated.toDate})`
   );
 }
 

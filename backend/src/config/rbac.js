@@ -4,6 +4,8 @@ export const ROLES = [
   'QC Engineer',
   'QC Engineer Vendor Line',
   'QC Inspector',
+  'Customer Support Manager (CSM)',
+  'Current Product Support Manager (CPSM)',
 ];
 
 export const EDITABLE_ROLES = [
@@ -11,6 +13,13 @@ export const EDITABLE_ROLES = [
   'QC Engineer',
   'QC Engineer Vendor Line',
   'QC Inspector',
+  'Customer Support Manager (CSM)',
+  'Current Product Support Manager (CPSM)',
+];
+
+export const COMPLAINTS_ONLY_ROLES = [
+  'Customer Support Manager (CSM)',
+  'Current Product Support Manager (CPSM)',
 ];
 
 export const PRIMARY_ADMIN_EMAIL = 'poovendranhari@gmail.com';
@@ -73,7 +82,29 @@ export const PERMISSION_CATALOG = [
     label: 'Lot Traceability',
     description: 'View end-to-end Traceability chain and export CSV reports',
   },
+  {
+    resource: 'complaints',
+    action: 'access',
+    label: 'Field Complaints Access',
+    description: 'Register, inspect, update, and manage Field Complaints',
+  },
 ];
+
+const COMPLAINTS_ONLY_PERM = {
+  users: { view: false, manage: false },
+  tasks: {
+    view: false,
+    create: false,
+    update: false,
+    allowedStatuses: [],
+    delete: false,
+  },
+  ncrs: { work: false },
+  approvals: { view: false, approve: false },
+  traceability: { view: false },
+  complaints: { access: true },
+  rbac: { view: false, manage: false },
+};
 
 export const DEFAULT_ROLE_PERMISSIONS = {
   Administration: {
@@ -88,6 +119,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     ncrs: { work: true },
     approvals: { view: true, approve: true },
     traceability: { view: true },
+    complaints: { access: true },
     rbac: { view: true, manage: true },
   },
   'QC Manager': {
@@ -102,6 +134,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     ncrs: { work: true },
     approvals: { view: true, approve: true },
     traceability: { view: true },
+    complaints: { access: true },
     rbac: { view: false, manage: false },
   },
   'QC Engineer': {
@@ -116,6 +149,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     ncrs: { work: true },
     approvals: { view: false, approve: false },
     traceability: { view: false },
+    complaints: { access: true },
     rbac: { view: false, manage: false },
   },
   'QC Engineer Vendor Line': {
@@ -130,6 +164,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     ncrs: { work: true },
     approvals: { view: false, approve: false },
     traceability: { view: false },
+    complaints: { access: true },
     rbac: { view: false, manage: false },
   },
   'QC Inspector': {
@@ -144,8 +179,11 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     ncrs: { work: false },
     approvals: { view: false, approve: false },
     traceability: { view: false },
+    complaints: { access: true },
     rbac: { view: false, manage: false },
   },
+  'Customer Support Manager (CSM)': { ...COMPLAINTS_ONLY_PERM },
+  'Current Product Support Manager (CPSM)': { ...COMPLAINTS_ONLY_PERM },
 };
 
 function cloneRolePerm(base, override = {}) {
@@ -176,6 +214,9 @@ function cloneRolePerm(base, override = {}) {
     },
     traceability: {
       view: Boolean(override?.traceability?.view ?? base.traceability.view),
+    },
+    complaints: {
+      access: Boolean(override?.complaints?.access ?? base.complaints?.access ?? true),
     },
     rbac: {
       view: Boolean(base.rbac?.view),

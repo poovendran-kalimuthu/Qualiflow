@@ -3,6 +3,7 @@ import autoTable from 'jspdf-autotable';
 import { IKIN_LOGO_DATA_URI } from './brandLogo.js';
 import { getSavedCapaActivities } from './capaHelpers.js';
 import { getConditionalApprovalSummary } from './conditionalApprovalHelpers.js';
+import { deliverPdfReport } from './pdfPreviewBus.js';
 
 const PAGE_W = 210;
 const PAGE_H = 297;
@@ -608,11 +609,11 @@ function drawRejectionsTable(doc, startY, rejections, emptyText) {
     body:
       Array.isArray(rejections) && rejections.length > 0
         ? rejections.map((r, idx) => [
-            String(idx + 1).padStart(2, '0'),
-            `${r.qty ?? 0} pcs`,
-            pdfText(r.reason || '-'),
-            pdfText(r.observedMeasurement || '-'),
-          ])
+          String(idx + 1).padStart(2, '0'),
+          `${r.qty ?? 0} pcs`,
+          pdfText(r.reason || '-'),
+          pdfText(r.observedMeasurement || '-'),
+        ])
         : [['-', '-', emptyText, '-']],
     headStyles: RULED_HEAD_STYLE,
     styles: RULED_BODY_STYLE,
@@ -645,39 +646,39 @@ function drawCapaTable(doc, startY, record) {
     body:
       activities.length > 0
         ? activities.map((item, idx) =>
-            hasLinks
-              ? [
-                  String(idx + 1).padStart(2, '0'),
-                  pdfText(item.rejectionReason || 'General'),
-                  pdfText(item.rootCause || '-'),
-                  pdfText(item.correctiveAction || '-'),
-                  pdfText(item.preventiveAction || '-'),
-                ]
-              : [
-                  String(idx + 1).padStart(2, '0'),
-                  pdfText(item.rootCause || '-'),
-                  pdfText(item.correctiveAction || '-'),
-                  pdfText(item.preventiveAction || '-'),
-                ]
-          )
+          hasLinks
+            ? [
+              String(idx + 1).padStart(2, '0'),
+              pdfText(item.rejectionReason || 'General'),
+              pdfText(item.rootCause || '-'),
+              pdfText(item.correctiveAction || '-'),
+              pdfText(item.preventiveAction || '-'),
+            ]
+            : [
+              String(idx + 1).padStart(2, '0'),
+              pdfText(item.rootCause || '-'),
+              pdfText(item.correctiveAction || '-'),
+              pdfText(item.preventiveAction || '-'),
+            ]
+        )
         : [hasLinks ? ['-', '-', '-', '-', '-'] : ['-', '-', '-', '-']],
     headStyles: RULED_HEAD_STYLE,
     styles: RULED_BODY_STYLE,
     bodyStyles: { minCellHeight: 11.5 },
     columnStyles: hasLinks
       ? {
-          0: { cellWidth: 10, halign: 'center', textColor: COLORS.slate700, fontStyle: 'bold' },
-          1: { cellWidth: 36 },
-          2: { cellWidth: 46 },
-          3: { cellWidth: 48 },
-          4: { cellWidth: 46 },
-        }
+        0: { cellWidth: 10, halign: 'center', textColor: COLORS.slate700, fontStyle: 'bold' },
+        1: { cellWidth: 36 },
+        2: { cellWidth: 46 },
+        3: { cellWidth: 48 },
+        4: { cellWidth: 46 },
+      }
       : {
-          0: { cellWidth: 10, halign: 'center', textColor: COLORS.slate700, fontStyle: 'bold' },
-          1: { cellWidth: 58 },
-          2: { cellWidth: 60 },
-          3: { cellWidth: 58 },
-        },
+        0: { cellWidth: 10, halign: 'center', textColor: COLORS.slate700, fontStyle: 'bold' },
+        1: { cellWidth: 58 },
+        2: { cellWidth: 60 },
+        3: { cellWidth: 58 },
+      },
   });
   return (doc.lastAutoTable?.finalY || startY) + 3;
 }
@@ -758,7 +759,7 @@ function drawConditionalApprovalSection(doc, startY, condSummary, sectionNumberL
   return y;
 }
 
-export function downloadIirPdfReport(task, overrides = null) {
+export function downloadIirPdfReport(task, overrides = null, options = {}) {
   if (!task) return;
   const savedReport = task.iirReport || {};
   const details = task.details || {};
@@ -769,7 +770,10 @@ export function downloadIirPdfReport(task, overrides = null) {
   const sampledQty = Number(overrides?.sampledQty ?? savedReport.sampledQty ?? 0);
   const acceptedQty = Number(overrides?.acceptedQty ?? savedReport.acceptedQty ?? 0);
   const rejectedQty = Number(overrides?.rejectedQty ?? savedReport.rejectedQty ?? 0);
-  const disposition = overrides?.disposition ?? savedReport.disposition ?? 'Accepted';
+  const disposition =
+    task.category === 'Device Inspection'
+      ? 'Accepted'
+      : overrides?.disposition ?? savedReport.disposition ?? 'Accepted';
   const ncrNumber = overrides?.ncrNumber ?? savedReport.ncrNumber ?? '';
   const rejections = overrides?.rejections ?? savedReport.rejections ?? [];
   const remarks = overrides?.remarks ?? savedReport.remarks ?? '';
@@ -823,6 +827,9 @@ export function downloadIirPdfReport(task, overrides = null) {
     ['Inspection Date', formatShortDate(inspectionDate)],
     ['Category', task.category || '-'],
     ['Sub-Category', task.subCategory || '-'],
+    ...(task.category === 'Device Inspection'
+      ? [['Device Category', details.deviceCategory || 'New']]
+      : []),
     [
       'Material / Device',
       details.partName || details.assemblyName || details.deviceModel || task.title || '-',
@@ -832,43 +839,165 @@ export function downloadIirPdfReport(task, overrides = null) {
       details.partNumber || details.serialNumber || details.inspectionDescription || '-',
     ],
     ['Vendor / Supplier', details.vendorName || details.supplierName || '-'],
-    ['GRN / PO / Lot', details.grnNumber || details.poOrGrnNumber || details.lotNumber || '-'],
+    [
+      task.subCategory === 'Sub - Assembly QC'
+        ? 'Prod / Work Order'
+        : task.category === 'Device Inspection'
+          ? 'Production Order No'
+          : 'GRN / PO / Lot',
+      task.subCategory === 'Sub - Assembly QC'
+        ? details.workOrderNumber || '-'
+        : task.category === 'Device Inspection'
+          ? details.productionOrderNumber || details.workOrderNumber || '-'
+          : details.grnNumber || details.poOrGrnNumber || details.lotNumber || '-',
+    ],
     ['Assigned Inspector', task.assignedTo || '-'],
     ['Linked NCR / DRN', [ncrNumber, savedReport.drnNumber].filter(Boolean).join(' | ') || 'None'],
   ]);
 
-  y = drawSectionBanner(doc, y, '02.', 'Sampling & Lot Quantity Verification');
-  y = drawQuantityRuledStrip(doc, y, [
-    { label: 'Received Qty', value: receivedQty || '-', tone: 'neutral' },
-    { label: 'Sampled Qty', value: sampledQty || 0, tone: 'neutral' },
-    { label: `Accepted (${docCode})`, value: acceptedQty, tone: 'pass' },
-    { label: 'Rejected (NCR)', value: rejectedQty, tone: rejectedQty > 0 ? 'fail' : 'neutral' },
-    {
-      label: 'Acceptance Rate',
-      value: acceptanceRate,
-      tone: rejectedQty > 0 ? 'warn' : 'pass',
-    },
-  ]);
+  const isDeviceFir = task.category === 'Device Inspection';
+  y = drawSectionBanner(
+    doc,
+    y,
+    '02.',
+    isDeviceFir ? 'Device Quantity Verification' : 'Sampling & Lot Quantity Verification'
+  );
+  y = drawQuantityRuledStrip(
+    doc,
+    y,
+    isDeviceFir
+      ? [
+        { label: 'Received Qty', value: receivedQty || '-', tone: 'neutral' },
+        { label: 'Inspected Quantity', value: sampledQty || 0, tone: 'neutral' },
+        { label: 'Passed Quantity', value: acceptedQty, tone: 'pass' },
+        {
+          label: 'Failed Quantity',
+          value: rejectedQty,
+          tone: rejectedQty > 0 ? 'fail' : 'neutral',
+        },
+        {
+          label: 'Acceptance Rate',
+          value: acceptanceRate,
+          tone: rejectedQty > 0 ? 'warn' : 'pass',
+        },
+      ]
+      : [
+        { label: 'Received Qty', value: receivedQty || '-', tone: 'neutral' },
+        { label: 'Sampled Qty', value: sampledQty || 0, tone: 'neutral' },
+        { label: `Accepted (${docCode})`, value: acceptedQty, tone: 'pass' },
+        {
+          label: 'Rejected (NCR)',
+          value: rejectedQty,
+          tone: rejectedQty > 0 ? 'fail' : 'neutral',
+        },
+        {
+          label: 'Acceptance Rate',
+          value: acceptanceRate,
+          tone: rejectedQty > 0 ? 'warn' : 'pass',
+        },
+      ]
+  );
 
-  const validChecks = checks.filter((c) => String(c?.parameter || '').trim());
+  const isVendorVir = task.category === 'Vendor-line Inspection';
+  if (isVendorVir && Array.isArray(savedReport.virParts) && savedReport.virParts.length > 0) {
+    y = doc.lastAutoTable ? doc.lastAutoTable.finalY + 6 : y;
+    y = drawSectionBanner(doc, y, '02B.', 'Partwise Summary, Disposition & Dispatch Status');
+    autoTable(doc, {
+      startY: y,
+      margin: { left: MARGIN, right: MARGIN, bottom: 18 },
+      tableWidth: CONTENT_W,
+      theme: 'grid',
+      showHead: 'everyPage',
+      head: [['Sl.', 'Part Name', 'Device Name', 'Sampled', 'Accepted', 'Rejected', 'Disposition', 'Dispatch Status']],
+      body: savedReport.virParts.map((part, pIdx) => [
+        String(pIdx + 1).padStart(2, '0'),
+        pdfText(part.partName || '-'),
+        pdfText(part.deviceName || '-'),
+        String(part.sampledQty ?? 0),
+        String(part.acceptedQty ?? 0),
+        String(part.rejectedQty ?? 0),
+        pdfText(
+          part.rejectedQty > 0 && part.rejectionReason
+            ? `${part.disposition || '-'} (${part.rejectionReason})`
+            : part.disposition || '-'
+        ),
+        part.approvedForDispatch ? 'Approved for Dispatch' : 'Pending',
+      ]),
+      headStyles: RULED_HEAD_STYLE,
+      styles: { ...RULED_BODY_STYLE, fontSize: 7.6 },
+      alternateRowStyles: { fillColor: COLORS.surface },
+    });
+    y = doc.lastAutoTable.finalY + 6;
+  }
+
+  const validChecks = checks.filter((c) =>
+    String(c?.productId || c?.parameter || '').trim()
+  );
   const isCheckpointsMode =
-    CHECKPOINT_SUBCATEGORIES.includes(task.subCategory) ||
-    (validChecks.length > 0 &&
-      validChecks.some((c) => Number(c?.testedQty) > 0) &&
-      !validChecks.some(
-        (c) => Array.isArray(c?.samples) && c.samples.some((s) => String(s || '').trim())
-      ));
+    !isDeviceFir &&
+    (CHECKPOINT_SUBCATEGORIES.includes(task.subCategory) ||
+      (validChecks.length > 0 &&
+        validChecks.some((c) => Number(c?.testedQty) > 0) &&
+        !validChecks.some(
+          (c) => Array.isArray(c?.samples) && c.samples.some((s) => String(s || '').trim())
+        )));
 
   y = drawSectionBanner(
     doc,
     y,
     '03.',
-    isCheckpointsMode
-      ? `Check Points & Quantity Verification (${disposition})`
-      : `Inspection Parameters & Measurements (${disposition})`
+    isDeviceFir
+      ? `Devices Inspected & Unit Verification (${disposition})`
+      : isCheckpointsMode
+        ? `Check Points & Quantity Verification (${disposition})`
+        : `Inspection Parameters & Measurements (${disposition})`
   );
 
-  if (isCheckpointsMode) {
+  if (isDeviceFir) {
+    const deviceRows = validChecks.map((row, idx) => [
+      String(idx + 1).padStart(2, '0'),
+      pdfText(row.productId || row.parameter || '-'),
+      pdfText(row.result || 'Pass').toUpperCase(),
+      pdfText(row.result === 'Fail' ? row.reason || '-' : '-'),
+      pdfText(row.remarks || '-'),
+    ]);
+
+    autoTable(doc, {
+      startY: y,
+      margin: { left: MARGIN, right: MARGIN, bottom: 18 },
+      tableWidth: CONTENT_W,
+      theme: 'grid',
+      showHead: 'everyPage',
+      head: [['Sl.', 'Product ID', 'Result', 'Reason (if Fail)', 'Remarks']],
+      body:
+        deviceRows.length > 0
+          ? deviceRows
+          : [['-', 'No inspected devices recorded.', '-', '-', '-']],
+      headStyles: RULED_HEAD_STYLE,
+      styles: RULED_BODY_STYLE,
+      alternateRowStyles: { fillColor: COLORS.surface },
+      columnStyles: {
+        0: { cellWidth: 9, halign: 'center', fontStyle: 'bold', textColor: COLORS.slate700 },
+        1: { cellWidth: 46, fontStyle: 'bold' },
+        2: { cellWidth: 20, halign: 'center', fontStyle: 'bold', valign: 'middle' },
+        3: { cellWidth: 58 },
+        4: { cellWidth: 53 },
+      },
+      didParseCell(data) {
+        if (data.section !== 'body') return;
+        if (data.column.index === 2) {
+          const res = String(data.cell.raw || '').toLowerCase();
+          if (res === 'pass') {
+            data.cell.styles.fillColor = COLORS.passBg;
+            data.cell.styles.textColor = COLORS.passText;
+          } else if (res === 'fail') {
+            data.cell.styles.fillColor = COLORS.failBg;
+            data.cell.styles.textColor = COLORS.failText;
+          }
+        }
+      },
+    });
+  } else if (isCheckpointsMode) {
     const checkpointRows = validChecks.map((row, idx) => {
       const isNa = (row.result || 'Pass') === 'N/A';
       return [
@@ -878,6 +1007,7 @@ export function downloadIirPdfReport(task, overrides = null) {
         pdfText(row.result || 'Pass').toUpperCase(),
         isNa ? '-' : String(Number(row.passedQty || 0)),
         isNa ? '-' : String(Number(row.rejectedQty || 0)),
+        pdfText(row.remarks || '-'),
       ];
     });
 
@@ -887,21 +1017,22 @@ export function downloadIirPdfReport(task, overrides = null) {
       tableWidth: CONTENT_W,
       theme: 'grid',
       showHead: 'everyPage',
-      head: [['Sl.', 'Check Points', 'Tested QTY', 'Result', 'Passed QTY', 'Rejected QTY']],
+      head: [['Sl.', 'Check Points', 'Tested QTY', 'Result', 'Passed QTY', 'Rejected QTY', 'Remarks']],
       body:
         checkpointRows.length > 0
           ? checkpointRows
-          : [['-', 'No check points recorded.', '-', '-', '-', '-']],
+          : [['-', 'No check points recorded.', '-', '-', '-', '-', '-']],
       headStyles: RULED_HEAD_STYLE,
       styles: RULED_BODY_STYLE,
       alternateRowStyles: { fillColor: COLORS.surface },
       columnStyles: {
-        0: { cellWidth: 10, halign: 'center', fontStyle: 'bold', textColor: COLORS.slate700 },
-        1: { cellWidth: 84, fontStyle: 'bold' },
-        2: { cellWidth: 24, halign: 'right' },
-        3: { cellWidth: 20, halign: 'center', fontStyle: 'bold', valign: 'middle' },
-        4: { cellWidth: 24, halign: 'right' },
-        5: { cellWidth: 24, halign: 'right' },
+        0: { cellWidth: 9, halign: 'center', fontStyle: 'bold', textColor: COLORS.slate700 },
+        1: { cellWidth: 58, fontStyle: 'bold' },
+        2: { cellWidth: 19, halign: 'right' },
+        3: { cellWidth: 17, halign: 'center', fontStyle: 'bold', valign: 'middle' },
+        4: { cellWidth: 19, halign: 'right' },
+        5: { cellWidth: 19, halign: 'right' },
+        6: { cellWidth: 45 },
       },
       didParseCell(data) {
         if (data.section !== 'body') return;
@@ -927,9 +1058,13 @@ export function downloadIirPdfReport(task, overrides = null) {
   } else {
     const paramRows = validChecks.map((row, idx) => {
       const calc = computeRowSummary(row, savedReport.sampleCount || 1);
+      const partLabel =
+        row.partName || row.deviceName
+          ? `[${[row.partName, row.deviceName].filter(Boolean).join(' · ')}] `
+          : '';
       return [
         String(idx + 1).padStart(2, '0'),
-        pdfText(row.parameter),
+        pdfText(`${partLabel}${row.parameter}`),
         calc.specBlock,
         pdfText(row.instrument || '-'),
         calc.readingsText,
@@ -981,7 +1116,7 @@ export function downloadIirPdfReport(task, overrides = null) {
   y = (doc.lastAutoTable?.finalY || y) + 3;
 
   let nextSection = 4;
-  if (Array.isArray(rejections) && rejections.length > 0) {
+  if (!isDeviceFir && Array.isArray(rejections) && rejections.length > 0) {
     y = drawSectionBanner(
       doc,
       y,
@@ -1008,9 +1143,9 @@ export function downloadIirPdfReport(task, overrides = null) {
     'QC Manager Review & Disposition Notes',
     remarks || 'None',
     managerReviewNotes ||
-      (task.status === 'Complete'
-        ? 'Approved without additional comments.'
-        : 'Awaiting QC Manager review.')
+    (task.status === 'Complete'
+      ? 'Approved without additional comments.'
+      : 'Awaiting QC Manager review.')
   );
 
   const inspectorName =
@@ -1045,10 +1180,15 @@ export function downloadIirPdfReport(task, overrides = null) {
   const refKey = pdfText(task.iirNumber || task.taskCode || `${docCode}_Draft`);
   addPageFooters(doc, `${docCode} Reference: ${refKey}`);
   const safeFileName = refKey.replace(/[\\/:*?"<>|\s]+/g, '_');
-  doc.save(`${safeFileName}_${docCode}_Report.pdf`);
+  deliverPdfReport(
+    doc,
+    `${safeFileName}_${docCode}_Report.pdf`,
+    `${docCode} Report — ${refKey}`,
+    options
+  );
 }
 
-export function downloadNcrPdfReport(ncr) {
+export function downloadNcrPdfReport(ncr, options = {}) {
   if (!ncr) return;
 
   const isClosed =
@@ -1085,7 +1225,14 @@ export function downloadNcrPdfReport(ncr) {
     ['Part / Assembly', ncr.partName || '-'],
     ['Part / Serial #', ncr.partNumber || '-'],
     ['Vendor / Supplier', ncr.vendorName || '-'],
-    ['GRN / Lot', ncr.grnNumber || '-'],
+    [
+      ncr.subCategory === 'Sub - Assembly QC'
+        ? 'Prod / Work Order'
+        : ncr.category === 'Device Inspection'
+          ? 'Production Order No'
+          : 'GRN / Lot',
+      ncr.grnNumber || '-',
+    ],
     ['DRN / Deviation', ncr.drnNumber || ncr.deviationRef || '-'],
     ['GRN Status', ncr.grnClosed ? 'Closed' : 'Open (In Review)'],
   ]);
@@ -1128,7 +1275,7 @@ export function downloadNcrPdfReport(ncr) {
     'QC Manager Decision & Disposition Notes',
     ncr.remarks || 'None',
     [ncr.managerDecision, ncr.managerNotes].filter(Boolean).join(' - ') ||
-      'Awaiting QC Manager decision.'
+    'Awaiting QC Manager decision.'
   );
 
   drawSignatureGrid(
@@ -1151,23 +1298,33 @@ export function downloadNcrPdfReport(ncr) {
   const ncrKey = pdfText(ncr.ncrNumber || 'NCR_Report');
   addPageFooters(doc, `NCR Reference: ${ncrKey}`);
   const safeFileName = ncrKey.replace(/[\\/:*?"<>|\s]+/g, '_');
-  doc.save(`${safeFileName}_NCR_Report.pdf`);
+  deliverPdfReport(
+    doc,
+    `${safeFileName}_NCR_Report.pdf`,
+    `NCR Report — ${ncrKey}`,
+    options
+  );
 }
 
-export function downloadDrnPdfReport(drn) {
+export function downloadDrnPdfReport(drn, options = {}) {
   if (!drn) return;
   const drnRef = drn.drnNumber || drn.ncrNumber || 'DRN_Report';
   const doc = createReportDoc();
 
+  const isDrnApproved = drn.drnStatus === 'Approved' || Boolean(drn.grnClosed);
   let y = drawControlledQmsHeader(doc, {
     bannerTitle: 'Discrepant / Rejection Note (DRN)',
     titleLine: (drn.title || 'Material Rejection Note').replace(/^NCR\s*[—-]\s*/i, 'DRN - '),
     subTitleLine: `Linked NCR: ${drn.ncrNumber || '-'}  |  Linked Inspection: ${drn.iirNumber || '-'}  |  Task: ${drn.taskCode || '-'}`,
     formatNo: 'QMS-DRN',
     docRef: drnRef,
-    reportDate: drn.grnClosedAt || drn.reviewedAt || drn.createdAt,
-    statusText: drn.grnClosed ? 'DRN Issued | Closed' : 'DRN Issued',
-    statusTone: 'fail',
+    reportDate: drn.grnClosedAt || drn.drnApprovedAt || drn.reviewedAt || drn.createdAt,
+    statusText: isDrnApproved
+      ? drn.grnClosed
+        ? 'DRN Approved | GRN Closed'
+        : 'DRN Approved'
+      : 'DRN Pending Manager Approval',
+    statusTone: isDrnApproved ? 'pass' : 'warn',
   });
 
   y = drawSectionBanner(doc, y, '01.', 'Rejection Note Metadata & Traceability');
@@ -1179,7 +1336,14 @@ export function downloadDrnPdfReport(drn) {
     ['Part / Assembly', drn.partName || '-'],
     ['Part / Serial #', drn.partNumber || '-'],
     ['Vendor / Supplier', drn.vendorName || '-'],
-    ['GRN / Lot', drn.grnNumber || '-'],
+    [
+      drn.subCategory === 'Sub - Assembly QC'
+        ? 'Prod / Work Order'
+        : drn.category === 'Device Inspection'
+          ? 'Production Order No'
+          : 'GRN / Lot',
+      drn.grnNumber || '-',
+    ],
     ['Linked Inspection', drn.iirNumber || '-'],
     ['GRN Status', drn.grnClosed ? 'Closed' : 'Open'],
   ]);
@@ -1198,14 +1362,19 @@ export function downloadDrnPdfReport(drn) {
   y = drawSectionBanner(doc, y, '04.', 'CAPA (Corrective & Preventive Action)');
   y = drawCapaTable(doc, y, drn);
 
+  const drnConfirmationSummary = drn.drnApprovalConfirmation?.confirmedAt
+    ? `Confirmed by ${drn.drnApprovalConfirmation.confirmedByName || drn.drnApprovedByName || 'QC Manager'}: Part=${drn.drnApprovalConfirmation.partName}, Part No=${drn.drnApprovalConfirmation.partNumber}, Vendor=${drn.drnApprovalConfirmation.vendorName}, Reason=${drn.drnApprovalConfirmation.rejectionReason}`
+    : '';
   y = drawSectionBanner(doc, y, '05.', 'Remarks, Authorization & Sign-Off');
   y = drawTwoColumnNotesTable(
     doc,
     y,
     'Inspector Remarks',
-    'QC Manager DRN Authorization Notes',
+    'QC Manager DRN Authorization & Verification',
     drn.remarks || 'None',
-    [drn.managerDecision, drn.managerNotes].filter(Boolean).join(' - ') || 'DRN Issued'
+    [drnConfirmationSummary, drn.managerDecision, drn.managerNotes]
+      .filter(Boolean)
+      .join(' - ') || 'DRN Pending QC Manager Approval'
   );
 
   drawSignatureGrid(
@@ -1218,15 +1387,24 @@ export function downloadDrnPdfReport(drn) {
       time: formatDateTime(drn.createdAt),
     },
     {
-      role: 'DRN Issued & GRN Closed By (QC Manager)',
-      name: drn.reviewedByName || 'QC Manager',
-      signLabel: drn.grnClosed ? 'DRN Issued & GRN Closed' : 'DRN Issued',
-      time: formatDateTime(drn.grnClosedAt || drn.reviewedAt),
+      role: 'DRN Approved & Confirmed By (QC Manager)',
+      name: drn.drnApprovedByName || drn.reviewedByName || 'Pending QC Manager',
+      signLabel: isDrnApproved
+        ? drn.grnClosed
+          ? 'DRN Approved & GRN Closed'
+          : 'DRN Confirmed & Approved'
+        : 'Pending QC Manager Approval',
+      time: formatDateTime(drn.drnApprovedAt || drn.grnClosedAt || drn.reviewedAt),
     }
   );
 
   const key = pdfText(drnRef);
   addPageFooters(doc, `DRN Reference: ${key}`);
   const safeFileName = key.replace(/[\\/:*?"<>|\s]+/g, '_');
-  doc.save(`${safeFileName}_DRN_Report.pdf`);
+  deliverPdfReport(
+    doc,
+    `${safeFileName}_DRN_Report.pdf`,
+    `DRN Report — ${key}`,
+    options
+  );
 }

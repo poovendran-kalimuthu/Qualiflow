@@ -2,25 +2,42 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getEventsStreamUrl, getStoredToken, qmsApi, setStoredToken } from './api/client.js';
 import { buildAppUrl, getPageTitle, parseAppRoute } from './utils/router.js';
 import { canApproveSubmittedIir } from './utils/taskAccess.js';
+import {
+  getTaskReleaseMeta,
+  isOrderOrGrnRegisterTask,
+} from './utils/releaseLabelHelpers.js';
 import { subscribeToast } from './utils/toastBus.js';
 import LoginScreen from './components/LoginScreen.jsx';
 import PasswordModal from './components/PasswordModal.jsx';
 import ConfirmModal from './components/ConfirmModal.jsx';
 import ToastStack from './components/ToastStack.jsx';
+import PdfPreviewModal from './components/PdfPreviewModal.jsx';
 import Navbar from './components/Navbar.jsx';
 import Sidebar from './components/Sidebar.jsx';
+import DashboardPanel from './components/DashboardPanel.jsx';
+import NotFoundPage from './components/NotFoundPage.jsx';
+import UnauthorizedPage from './components/UnauthorizedPage.jsx';
 import TasksPanel from './components/TasksPanel.jsx';
 import TaskIirPage from './components/TaskIirPage.jsx';
 import ApprovalsPanel from './components/ApprovalsPanel.jsx';
 import TraceabilityPanel from './components/TraceabilityPanel.jsx';
+import ReportsPanel from './components/ReportsPanel.jsx';
 import NcrPanel from './components/NcrPanel.jsx';
 import DrnPanel from './components/DrnPanel.jsx';
 import NcrReviewPage from './components/NcrReviewPage.jsx';
 import IirRegisterPanel from './components/IirRegisterPanel.jsx';
 import GrnRegisterPanel from './components/GrnRegisterPanel.jsx';
+import DispatchRegisterPanel from './components/DispatchRegisterPanel.jsx';
 import DirPanel from './components/DirPanel.jsx';
+import SupportPanel from './components/SupportPanel.jsx';
+import ComplaintsPanel from './components/ComplaintsPanel.jsx';
+import ComplaintRegisterPage from './components/ComplaintRegisterPage.jsx';
+import ComplaintDetailPage from './components/ComplaintDetailPage.jsx';
+import AnnouncementsPanel from './components/AnnouncementsPanel.jsx';
+import AnnouncementBlockingModal from './components/AnnouncementBlockingModal.jsx';
 import UsersPanel from './components/UsersPanel.jsx';
 import RbacMatrixPanel from './components/RbacMatrixPanel.jsx';
+import AdminFlushPanel from './components/AdminFlushPanel.jsx';
 import {
   DefaultLoader,
   ProfileSkeletonCards,
@@ -56,7 +73,7 @@ export default function App() {
 
   const [activeSection, setActiveSection] = useState(
     initialRoute.current.section === 'default' || initialRoute.current.section === 'login'
-      ? 'tasks'
+      ? 'dashboard'
       : initialRoute.current.section
   );
   const [selectedTaskCategory, setSelectedTaskCategory] = useState(
@@ -64,6 +81,9 @@ export default function App() {
   );
   const [selectedTaskId, setSelectedTaskId] = useState(initialRoute.current.taskId || '');
   const [selectedNcrId, setSelectedNcrId] = useState(initialRoute.current.ncrId || '');
+  const [selectedComplaintId, setSelectedComplaintId] = useState(
+    initialRoute.current.complaintId || ''
+  );
   const [userFilterRole, setUserFilterRole] = useState(initialRoute.current.userRole);
   const [userPage, setUserPage] = useState(initialRoute.current.userPage);
 
@@ -71,6 +91,10 @@ export default function App() {
   const [tasks, setTasks] = useState([]);
   const [ncrs, setNcrs] = useState([]);
   const [dirs, setDirs] = useState([]);
+  const [supportTickets, setSupportTickets] = useState([]);
+  const [complaints, setComplaints] = useState([]);
+  const [complaintProducts, setComplaintProducts] = useState([]);
+  const [announcements, setAnnouncements] = useState([]);
   const [users, setUsers] = useState([]);
   const [assignees, setAssignees] = useState([]);
   const [rbacConfig, setRbacConfig] = useState(null);
@@ -85,14 +109,21 @@ export default function App() {
   const lastMutationAtRef = useRef(0);
   const silentSyncInFlightRef = useRef(false);
   const silentSyncTimerRef = useRef(null);
+  const appFrameRef = useRef(null);
 
   const userId = user?.id || '';
   const canViewUsers = Boolean(user?.permissions?.users?.view);
   const canManageUsers = Boolean(user?.permissions?.users?.manage);
+  const isAdministration = user?.role === 'Administration';
   const canManageRbac = Boolean(
     user?.permissions?.rbac?.manage || user?.permissions?.rbac?.view
   );
   const canCreateTasks = Boolean(user?.permissions?.tasks?.create);
+  const isComplaintsOnly =
+    ['Customer Support Manager (CSM)', 'Current Product Support Manager (CPSM)'].includes(
+      user?.role
+    ) || user?.permissions?.tasks?.view === false;
+  const canViewTasks = Boolean(user?.permissions?.tasks?.view ?? !isComplaintsOnly);
 
   const dismissToast = useCallback((id) => {
     const timer = timersRef.current.get(id);
@@ -130,18 +161,35 @@ export default function App() {
     const canRbacRole = Boolean(
       authedUser?.permissions?.rbac?.manage || authedUser?.permissions?.rbac?.view
     );
+    const canApproveRole = Boolean(
+      authedUser?.permissions?.approvals?.approve ??
+        ['QC Manager', 'Administration'].includes(authedUser?.role)
+    );
+    const canTraceRole = Boolean(
+      authedUser?.permissions?.traceability?.view ?? canApproveRole
+    );
     const intended = intendedRouteRef.current;
     intendedRouteRef.current = null;
 
+    const complaintsOnlyRole =
+      ['Customer Support Manager (CSM)', 'Current Product Support Manager (CPSM)'].includes(
+        authedUser?.role
+      ) || authedUser?.permissions?.tasks?.view === false;
+    const allowedComplaintSections = ['complaints', 'complaint-register', 'complaint-detail'];
+
     if (intended && intended.section !== 'login' && intended.section !== 'default') {
-      const allowedSection =
-        (!canViewUsersRole && intended.section === 'users') ||
-        (!canRbacRole && intended.section === 'rbac')
-          ? 'tasks'
-          : intended.section;
+      const denied = complaintsOnlyRole
+        ? !allowedComplaintSections.includes(intended.section) &&
+          !['not-found', 'unauthorized'].includes(intended.section)
+        : (!canViewUsersRole && intended.section === 'users') ||
+          (!canRbacRole && intended.section === 'rbac') ||
+          (authedUser?.role !== 'Administration' && intended.section === 'db-flush') ||
+          (!canTraceRole && intended.section === 'traceability');
       return {
-        section: allowedSection,
+        section: denied ? 'unauthorized' : intended.section,
         taskId: intended.taskId || '',
+        ncrId: intended.ncrId || '',
+        complaintId: intended.complaintId || '',
         taskCategory: intended.taskCategory || '',
         userRole: intended.userRole || '',
         userPage: intended.userPage || 1,
@@ -149,8 +197,10 @@ export default function App() {
     }
 
     return {
-      section: canViewUsersRole ? 'users' : 'tasks',
+      section: complaintsOnlyRole ? 'complaints' : 'dashboard',
       taskId: '',
+      ncrId: '',
+      complaintId: '',
       taskCategory: '',
       userRole: '',
       userPage: 1,
@@ -185,25 +235,52 @@ export default function App() {
         let tasksRes = null;
         let ncrsRes = null;
         let dirsRes = null;
+        let supportRes = null;
+        let complaintsRes = null;
+        let complaintProductsRes = null;
+        let announcementsRes = null;
         let usersRes = null;
         let assigneesRes = null;
         let rbacRes = null;
         let meRes = null;
         if (healthRes.database === 'connected') {
-          const taskReq = qmsApi.listTasks();
-          const ncrReq = qmsApi.listNcrs().catch(() => ({ data: [] }));
-          const dirReq = qmsApi.listDirs().catch(() => ({ data: [] }));
+          const taskReq = canViewTasks
+            ? qmsApi.listTasks()
+            : Promise.resolve({ data: [] });
+          const ncrReq = canViewTasks
+            ? qmsApi.listNcrs().catch(() => ({ data: [] }))
+            : Promise.resolve({ data: [] });
+          const dirReq = canViewTasks
+            ? qmsApi.listDirs().catch(() => ({ data: [] }))
+            : Promise.resolve({ data: [] });
+          const supportReq = canViewTasks
+            ? qmsApi.listSupportTickets().catch(() => ({ data: [] }))
+            : Promise.resolve({ data: [] });
+          const complaintsReq = qmsApi.listComplaints().catch(() => ({ data: [] }));
+          const complaintProductsReq = qmsApi
+            .listComplaintProducts()
+            .catch(() => ({ data: [] }));
+          const announcementsReq = canViewTasks
+            ? qmsApi.listAnnouncements().catch(() => ({ data: [] }))
+            : Promise.resolve({ data: [] });
           const meReq = qmsApi.getMe().catch(() => null);
-          const peopleReq = canViewUsers
-            ? qmsApi.listUsers()
-            : canCreateTasks
-              ? qmsApi.listAssignees()
-              : Promise.resolve(null);
+          const peopleReq =
+            !canViewTasks
+              ? Promise.resolve(null)
+              : canViewUsers
+                ? qmsApi.listUsers()
+                : canCreateTasks
+                  ? qmsApi.listAssignees()
+                  : Promise.resolve(null);
           const rbacReq = canManageRbac ? qmsApi.getRbac().catch(() => null) : Promise.resolve(null);
-          const [tRes, nRes, dRes, pRes, rRes, mRes] = await Promise.all([
+          const [tRes, nRes, dRes, sRes, cRes, cpRes, aRes, pRes, rRes, mRes] = await Promise.all([
             taskReq,
             ncrReq,
             dirReq,
+            supportReq,
+            complaintsReq,
+            complaintProductsReq,
+            announcementsReq,
             peopleReq,
             rbacReq,
             meReq,
@@ -211,6 +288,10 @@ export default function App() {
           tasksRes = tRes;
           ncrsRes = nRes;
           dirsRes = dRes;
+          supportRes = sRes;
+          complaintsRes = cRes;
+          complaintProductsRes = cpRes;
+          announcementsRes = aRes;
           rbacRes = rRes;
           meRes = mRes;
           if (canViewUsers) {
@@ -248,6 +329,18 @@ export default function App() {
         }
         if (dirsRes) {
           setDirs(dirsRes.data || []);
+        }
+        if (supportRes) {
+          setSupportTickets(supportRes.data || []);
+        }
+        if (complaintsRes) {
+          setComplaints(complaintsRes.data || []);
+        }
+        if (complaintProductsRes) {
+          setComplaintProducts(complaintProductsRes.data || []);
+        }
+        if (announcementsRes) {
+          setAnnouncements(announcementsRes.data || []);
         }
         if (usersRes) {
           setUsers(usersRes.data || []);
@@ -388,15 +481,21 @@ export default function App() {
 
   const syncRouteState = useCallback(
     (nextState, { replace = false } = {}) => {
+      const allowedComplaintSections = ['complaints', 'complaint-register', 'complaint-detail'];
       const targetSection =
-        !canManageUsers && (nextState.section === 'users' || nextState.section === 'rbac')
-          ? 'tasks'
+        (isComplaintsOnly &&
+          !allowedComplaintSections.includes(nextState.section) &&
+          !['not-found', 'unauthorized'].includes(nextState.section)) ||
+        (!canManageUsers && (nextState.section === 'users' || nextState.section === 'rbac')) ||
+        (!isAdministration && nextState.section === 'db-flush')
+          ? 'unauthorized'
           : nextState.section;
 
       const resolved = {
         section: targetSection,
         taskId: nextState.taskId ?? '',
         ncrId: nextState.ncrId ?? '',
+        complaintId: nextState.complaintId ?? '',
         taskCategory: nextState.taskCategory ?? '',
         userRole: nextState.userRole ?? '',
         userPage: nextState.userPage ?? 1,
@@ -408,11 +507,14 @@ export default function App() {
         (resolved.section === 'tasks' && resolved.taskCategory !== selectedTaskCategory) ||
         (resolved.section === 'task-iir' && resolved.taskId !== selectedTaskId) ||
         ((resolved.section === 'ncr-review' || resolved.section === 'drn-review') &&
-          resolved.ncrId !== selectedNcrId);
+          resolved.ncrId !== selectedNcrId) ||
+        (resolved.section === 'complaint-detail' &&
+          resolved.complaintId !== selectedComplaintId);
 
       setActiveSection(resolved.section);
       setSelectedTaskId(resolved.taskId);
       setSelectedNcrId(resolved.ncrId);
+      setSelectedComplaintId(resolved.complaintId);
       setSelectedTaskCategory(resolved.taskCategory);
       setUserFilterRole(resolved.userRole);
       setUserPage(resolved.userPage);
@@ -433,17 +535,20 @@ export default function App() {
         userId &&
         resolved.section !== 'task-iir' &&
         resolved.section !== 'ncr-review' &&
-        resolved.section !== 'drn-review'
+        resolved.section !== 'drn-review' &&
+        resolved.section !== 'complaint-detail'
       ) {
         loadWorkspace(false, { minimumMs: 500 });
       }
     },
     [
       canManageUsers,
+      isAdministration,
       activeSection,
       selectedTaskCategory,
       selectedTaskId,
       selectedNcrId,
+      selectedComplaintId,
       userId,
       loadWorkspace,
     ]
@@ -473,17 +578,24 @@ export default function App() {
 
       let nextSection = parsed.section;
       if (nextSection === 'default' || nextSection === 'login') {
-        nextSection = canViewUsers ? 'users' : 'tasks';
+        nextSection = isComplaintsOnly ? 'complaints' : 'dashboard';
       }
       if (
+        (isComplaintsOnly &&
+          !['complaints', 'complaint-register', 'complaint-detail', 'not-found', 'unauthorized'].includes(
+            nextSection
+          )) ||
         (!canViewUsers && nextSection === 'users') ||
-        (!canManageRbac && nextSection === 'rbac')
+        (!canManageRbac && nextSection === 'rbac') ||
+        (!isAdministration && nextSection === 'db-flush')
       ) {
-        nextSection = 'tasks';
+        nextSection = 'unauthorized';
       }
 
       setActiveSection(nextSection);
       setSelectedTaskId(parsed.taskId || '');
+      setSelectedNcrId(parsed.ncrId || '');
+      setSelectedComplaintId(parsed.complaintId || '');
       setSelectedTaskCategory(parsed.taskCategory);
       setUserFilterRole(parsed.userRole);
       setUserPage(parsed.userPage);
@@ -493,12 +605,16 @@ export default function App() {
 
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [user, canViewUsers, canManageRbac, loadWorkspace]);
+  }, [user, canViewUsers, canManageRbac, isAdministration, loadWorkspace]);
 
-  // Keep /login URL when unauthenticated after initial auth check
+  // Keep /login URL when unauthenticated after initial auth check (preserve explicit 404/401s)
   useEffect(() => {
     if (authChecking) return;
     if (!user) {
+      if (activeSection === 'not-found' || activeSection === 'unauthorized') {
+        document.title = getPageTitle(activeSection);
+        return;
+      }
       if (window.location.pathname !== '/login') {
         window.history.replaceState({ section: 'login' }, '', '/login');
       }
@@ -533,11 +649,17 @@ export default function App() {
           const landing = resolveLandingRoute(authedUser);
           setActiveSection(landing.section);
           setSelectedTaskId(landing.taskId || '');
+          setSelectedNcrId(landing.ncrId || '');
+          setSelectedComplaintId(landing.complaintId || '');
           setSelectedTaskCategory(landing.taskCategory);
           setUserFilterRole(landing.userRole);
           setUserPage(landing.userPage);
           const landingUrl = buildAppUrl(landing);
-          if (`${window.location.pathname}${window.location.search}` !== landingUrl) {
+          if (
+            landing.section !== 'not-found' &&
+            landing.section !== 'unauthorized' &&
+            `${window.location.pathname}${window.location.search}` !== landingUrl
+          ) {
             window.history.replaceState(landing, '', landingUrl);
           }
           document.title = getPageTitle(landing.section, landing.taskCategory);
@@ -576,6 +698,8 @@ export default function App() {
       const landing = resolveLandingRoute(authedUser);
       setActiveSection(landing.section);
       setSelectedTaskId(landing.taskId || '');
+      setSelectedNcrId(landing.ncrId || '');
+      setSelectedComplaintId(landing.complaintId || '');
       setSelectedTaskCategory(landing.taskCategory);
       setUserFilterRole(landing.userRole);
       setUserPage(landing.userPage);
@@ -707,6 +831,36 @@ export default function App() {
     }
   }
 
+  const hookUserEmail = String(user?.email || '').trim().toLowerCase();
+  const hookPendingAnnouncements = user
+    ? announcements.filter((ann) => {
+        if (!ann?.active) return false;
+        const targets =
+          Array.isArray(ann.targetRoles) && ann.targetRoles.length > 0 ? ann.targetRoles : ['All'];
+        if (!targets.includes('All') && !targets.includes(user?.role)) return false;
+        return !(
+          Array.isArray(ann.acknowledgements) &&
+          ann.acknowledgements.some(
+            (a) => String(a.userEmail || '').trim().toLowerCase() === hookUserEmail
+          )
+        );
+      })
+    : [];
+  const hookHasBlockingAnnouncement =
+    !authChecking && Boolean(user) && !loading && hookPendingAnnouncements.length > 0;
+
+  useEffect(() => {
+    const el = appFrameRef.current;
+    if (!el) return;
+    if (hookHasBlockingAnnouncement) {
+      el.setAttribute('inert', '');
+      el.inert = true;
+    } else {
+      el.removeAttribute('inert');
+      el.inert = false;
+    }
+  }, [hookHasBlockingAnnouncement]);
+
   if (authChecking) {
     return (
       <DefaultLoader
@@ -717,9 +871,48 @@ export default function App() {
   }
 
   if (!user) {
+    if (activeSection === 'unauthorized') {
+      return (
+        <>
+          <ToastStack toasts={toasts} onDismiss={dismissToast} />
+          <PdfPreviewModal />
+          <div className="notfound-standalone">
+            <UnauthorizedPage
+              missingPath={window.location.pathname}
+              isAuthenticated={false}
+              onGoHome={() => {
+                setActiveSection('login');
+                window.history.replaceState({ section: 'login' }, '', '/login');
+              }}
+              onGoBack={() => window.history.back()}
+            />
+          </div>
+        </>
+      );
+    }
+    if (activeSection === 'not-found') {
+      return (
+        <>
+          <ToastStack toasts={toasts} onDismiss={dismissToast} />
+          <PdfPreviewModal />
+          <div className="notfound-standalone">
+            <NotFoundPage
+              missingPath={window.location.pathname}
+              isAuthenticated={false}
+              onGoHome={() => {
+                setActiveSection('login');
+                window.history.replaceState({ section: 'login' }, '', '/login');
+              }}
+              onGoBack={() => window.history.back()}
+            />
+          </div>
+        </>
+      );
+    }
     return (
       <>
         <ToastStack toasts={toasts} onDismiss={dismissToast} />
+      <PdfPreviewModal />
         <LoginScreen
           authConfig={authConfig}
           error={error}
@@ -746,6 +939,9 @@ export default function App() {
   const drnCount = ncrs.filter(
     (item) => Boolean(item.drnNumber) || item.status === 'DRN Issued'
   ).length;
+  const drnPendingCount = ncrs.filter(
+    (item) => (Boolean(item.drnNumber) || item.status === 'DRN Issued') && !item.grnClosed
+  ).length;
   const isInspectionRecord = (item) =>
     Boolean(item.iirNumber) ||
     Boolean(
@@ -755,23 +951,41 @@ export default function App() {
   const iirCount = tasks.filter(
     (item) => item.category === 'Inward Inspection' && isInspectionRecord(item)
   ).length;
+  const iirPendingCount = tasks.filter(
+    (item) =>
+      item.category === 'Inward Inspection' &&
+      isInspectionRecord(item) &&
+      item.status !== 'Complete'
+  ).length;
   const firCount = tasks.filter(
     (item) => item.category === 'Device Inspection' && isInspectionRecord(item)
+  ).length;
+  const firPendingCount = tasks.filter(
+    (item) =>
+      item.category === 'Device Inspection' &&
+      isInspectionRecord(item) &&
+      item.status !== 'Complete'
   ).length;
   const virCount = tasks.filter(
     (item) => item.category === 'Vendor-line Inspection' && isInspectionRecord(item)
   ).length;
+  const virPendingCount = tasks.filter(
+    (item) =>
+      item.category === 'Vendor-line Inspection' &&
+      isInspectionRecord(item) &&
+      item.status !== 'Complete'
+  ).length;
   const totalInspectionCount = iirCount + firCount + virCount;
-  const grnCount = tasks.filter((item) => {
-    const d = item.details || {};
-    const hasGrnRef = Boolean(String(d.grnNumber || d.poOrGrnNumber || '').trim());
-    const grnClosed = Boolean(item.iirReport?.grnClosed);
-    return (
-      hasGrnRef ||
-      grnClosed ||
-      (item.category === 'Inward Inspection' && Boolean(item.iirNumber || item.iirReport))
-    );
-  }).length;
+  const grnCount = tasks.filter(isOrderOrGrnRegisterTask).length;
+  const grnPendingCount = tasks.filter(
+    (item) => isOrderOrGrnRegisterTask(item) && !item.iirReport?.grnClosed
+  ).length;
+  const dispatchCount = tasks.reduce((sum, item) => {
+    if (item?.category !== 'Vendor-line Inspection') return sum;
+    const parts = Array.isArray(item?.iirReport?.virParts) ? item.iirReport.virParts : [];
+    return sum + parts.filter((part) => part?.approvedForDispatch).length;
+  }, 0);
+  const pendingTasksCount = tasks.filter((item) => item.status !== 'Complete').length;
   const taskApprovalsPendingCount = tasks.filter(
     (item) =>
       Boolean(item.requiresTaskApproval) ||
@@ -812,6 +1026,26 @@ export default function App() {
       (d.status === 'Returned' || Boolean(d.editUnlocked))
   ).length;
   const dirPendingCount = canApprove ? pendingDirApprovalsCount : staffDirAttentionCount;
+  const supportPendingCount = supportTickets.filter(
+    (t) => t.status === 'Open' || t.status === 'In Progress'
+  ).length;
+  const complaintsPendingCount = complaints.filter(
+    (c) => c.status !== 'Resolved' && c.status !== 'Closed'
+  ).length;
+  const pendingAnnouncements = announcements.filter((ann) => {
+    if (!ann?.active) return false;
+    const targets =
+      Array.isArray(ann.targetRoles) && ann.targetRoles.length > 0 ? ann.targetRoles : ['All'];
+    if (!targets.includes('All') && !targets.includes(user?.role)) return false;
+    return !(
+      Array.isArray(ann.acknowledgements) &&
+      ann.acknowledgements.some(
+        (a) => String(a.userEmail || '').trim().toLowerCase() === currentUserEmail
+      )
+    );
+  });
+  const announcementsPendingCount = pendingAnnouncements.length;
+  const hasBlockingAnnouncement = !loading && pendingAnnouncements.length > 0;
   const approvalsCount = canApprove
     ? taskApprovalsPendingCount +
       iirToGrnPending +
@@ -895,11 +1129,16 @@ export default function App() {
   }
 
   const currentSection =
+    (isComplaintsOnly &&
+      !['complaints', 'complaint-register', 'complaint-detail', 'not-found', 'unauthorized'].includes(
+        activeSection
+      )) ||
     (!canViewUsers && activeSection === 'users') ||
     (!canManageRbac && activeSection === 'rbac') ||
-    (!canOpenApprovals && activeSection === 'approvals') ||
+    (!isAdministration && activeSection === 'db-flush') ||
+    (!loading && !canOpenApprovals && activeSection === 'approvals') ||
     (!canViewTraceability && activeSection === 'traceability')
-      ? 'tasks'
+      ? 'unauthorized'
       : activeSection;
 
   const navActiveSection =
@@ -909,11 +1148,32 @@ export default function App() {
         ? 'ncrs'
         : currentSection === 'drn-review'
           ? 'drns'
-          : currentSection;
+          : currentSection === 'complaint-detail' || currentSection === 'complaint-register'
+            ? 'complaints'
+            : currentSection;
 
   return (
-    <div className="app-frame">
+    <>
+      <AnnouncementBlockingModal
+        announcements={hasBlockingAnnouncement ? pendingAnnouncements : []}
+        onAcknowledge={(annId) =>
+          runMutation(
+            () => qmsApi.acknowledgeAnnouncement(annId),
+            (res) => ({
+              title: `${res?.data?.announcementNumber || 'Announcement'} Acknowledged`,
+              message: 'Announcement acknowledged and archived in the Announcements module.',
+            }),
+            true
+          )
+        }
+      />
+      <div
+        ref={appFrameRef}
+        className={`app-frame ${hasBlockingAnnouncement ? 'is-ann-locked' : ''}`}
+        aria-hidden={hasBlockingAnnouncement ? 'true' : undefined}
+      >
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
+      <PdfPreviewModal />
 
       <Navbar
         user={user}
@@ -927,9 +1187,14 @@ export default function App() {
         firCount={firCount}
         virCount={virCount}
         grnCount={grnCount}
+        dispatchCount={dispatchCount}
         dirCount={dirs.length}
         dirPendingCount={dirPendingCount}
         approvalsCount={approvalsCount}
+        announcementsCount={announcementsPendingCount}
+        supportCount={supportPendingCount}
+        isComplaintsOnly={isComplaintsOnly}
+        complaintsPendingCount={complaintsPendingCount}
         canOpenApprovals={canOpenApprovals}
         onSelectSection={(sec) => syncRouteState({ section: sec })}
         onSelectTaskCategory={(cat) =>
@@ -949,16 +1214,21 @@ export default function App() {
           onOpenPassword={() => setShowPasswordModal(true)}
           onSignOut={handleSignOut}
           usersCount={users.length}
-          tasksCount={tasks.length}
+          tasksCount={pendingTasksCount}
           ncrReviewCount={ncrReviewCount}
-          drnCount={drnCount}
-          iirCount={iirCount}
-          firCount={firCount}
-          virCount={virCount}
-          grnCount={grnCount}
+          drnCount={drnPendingCount}
+          iirCount={iirPendingCount}
+          firCount={firPendingCount}
+          virCount={virPendingCount}
+          grnCount={grnPendingCount}
+          dispatchCount={dispatchCount}
           dirCount={dirs.length}
           dirPendingCount={dirPendingCount}
           approvalsCount={approvalsCount}
+          announcementsCount={announcementsPendingCount}
+          supportCount={supportPendingCount}
+          isComplaintsOnly={isComplaintsOnly}
+          complaintsCount={complaintsPendingCount}
           canOpenApprovals={canOpenApprovals}
         />
 
@@ -1005,6 +1275,48 @@ export default function App() {
                   Retrying automatically…
                 </>
               )}
+            </div>
+          )}
+
+          {currentSection === 'dashboard' && (
+            <div key="dashboard" className="section-transition">
+              <DashboardPanel
+                user={user}
+                tasks={tasks}
+                ncrs={ncrs}
+                dirs={dirs}
+                users={canViewUsers ? users : assignees}
+                loading={loading}
+                onNavigate={(routeOpts) => syncRouteState(routeOpts)}
+              />
+            </div>
+          )}
+
+          {currentSection === 'not-found' && (
+            <div key="not-found" className="section-transition">
+              <NotFoundPage
+                missingPath={window.location.pathname}
+                isAuthenticated
+                onGoHome={() => syncRouteState({ section: 'dashboard' })}
+                onOpenTasks={() => syncRouteState({ section: 'tasks' })}
+                onGoBack={() => window.history.back()}
+              />
+            </div>
+          )}
+
+          {currentSection === 'unauthorized' && (
+            <div key="unauthorized" className="section-transition">
+              <UnauthorizedPage
+                missingPath={window.location.pathname}
+                userRole={user?.role}
+                isAuthenticated
+                isComplaintsOnly={isComplaintsOnly}
+                onGoHome={() =>
+                  syncRouteState({ section: isComplaintsOnly ? 'complaints' : 'dashboard' })
+                }
+                onOpenTasks={isComplaintsOnly ? undefined : () => syncRouteState({ section: 'tasks' })}
+                onGoBack={() => window.history.back()}
+              />
             </div>
           )}
 
@@ -1122,6 +1434,7 @@ export default function App() {
             <div key={`iir-${selectedTaskId}`} className="section-transition">
               <TaskIirPage
                 task={tasks.find((item) => item._id === selectedTaskId) || null}
+                tasks={tasks}
                 ncrs={ncrs}
                 currentUser={user}
                 permissions={user.permissions?.tasks}
@@ -1143,22 +1456,41 @@ export default function App() {
                     () => qmsApi.saveTaskIir(taskId, body),
                     (res) => {
                       const createdNcrNum = res?.ncr?.ncrNumber;
+                      const isFirDoc = res?.data?.category === 'Device Inspection';
+                      const isVirDoc = res?.data?.category === 'Vendor-line Inspection';
+                      const docLabel = isFirDoc ? 'FIR' : isVirDoc ? 'VIR' : 'IIR';
+                      const splitSynced = Number(res?.splitBatchSyncedCount || 0);
+                      const syncedGrn = res?.data?.details?.grnNumber || res?.data?.details?.poOrGrnNumber || '';
                       if (res?.data?.status === 'Complete') {
                         return {
-                          title: 'IIR Approved & Completed',
+                          title: isVirDoc ? 'VIR Dispatch Approved' : `${docLabel} Approved & Completed`,
                           message: createdNcrNum
-                            ? `Completed IIR and approved ${createdNcrNum}.`
-                            : 'Inspection report approved and marked Complete.',
+                            ? `Completed ${docLabel} and approved ${createdNcrNum}.`
+                            : splitSynced > 1 && syncedGrn
+                              ? `Approved ${res?.data?.iirNumber || docLabel} · GRN ${syncedGrn} updated across all ${splitSynced} split lot tasks (${res?.syncedBatchId || ''}) and awaits GRN Approval.`
+                              : isFirDoc
+                                ? `Device Inspection ${res?.data?.iirNumber || 'FIR'} approved and marked Complete.`
+                                : isVirDoc
+                                  ? `Vendor-line Inspection ${res?.data?.iirNumber || 'VIR'} approved, marked Closed VIR, and updated in Dispatch Register.`
+                                  : 'Inspection report approved and marked Complete.',
                         };
                       }
                       if (res?.data?.status === 'Review') {
                         return {
                           title: createdNcrNum
                             ? `NCR ${createdNcrNum} Created · Sent to Review`
-                            : 'Sent to QC Manager Review',
+                            : isFirDoc
+                              ? `${res?.data?.iirNumber || 'FIR'} Sent to QC Manager Review`
+                              : isVirDoc
+                                ? `${res?.data?.iirNumber || 'VIR'} Sent to Dispatch Approvals`
+                                : 'Sent to QC Manager Review',
                           message: createdNcrNum
                             ? `Created ${createdNcrNum} for rejected qty and routed IIR + NCR to QC Manager review.`
-                            : 'Inspection report submitted for QC Manager review.',
+                            : isFirDoc
+                              ? 'Device Inspection FIR submitted for QC Manager review & approval.'
+                              : isVirDoc
+                                ? 'Vendor-line Inspection VIR submitted for QC Manager Dispatch Approval.'
+                                : 'Inspection report submitted for QC Manager review.',
                         };
                       }
                       if (body.action === 'return') {
@@ -1171,7 +1503,7 @@ export default function App() {
                         };
                       }
                       return {
-                        title: 'IIR Draft Saved',
+                        title: `${docLabel} Draft Saved`,
                         message: 'Saved inspection progress to task.',
                       };
                     },
@@ -1321,6 +1653,22 @@ export default function App() {
                   })
                 }
                 onOpenNcrRegister={() => syncRouteState({ section: 'ncrs' })}
+              />
+            </div>
+          )}
+
+          {currentSection === 'dispatches' && (
+            <div key="dispatches" className="section-transition">
+              <DispatchRegisterPanel
+                tasks={tasks}
+                loading={loading}
+                onOpenIir={(taskItem) =>
+                  syncRouteState({
+                    section: 'task-iir',
+                    taskId: taskItem._id,
+                    taskCategory: selectedTaskCategory,
+                  })
+                }
               />
             </div>
           )}
@@ -1536,22 +1884,31 @@ export default function App() {
                     })
                   );
                 }}
-                onReleaseGrn={(taskItem, managerReviewNotes) =>
-                  runMutation(
+                onReleaseGrn={(taskItem, managerReviewNotes, releaseOrderNumber = '') => {
+                  const meta = getTaskReleaseMeta(taskItem);
+                  const cleanOrderNo = String(releaseOrderNumber || meta.refNumber || '').trim();
+                  return runMutation(
                     () =>
                       qmsApi.saveTaskIir(taskItem._id, {
                         action: 'close_grn',
                         managerReviewNotes: managerReviewNotes || '',
+                        ...(cleanOrderNo
+                          ? meta.kind === 'production_order'
+                            ? { productionOrderNumber: cleanOrderNo }
+                            : meta.kind === 'work_order'
+                              ? { workOrderNumber: cleanOrderNo }
+                              : { grnNumber: cleanOrderNo }
+                          : {}),
                       }),
                     {
-                      title: `${taskItem.iirNumber || taskItem.taskCode} · GRN Closed`,
+                      title: `${taskItem.iirNumber || taskItem.taskCode} · ${meta.closedLabel}`,
                       message:
                         taskItem.splitGroup?.total > 1
-                          ? `Closed GRN for split batch ${taskItem.splitGroup.batchId} (${taskItem.splitGroup.total} tasks).`
-                          : 'Approved IIR and closed GRN successfully.',
+                          ? `Closed ${meta.docType} for split batch ${taskItem.splitGroup.batchId} (${taskItem.splitGroup.total} tasks).`
+                          : `Approved and closed ${meta.docType} successfully.`,
                     }
-                  )
-                }
+                  );
+                }}
                 onReviewNcr={handleReviewNcrMutation}
               />
             </div>
@@ -1585,6 +1942,39 @@ export default function App() {
                     ncrId: ncrItem._id,
                   })
                 }
+              />
+            </div>
+          )}
+
+          {currentSection === 'reports' && (
+            <div key="reports" className="section-transition">
+              <ReportsPanel
+                user={user}
+                tasks={tasks}
+                ncrs={ncrs}
+                dirs={dirs}
+                complaints={complaints}
+                loading={loading}
+                onOpenIir={(taskItem) =>
+                  syncRouteState({
+                    section: 'task-iir',
+                    taskId: taskItem._id,
+                    taskCategory: selectedTaskCategory,
+                  })
+                }
+                onOpenNcrReview={(ncrItem, mode) =>
+                  syncRouteState({
+                    section: mode === 'drn' ? 'drn-review' : 'ncr-review',
+                    ncrId: ncrItem._id,
+                  })
+                }
+                onOpenComplaint={(cmpItem) =>
+                  syncRouteState({
+                    section: 'complaint-detail',
+                    complaintId: cmpItem._id,
+                  })
+                }
+                onOpenDirs={() => syncRouteState({ section: 'dirs' })}
               />
             </div>
           )}
@@ -1687,6 +2077,271 @@ export default function App() {
             </div>
           )}
 
+          {currentSection === 'db-flush' && isAdministration && (
+            <div key="db-flush" className="section-transition">
+              <AdminFlushPanel
+                user={user}
+                onOpenPassword={() => setShowPasswordModal(true)}
+                onFlushCompleted={async (result) => {
+                  await loadWorkspace(false, { silent: true });
+                  pushToast({
+                    type: 'success',
+                    title: 'Database Flush Completed',
+                    message: `Removed ${result?.totalDeleted ?? 0} record${
+                      result?.totalDeleted === 1 ? '' : 's'
+                    }${
+                      result?.deletedCounts?.users > 0
+                        ? ` (incl. ${result.deletedCounts.users} user account${
+                            result.deletedCounts.users === 1 ? '' : 's'
+                          })`
+                        : ''
+                    }. ${result?.preservedUsersCount ?? 0} active user account${
+                      result?.preservedUsersCount === 1 ? '' : 's'
+                    } remain.`,
+                  });
+                }}
+              />
+            </div>
+          )}
+
+          {currentSection === 'complaints' && (
+            <div key="complaints" className="section-transition">
+              <ComplaintsPanel
+                complaints={complaints}
+                loading={loading}
+                onOpenRegisterPage={() => syncRouteState({ section: 'complaint-register' })}
+                onOpenComplaint={(item) =>
+                  syncRouteState({
+                    section: 'complaint-detail',
+                    complaintId: item._id,
+                  })
+                }
+              />
+            </div>
+          )}
+
+          {currentSection === 'complaint-register' && (
+            <div key="complaint-register" className="section-transition">
+              <ComplaintRegisterPage
+                users={canViewUsers ? users : assignees}
+                complaints={complaints}
+                savedProducts={complaintProducts}
+                onSaveProduct={async (name) => {
+                  const res = await qmsApi.createComplaintProduct({ name });
+                  if (Array.isArray(res?.data)) {
+                    setComplaintProducts(res.data);
+                  } else {
+                    setComplaintProducts((prev) =>
+                      prev.includes(name) ? prev : [...prev, name].sort()
+                    );
+                  }
+                  pushToast({
+                    type: 'success',
+                    title: 'Product Added',
+                    message: `"${name}" saved to the Product catalog dropdown.`,
+                  });
+                }}
+                onSubmitComplaint={async (body) => {
+                  const result = await runMutation(
+                    () => qmsApi.registerComplaint(body),
+                    (res) => ({
+                      title: 'Complaint Registered',
+                      message: `${res?.data?.complaintNumber || 'CMP'} registered for ${
+                        res?.data?.deviceModel || body.deviceModel
+                      }.`,
+                    }),
+                    true
+                  );
+                  if (body.deviceModel) {
+                    setComplaintProducts((prev) =>
+                      prev.some((p) => p.toLowerCase() === body.deviceModel.toLowerCase())
+                        ? prev
+                        : [...prev, body.deviceModel].sort()
+                    );
+                  }
+                  return result;
+                }}
+                onBack={() => syncRouteState({ section: 'complaints' })}
+                onOpenComplaint={(item) =>
+                  syncRouteState({
+                    section: 'complaint-detail',
+                    complaintId: item._id,
+                  })
+                }
+              />
+            </div>
+          )}
+
+          {currentSection === 'complaint-detail' && (
+            <div key={`cmp-${selectedComplaintId}`} className="section-transition">
+              <ComplaintDetailPage
+                complaint={complaints.find((item) => item._id === selectedComplaintId) || null}
+                currentUser={user}
+                users={canViewUsers ? users : assignees}
+                loading={loading}
+                onBack={() => syncRouteState({ section: 'complaints' })}
+                onUpdateComplaint={(id, body) =>
+                  runMutation(
+                    () => qmsApi.updateComplaint(id, body),
+                    {
+                      title: 'Investigation Saved',
+                      message: 'Updated containment, root cause, and CAPA actions.',
+                    },
+                    true
+                  )
+                }
+                onUpdateStatus={(id, body) =>
+                  runMutation(
+                    () => qmsApi.updateComplaintStatus(id, body),
+                    (res) => ({
+                      title: `${res?.data?.complaintNumber || 'Complaint'} · ${
+                        res?.data?.status || body.status
+                      }`,
+                      message: `Status changed to ${res?.data?.status || body.status}.`,
+                    }),
+                    true
+                  )
+                }
+                onRouteDepartment={(id, body) =>
+                  runMutation(
+                    () => qmsApi.routeComplaintDepartment(id, body),
+                    (res) => ({
+                      title: `Moved to ${body.department}`,
+                      message: `Allotted to ${body.assignedToName || body.assignedToEmail} on ${
+                        res?.data?.complaintNumber || 'Complaint'
+                      }.`,
+                    }),
+                    true
+                  )
+                }
+                onSubmitDepartmentReport={(id, body) =>
+                  runMutation(
+                    () => qmsApi.submitComplaintDepartmentReport(id, body),
+                    {
+                      title: 'Department Report Submitted',
+                      message: 'Saved department report findings and comments to the complaint case.',
+                    },
+                    true
+                  )
+                }
+                onDeleteComplaint={(id, code) => {
+                  setConfirmState({
+                    title: 'Delete Complaint Record',
+                    message: `Delete complaint ${code}? This action cannot be undone.`,
+                    confirmLabel: 'Delete Complaint',
+                    danger: true,
+                    onConfirm: async () => {
+                      await runMutation(() => qmsApi.deleteComplaint(id), {
+                        title: 'Complaint Deleted',
+                        message: `Removed complaint record ${code}.`,
+                      });
+                      syncRouteState({ section: 'complaints' });
+                    },
+                  });
+                }}
+              />
+            </div>
+          )}
+
+          {currentSection === 'announcements' && (
+            <div key="announcements" className="section-transition">
+              <AnnouncementsPanel
+                user={user}
+                announcements={announcements}
+                loading={loading}
+                onCreateAnnouncement={(body) =>
+                  runMutation(
+                    () => qmsApi.createAnnouncement(body),
+                    (res) => ({
+                      title: `${res?.data?.announcementNumber || 'Announcement'} Broadcasted`,
+                      message: `"${res?.data?.title || body.title}" published to selected roles.`,
+                    }),
+                    true
+                  )
+                }
+                onAcknowledgeAnnouncement={(annId) =>
+                  runMutation(
+                    () => qmsApi.acknowledgeAnnouncement(annId),
+                    (res) => ({
+                      title: `${res?.data?.announcementNumber || 'Announcement'} Acknowledged`,
+                      message: 'Saved acknowledgement receipt.',
+                    }),
+                    true
+                  )
+                }
+                onToggleStatus={(item) =>
+                  runMutation(
+                    () => qmsApi.toggleAnnouncementStatus(item._id, { active: !item.active }),
+                    (res) => ({
+                      title: `${res?.data?.announcementNumber || 'Announcement'} · ${
+                        res?.data?.active ? 'Active' : 'Archived'
+                      }`,
+                      message: res?.data?.active
+                        ? 'Announcement reactivated.'
+                        : 'Announcement moved to archive.',
+                    }),
+                    true
+                  )
+                }
+                onDeleteAnnouncement={(item) => {
+                  setConfirmState({
+                    title: 'Delete Announcement',
+                    message: `Delete ${item.announcementNumber} ("${item.title}")? This cannot be undone.`,
+                    confirmLabel: 'Delete Announcement',
+                    danger: true,
+                    onConfirm: () =>
+                      runMutation(() => qmsApi.deleteAnnouncement(item._id), {
+                        title: 'Announcement Deleted',
+                        message: `Removed ${item.announcementNumber}.`,
+                      }),
+                  });
+                }}
+              />
+            </div>
+          )}
+
+          {currentSection === 'support' && (
+            <div key="support" className="section-transition">
+              <SupportPanel
+                user={user}
+                tickets={supportTickets}
+                loading={loading}
+                onCreateTicket={(body) =>
+                  runMutation(
+                    () => qmsApi.createSupportTicket(body),
+                    (res) => ({
+                      title: 'Support Ticket Submitted',
+                      message: `${res?.data?.ticketNumber || 'Ticket'} sent to ${
+                        res?.data?.audience || body.audience
+                      } Support.`,
+                    }),
+                    true
+                  )
+                }
+                onReplyTicket={(id, body) =>
+                  runMutation(
+                    () => qmsApi.replySupportTicket(id, body),
+                    {
+                      title: 'Reply Sent',
+                      message: 'Your response was added to the support thread.',
+                    },
+                    true
+                  )
+                }
+                onUpdateStatus={(id, body) =>
+                  runMutation(
+                    () => qmsApi.updateSupportTicketStatus(id, body),
+                    (res) => ({
+                      title: `${res?.data?.ticketNumber || 'Ticket'} · ${res?.data?.status || body.status}`,
+                      message: `Ticket status updated to ${res?.data?.status || body.status}.`,
+                    }),
+                    true
+                  )
+                }
+              />
+            </div>
+          )}
+
           {currentSection === 'profile' && (
             <div key="profile" className="section-transition">
               <section className="panel" aria-label="My Account">
@@ -1761,6 +2416,7 @@ export default function App() {
           onCancel={() => setConfirmState(null)}
         />
       )}
-    </div>
+      </div>
+    </>
   );
 }

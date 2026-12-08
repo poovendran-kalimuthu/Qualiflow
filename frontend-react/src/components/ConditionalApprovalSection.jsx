@@ -1,4 +1,4 @@
-import { CheckCircle2, FileWarning, ClipboardCheck } from 'lucide-react';
+import { CheckCircle2, FileWarning, ClipboardCheck, XCircle } from 'lucide-react';
 import { getConditionalApprovalSummary } from '../utils/conditionalApprovalHelpers.js';
 
 export default function ConditionalApprovalSection({
@@ -9,20 +9,56 @@ export default function ConditionalApprovalSection({
   compact = false,
 }) {
   const summary = getConditionalApprovalSummary({ iirReport, ncr });
-  if (!summary.hasConditionalApproval) return null;
+  if (!summary.hasPostNcrDecision) return null;
+
+  const headingTitle =
+    summary.hasConditionalApproval && summary.hasDrnIssued
+      ? 'QC Manager Conditional Approval & DRN Rejection'
+      : summary.hasConditionalApproval
+        ? 'QC Manager Conditional Approval'
+        : summary.hasDrnIssued
+          ? 'QC Manager Rejection — Moved to DRN'
+          : summary.isDeviationClosed
+            ? 'QC Manager Deviation Approval'
+            : 'QC Manager Post-NCR Disposition';
+
+  const onlyDrnNoCond = summary.hasDrnIssued && !summary.hasConditionalApproval;
 
   return (
     <div
-      className={`iir-conditional-panel ${compact ? 'is-compact' : ''}`.trim()}
-      aria-label="QC Manager Conditional Approval"
+      className={`iir-conditional-panel ${onlyDrnNoCond ? 'is-drn-only' : ''} ${
+        compact ? 'is-compact' : ''
+      }`.trim()}
+      aria-label={headingTitle}
     >
       <div className="iir-cond-head">
         <div className="iir-manager-review-head">
-          <CheckCircle2 size={16} strokeWidth={2} aria-hidden="true" />
-          <h3>QC Manager Conditional Approval</h3>
-          <span className="iir-balance-pill is-valid">
-            +{summary.conditionallyApprovedQty} pcs Conditionally Approved
-          </span>
+          {onlyDrnNoCond ? (
+            <XCircle size={16} strokeWidth={2} aria-hidden="true" />
+          ) : (
+            <CheckCircle2 size={16} strokeWidth={2} aria-hidden="true" />
+          )}
+          <h3>{headingTitle}</h3>
+          {summary.conditionallyApprovedQty > 0 && (
+            <span className="iir-balance-pill is-valid">
+              +{summary.conditionallyApprovedQty} pcs Conditionally Approved
+            </span>
+          )}
+          {summary.hasDrnIssued && (
+            <span className="iir-balance-pill is-fail">
+              {summary.rejectedToDrnQty > 0
+                ? `${summary.rejectedToDrnQty} pcs Rejected → ${summary.drnNumber || 'DRN'}`
+                : summary.drnNumber || 'Moved to DRN'}
+            </span>
+          )}
+          {summary.isDeviationClosed && (
+            <span className="iir-balance-pill is-valid">
+              Accepted with Deviation{summary.deviationRef ? ` (${summary.deviationRef})` : ''}
+            </span>
+          )}
+          {summary.isMovedToIir && !summary.hasDrnIssued && (
+            <span className="iir-balance-pill is-valid">Moved to IIR (Accepted)</span>
+          )}
           {context === 'iir' && summary.ncrNumber && (
             <span className="tm-ncr-badge">{summary.ncrNumber}</span>
           )}
@@ -62,10 +98,30 @@ export default function ConditionalApprovalSection({
           <span>Inspector Rejected</span>
           <strong>{summary.inspectorRejectedQty}</strong>
         </div>
-        <div className="iir-cond-stat is-cond">
-          <span>Conditionally Approved</span>
-          <strong>+{summary.conditionallyApprovedQty}</strong>
-        </div>
+        {summary.conditionallyApprovedQty > 0 && (
+          <div className="iir-cond-stat is-cond">
+            <span>Conditionally Approved</span>
+            <strong>+{summary.conditionallyApprovedQty}</strong>
+          </div>
+        )}
+        {summary.hasDrnIssued && (
+          <div className="iir-cond-stat is-fail">
+            <span>Rejected ({summary.drnNumber || 'DRN'})</span>
+            <strong>{summary.rejectedToDrnQty}</strong>
+          </div>
+        )}
+        {summary.isDeviationClosed && summary.deviationAcceptedQty > 0 && (
+          <div className="iir-cond-stat is-cond">
+            <span>Accepted w/ Deviation</span>
+            <strong>+{summary.deviationAcceptedQty}</strong>
+          </div>
+        )}
+        {summary.isMovedToIir && summary.movedToIirQty > 0 && (
+          <div className="iir-cond-stat is-cond">
+            <span>Moved to IIR</span>
+            <strong>+{summary.movedToIirQty}</strong>
+          </div>
+        )}
         <div className="iir-cond-stat is-final-pass">
           <span>Updated Accepted ({context === 'iir' ? 'IIR' : 'IIR & NCR'})</span>
           <strong>{summary.finalAcceptedQty}</strong>
@@ -80,20 +136,40 @@ export default function ConditionalApprovalSection({
         </div>
       </div>
 
-      {summary.approvals.length > 0 && (
+      {summary.events.length > 0 && (
         <div className="iir-cond-log">
-          {summary.approvals.map((entry, idx) => (
+          {summary.events.map((entry, idx) => (
             <div key={idx} className="iir-cond-log-row">
-              <span className="iir-cond-qty-chip">+{entry.qty} pcs</span>
+              <span
+                className={`iir-cond-qty-chip ${
+                  entry.tone === 'fail' ? 'is-fail' : entry.tone === 'info' ? 'is-info' : ''
+                }`.trim()}
+              >
+                {entry.type === 'move_to_drn'
+                  ? `${entry.qty} pcs → DRN`
+                  : entry.type === 'accept_with_deviation'
+                    ? `+${entry.qty} pcs Deviation`
+                    : entry.type === 'approve_to_iir'
+                      ? `+${entry.qty} pcs IIR`
+                      : `+${entry.qty} pcs`}
+              </span>
               <div className="iir-cond-log-body">
                 <div className="iir-cond-log-meta">
-                  <strong>{entry.approvedByName || 'QC Manager'}</strong>
+                  <strong>{entry.actorName || 'QC Manager'}</strong>
+                  {entry.label && entry.type !== 'conditional_approve' && (
+                    <span className="iir-cond-ncr-ref">· {entry.label}</span>
+                  )}
+                  {entry.docNumber && entry.type === 'move_to_drn' && (
+                    <span className="tm-drn-badge" style={{ fontSize: 11, padding: '1px 7px' }}>
+                      {entry.docNumber}
+                    </span>
+                  )}
                   {entry.ncrNumber && context === 'iir' && (
                     <span className="iir-cond-ncr-ref">via {entry.ncrNumber}</span>
                   )}
-                  {entry.approvedAt && (
+                  {entry.actedAt && (
                     <span className="iir-cond-time">
-                      {new Date(entry.approvedAt).toLocaleString()}
+                      {new Date(entry.actedAt).toLocaleString()}
                     </span>
                   )}
                 </div>

@@ -9,6 +9,8 @@ const ROLE_META = [
   { role: 'QC Engineer', pill: 'um-role-engineer', locked: false },
   { role: 'QC Engineer Vendor Line', pill: 'um-role-vendor-engineer', locked: false },
   { role: 'QC Inspector', pill: 'um-role-inspector', locked: false },
+  { role: 'Customer Support Manager (CSM)', pill: 'um-role-manager', locked: false },
+  { role: 'Current Product Support Manager (CPSM)', pill: 'um-role-engineer', locked: false },
 ];
 
 const FALLBACK_CATALOG = [
@@ -65,6 +67,12 @@ const FALLBACK_CATALOG = [
     action: 'view',
     label: 'Lot Traceability',
     description: 'View end-to-end Traceability chain and export CSV reports',
+  },
+  {
+    resource: 'complaints',
+    action: 'access',
+    label: 'Field Complaints Access',
+    description: 'Register, inspect, update, and manage Field Complaints',
   },
 ];
 

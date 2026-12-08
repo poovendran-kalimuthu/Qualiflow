@@ -60,6 +60,82 @@ export function generateNextDrnNumber(date = new Date()) {
   return generateNextPrefixedNumber(DrnCounter, Ncr, 'drnNumber', 'DRN', date);
 }
 
+/**
+ * Resolve original inspector baseline metrics and build updated post-NCR logs
+ * without mutating the inspector's original IIR disposition.
+ */
+function buildPostNcrTrackingUpdate({
+  ncr,
+  linkedTask,
+  type,
+  label,
+  qty = 0,
+  docNumber = '',
+  postNcrDisposition = '',
+  actorEmail = '',
+  actorName = '',
+  actedAt = new Date(),
+  notes = '',
+}) {
+  const origNcrAccepted =
+    ncr.inspectorAcceptedQty !== null && ncr.inspectorAcceptedQty !== undefined
+      ? Number(ncr.inspectorAcceptedQty)
+      : Number(ncr.acceptedQty || 0);
+  const origNcrRejected =
+    ncr.inspectorRejectedQty !== null && ncr.inspectorRejectedQty !== undefined
+      ? Number(ncr.inspectorRejectedQty)
+      : Number(ncr.rejectedQty || 0);
+
+  const taskReport = linkedTask?.iirReport || {};
+  const origIirAccepted =
+    taskReport.inspectorAcceptedQty !== null && taskReport.inspectorAcceptedQty !== undefined
+      ? Number(taskReport.inspectorAcceptedQty)
+      : Number(taskReport.acceptedQty ?? ncr.acceptedQty ?? 0);
+  const origIirRejected =
+    taskReport.inspectorRejectedQty !== null && taskReport.inspectorRejectedQty !== undefined
+      ? Number(taskReport.inspectorRejectedQty)
+      : Number(taskReport.rejectedQty ?? ncr.rejectedQty ?? 0);
+  const origDisposition =
+    taskReport.inspectorDisposition || taskReport.disposition || 'Accepted';
+
+  const actionEntry = {
+    type,
+    label,
+    qty: Math.max(0, Number(qty || 0)),
+    docNumber: String(docNumber || '').trim(),
+    ncrNumber: String(ncr.ncrNumber || '').trim(),
+    actorEmail,
+    actorName,
+    actedAt,
+    notes: String(notes || '').trim(),
+  };
+
+  const nextNcrActions = [
+    ...(Array.isArray(ncr.postNcrActions) ? ncr.postNcrActions : []),
+    actionEntry,
+  ];
+  const nextTaskActions = [
+    ...(Array.isArray(taskReport.postNcrActions) ? taskReport.postNcrActions : []),
+    actionEntry,
+  ];
+
+  return {
+    origNcrAccepted,
+    origNcrRejected,
+    origIirAccepted,
+    origIirRejected,
+    origDisposition,
+    nextNcrActions,
+    taskBaselineFields: {
+      'iirReport.inspectorAcceptedQty': origIirAccepted,
+      'iirReport.inspectorRejectedQty': origIirRejected,
+      'iirReport.inspectorDisposition': origDisposition,
+      'iirReport.postNcrDisposition': postNcrDisposition,
+      'iirReport.postNcrActions': nextTaskActions,
+    },
+  };
+}
+
 export async function createOrUpdateNcrForTask({
   task,
   receivedQty,
@@ -71,6 +147,9 @@ export async function createOrUpdateNcrForTask({
   actorEmail,
   actorName,
 }) {
+  if (task?.category !== 'Inward Inspection') {
+    return null;
+  }
   const qcManager = await User.findOne({ role: 'QC Manager' }).sort({ createdAt: 1 });
   const details = task?.details || {};
 
@@ -85,7 +164,14 @@ export async function createOrUpdateNcrForTask({
     partName: String(details.partName || details.assemblyName || details.deviceModel || '').trim(),
     partNumber: String(details.partNumber || details.serialNumber || '').trim(),
     vendorName: String(details.vendorName || details.supplierName || '').trim(),
-    grnNumber: String(details.grnNumber || details.poOrGrnNumber || details.lotNumber || '').trim(),
+    grnNumber:
+      task?.subCategory === 'Sub - Assembly QC'
+        ? String(details.workOrderNumber || details.lotNumber || '').trim()
+        : task?.category === 'Device Inspection'
+          ? String(
+              details.productionOrderNumber || details.workOrderNumber || details.lotNumber || ''
+            ).trim()
+          : String(details.grnNumber || details.poOrGrnNumber || details.lotNumber || '').trim(),
     receivedQty,
     sampledQty,
     acceptedQty,
@@ -161,10 +247,10 @@ export async function reviewNcr(req, res, next) {
 
     if (
       !isManagerOrAdmin &&
-      ['close_grn', 'approve_ncr', 'return_to_engineer'].includes(rawAction)
+      ['close_grn', 'approve_ncr', 'approve_drn', 'return_to_engineer'].includes(rawAction)
     ) {
       return res.status(403).json({
-        error: 'Only a QC Manager or Administrator can approve NCRs or close GRN.',
+        error: 'Only a QC Manager or Administrator can approve NCRs, approve DRNs, or close GRN.',
       });
     }
 
@@ -406,6 +492,11 @@ export async function reviewNcr(req, res, next) {
     }
 
     if (action === 'move_to_drn') {
+      if (ncr.category && ncr.category !== 'Inward Inspection') {
+        return res.status(400).json({
+          error: 'DRN cycle is only eligible for Inward Inspection NCR records, not FIR or VIR.',
+        });
+      }
       if (!hasCapaDetails) {
         return res.status(400).json({
           error: 'Please enter CAPA details before rejecting and moving to DRN.',
@@ -420,24 +511,49 @@ export async function reviewNcr(req, res, next) {
       if (!ncr.drnNumber) {
         ncr.drnNumber = await generateNextDrnNumber(new Date());
       }
+      const reviewedAt = new Date();
+      const linkedTaskForDrn = ncr.taskId ? await Task.findById(ncr.taskId) : null;
       const priorCondApproved = Math.max(0, Number(ncr.conditionallyApprovedQty || 0));
+      const postNcrDisposition =
+        priorCondApproved > 0 ? 'Conditionally Approved + DRN Issued' : 'DRN Issued';
+      const tracking = buildPostNcrTrackingUpdate({
+        ncr,
+        linkedTask: linkedTaskForDrn,
+        type: 'move_to_drn',
+        label: 'Rejected & Moved to DRN',
+        qty: remainingToReject,
+        docNumber: ncr.drnNumber,
+        postNcrDisposition,
+        actorEmail,
+        actorName,
+        actedAt: reviewedAt,
+        notes: ncr.managerNotes || '',
+      });
+
+      ncr.inspectorAcceptedQty = tracking.origNcrAccepted;
+      ncr.inspectorRejectedQty = tracking.origNcrRejected;
+      ncr.rejectedToDrnQty = remainingToReject;
+      ncr.postNcrActions = tracking.nextNcrActions;
       ncr.status = 'DRN Issued';
+      ncr.drnStatus = 'Pending Approval';
+      ncr.drnApprovedAt = null;
+      ncr.drnApprovedBy = '';
+      ncr.drnApprovedByName = '';
       ncr.dispositionPath = 'DRN';
       ncr.proposedDisposition = '';
       ncr.proposedConditionalQty = 0;
       ncr.managerDecision =
         priorCondApproved > 0
-          ? `Rejected ${remainingToReject} pcs & Moved to DRN (${ncr.drnNumber}) (+${priorCondApproved} pcs Conditionally Approved) — Pending GRN Approval`
-          : `Rejected & Moved to DRN (${ncr.drnNumber}) — Pending GRN Approval`;
+          ? `Rejected ${remainingToReject} pcs & Moved to DRN (${ncr.drnNumber}) (+${priorCondApproved} pcs Conditionally Approved) — Pending QC Manager DRN Approval`
+          : `Rejected & Moved to DRN (${ncr.drnNumber}) — Pending QC Manager DRN Approval`;
       ncr.grnClosed = false;
       ncr.grnClosedAt = null;
-      ncr.reviewedAt = new Date();
+      ncr.reviewedAt = reviewedAt;
       ncr.reviewedBy = actorEmail;
       ncr.reviewedByName = actorName;
 
       await ncr.save();
 
-      const linkedTaskForDrn = ncr.taskId ? await Task.findById(ncr.taskId) : null;
       const nextTaskStatusForDrn =
         linkedTaskForDrn?.status === 'Complete' ? 'Complete' : 'Review';
 
@@ -446,12 +562,12 @@ export async function reviewNcr(req, res, next) {
         {
           $set: {
             status: nextTaskStatusForDrn,
+            ...tracking.taskBaselineFields,
             'iirReport.drnNumber': ncr.drnNumber,
+            'iirReport.rejectedToDrnQty': remainingToReject,
             'iirReport.grnClosed': false,
             'iirReport.grnClosedAt': null,
-            'iirReport.disposition':
-              priorCondApproved > 0 ? 'Conditionally Approved' : 'Rejected / Hold',
-            'iirReport.reviewedAt': ncr.reviewedAt,
+            'iirReport.reviewedAt': reviewedAt,
             'iirReport.reviewedBy': actorEmail,
             'iirReport.reviewedByName': actorName,
             ...(ncr.managerNotes
@@ -479,6 +595,30 @@ export async function reviewNcr(req, res, next) {
       });
       const canCloseNow = splitStatus.canCloseGrn;
       const reviewedAt = new Date();
+      const remainingDevQty = Math.max(0, Number(ncr.rejectedQty || 0));
+      const tracking = buildPostNcrTrackingUpdate({
+        ncr,
+        linkedTask,
+        type: 'accept_with_deviation',
+        label: deviationRef
+          ? `Accepted with Deviation (${deviationRef})`
+          : 'Accepted with Deviation',
+        qty: remainingDevQty,
+        docNumber: deviationRef || ncr.ncrNumber || '',
+        postNcrDisposition: 'Accepted with Deviation',
+        actorEmail,
+        actorName,
+        actedAt: reviewedAt,
+        notes: ncr.managerNotes || '',
+      });
+      const devClearedAccepted = Math.max(
+        tracking.origIirAccepted + Number(ncr.conditionallyApprovedQty || 0) + remainingDevQty,
+        Number(linkedTask?.iirReport?.acceptedQty ?? ncr.acceptedQty ?? 0)
+      );
+
+      ncr.inspectorAcceptedQty = tracking.origNcrAccepted;
+      ncr.inspectorRejectedQty = tracking.origNcrRejected;
+      ncr.postNcrActions = tracking.nextNcrActions;
       ncr.status = 'Accepted with Deviation';
       ncr.dispositionPath = 'Accepted with Deviation';
       if (deviationRef) ncr.deviationRef = deviationRef;
@@ -500,7 +640,10 @@ export async function reviewNcr(req, res, next) {
         {
           $set: {
             status: 'Complete',
-            'iirReport.disposition': 'Accepted with Deviation',
+            ...tracking.taskBaselineFields,
+            'iirReport.acceptedQty': devClearedAccepted,
+            'iirReport.rejectedQty': 0,
+            ...(deviationRef ? { 'iirReport.deviationRef': deviationRef } : {}),
             'iirReport.grnClosed': canCloseNow,
             'iirReport.grnClosedAt': canCloseNow ? reviewedAt : null,
             'iirReport.reviewedAt': reviewedAt,
@@ -544,18 +687,37 @@ export async function reviewNcr(req, res, next) {
         Number(ncr.receivedQty || 0) > 0
           ? Number(ncr.receivedQty)
           : Number(ncr.acceptedQty || 0) + Number(ncr.rejectedQty || 0);
+      const reviewedAt = new Date();
+      const movedBackQty = Math.max(0, Number(ncr.rejectedQty || 0));
+      const linkedTaskForIir = ncr.taskId ? await Task.findById(ncr.taskId) : null;
+      const tracking = buildPostNcrTrackingUpdate({
+        ncr,
+        linkedTask: linkedTaskForIir,
+        type: 'approve_to_iir',
+        label: 'Moved to IIR (All Accepted)',
+        qty: movedBackQty,
+        docNumber: ncr.iirNumber || 'IIR',
+        postNcrDisposition: 'Moved to IIR (Accepted)',
+        actorEmail,
+        actorName,
+        actedAt: reviewedAt,
+        notes: ncr.managerNotes || '',
+      });
+
+      ncr.inspectorAcceptedQty = tracking.origNcrAccepted;
+      ncr.inspectorRejectedQty = tracking.origNcrRejected;
+      ncr.postNcrActions = tracking.nextNcrActions;
       ncr.status = 'Approved';
       ncr.dispositionPath = 'Approved';
       ncr.managerDecision = `Moved to IIR (${ncr.iirNumber || 'IIR'}) — Pending GRN Approval`;
       ncr.grnClosed = false;
       ncr.grnClosedAt = null;
-      ncr.reviewedAt = new Date();
+      ncr.reviewedAt = reviewedAt;
       ncr.reviewedBy = actorEmail;
       ncr.reviewedByName = actorName;
 
       await ncr.save();
 
-      const linkedTaskForIir = ncr.taskId ? await Task.findById(ncr.taskId) : null;
       const nextTaskStatusForIir =
         linkedTaskForIir?.status === 'Complete' ? 'Complete' : 'Review';
 
@@ -564,12 +726,12 @@ export async function reviewNcr(req, res, next) {
         {
           $set: {
             status: nextTaskStatusForIir,
+            ...tracking.taskBaselineFields,
             'iirReport.acceptedQty': clearedLotQty,
             'iirReport.rejectedQty': 0,
-            'iirReport.disposition': 'Accepted',
             'iirReport.grnClosed': false,
             'iirReport.grnClosedAt': null,
-            'iirReport.reviewedAt': ncr.reviewedAt,
+            'iirReport.reviewedAt': reviewedAt,
             'iirReport.reviewedBy': actorEmail,
             'iirReport.reviewedByName': actorName,
             ...(ncr.managerNotes
@@ -584,6 +746,122 @@ export async function reviewNcr(req, res, next) {
       return res.json({ data: ncr });
     }
 
+    if (action === 'approve_drn') {
+      if (ncr.category && ncr.category !== 'Inward Inspection') {
+        return res.status(400).json({
+          error: 'DRN approval is only eligible for Inward Inspection NCR records, not FIR or VIR.',
+        });
+      }
+      if (ncr.status !== 'DRN Issued' && !ncr.drnNumber) {
+        return res.status(400).json({
+          error: 'Issue a DRN from rejected NCR quantities before approving DRN.',
+        });
+      }
+      const confirmedPartName = String(req.body?.partName ?? '').trim();
+      const confirmedPartNumber = String(req.body?.partNumber ?? '').trim();
+      const confirmedVendorName = String(req.body?.vendorName ?? '').trim();
+      const confirmedRejectionReason = String(req.body?.rejectionReason ?? '').trim();
+      const detailsConfirmed = req.body?.detailsConfirmed === true;
+
+      if (
+        !confirmedPartName ||
+        !confirmedPartNumber ||
+        !confirmedVendorName ||
+        !confirmedRejectionReason ||
+        !detailsConfirmed
+      ) {
+        return res.status(400).json({
+          error:
+            'QC Manager must confirm the correct Part Name, Part No, Vendor Name, and Rejection Reason before approving this DRN.',
+        });
+      }
+
+      const approvedAt = new Date();
+      ncr.partName = confirmedPartName;
+      ncr.partNumber = confirmedPartNumber;
+      ncr.vendorName = confirmedVendorName;
+      ncr.title = `NCR — ${confirmedPartName} (${confirmedPartNumber})`;
+      if (!Array.isArray(ncr.rejections) || ncr.rejections.length === 0) {
+        ncr.rejections = [
+          {
+            qty: Math.max(0, Number(ncr.rejectedToDrnQty || ncr.rejectedQty || 0)),
+            reason: confirmedRejectionReason,
+            observedMeasurement: '',
+          },
+        ];
+      } else if (ncr.rejections.length === 1) {
+        ncr.rejections[0].reason = confirmedRejectionReason;
+      }
+
+      ncr.drnStatus = 'Approved';
+      ncr.drnApprovedAt = approvedAt;
+      ncr.drnApprovedBy = actorEmail;
+      ncr.drnApprovedByName = actorName;
+      ncr.drnApprovalConfirmation = {
+        partName: confirmedPartName,
+        partNumber: confirmedPartNumber,
+        vendorName: confirmedVendorName,
+        rejectionReason: confirmedRejectionReason,
+        confirmedBy: actorEmail,
+        confirmedByName: actorName,
+        confirmedAt: approvedAt,
+      };
+      ncr.reviewedAt = approvedAt;
+      ncr.reviewedBy = actorEmail;
+      ncr.reviewedByName = actorName;
+
+      const linkedTask = ncr.taskId ? await Task.findById(ncr.taskId) : null;
+      if (linkedTask) {
+        const prevDetails =
+          linkedTask.details && typeof linkedTask.details === 'object' ? linkedTask.details : {};
+        const detailKeyName =
+          prevDetails.assemblyName && !prevDetails.partName ? 'assemblyName' : 'partName';
+        const vendorKeyName =
+          prevDetails.supplierName && !prevDetails.vendorName ? 'supplierName' : 'vendorName';
+        linkedTask.details = {
+          ...prevDetails,
+          [detailKeyName]: confirmedPartName,
+          partNumber: confirmedPartNumber,
+          [vendorKeyName]: confirmedVendorName,
+        };
+        linkedTask.title = `${confirmedPartName} (${confirmedPartNumber})`;
+        if (typeof linkedTask.markModified === 'function') {
+          linkedTask.markModified('details');
+        }
+        await linkedTask.save();
+      }
+
+      ncr.grnClosed = false;
+      ncr.grnClosedAt = null;
+      ncr.managerDecision = `DRN Approved (${ncr.drnNumber}) · Confirmed ${confirmedPartName} (${confirmedPartNumber}) / ${confirmedVendorName} · Pending GRN Verification & Approval`;
+
+      await ncr.save();
+
+      if (ncr.taskId) {
+        await Task.updateOne(
+          { _id: ncr.taskId },
+          {
+            $set: {
+              status: 'Complete',
+              'iirReport.grnClosed': false,
+              'iirReport.grnClosedAt': null,
+              'iirReport.reviewedAt': approvedAt,
+              'iirReport.reviewedBy': actorEmail,
+              'iirReport.reviewedByName': actorName,
+              'iirReport.completedAt': approvedAt,
+              'iirReport.completedBy': actorEmail,
+              'iirReport.completedByName': actorName,
+              ...(ncr.managerNotes ? { 'iirReport.managerReviewNotes': ncr.managerNotes } : {}),
+            },
+          }
+        );
+      }
+
+      publishQmsEvent({ scope: 'ncrs', action: 'approve_drn', entityId: ncr._id, actorEmail });
+      publishQmsEvent({ scope: 'tasks', action: 'update', entityId: ncr.taskId, actorEmail });
+      return res.json({ data: ncr });
+    }
+
     if (action === 'close_grn') {
       if (['Review', 'Pending Approval'].includes(ncr.status)) {
         return res.status(400).json({
@@ -593,7 +871,66 @@ export async function reviewNcr(req, res, next) {
               : 'Register DRN or Move to IIR (or another disposition) before closing GRN.',
         });
       }
+      if (
+        (ncr.status === 'DRN Issued' || Boolean(ncr.drnNumber)) &&
+        ncr.drnStatus !== 'Approved'
+      ) {
+        const confirmedPartName = String(req.body?.partName ?? '').trim();
+        const confirmedPartNumber = String(req.body?.partNumber ?? '').trim();
+        const confirmedVendorName = String(req.body?.vendorName ?? '').trim();
+        const confirmedRejectionReason = String(req.body?.rejectionReason ?? '').trim();
+        const detailsConfirmed = req.body?.detailsConfirmed === true;
+        if (
+          !confirmedPartName ||
+          !confirmedPartNumber ||
+          !confirmedVendorName ||
+          !confirmedRejectionReason ||
+          !detailsConfirmed
+        ) {
+          return res.status(400).json({
+            error:
+              'QC Manager must confirm the correct Part Name, Part No, Vendor Name, and Rejection Reason before approving this DRN and closing GRN.',
+          });
+        }
+        const approvedAt = new Date();
+        ncr.partName = confirmedPartName;
+        ncr.partNumber = confirmedPartNumber;
+        ncr.vendorName = confirmedVendorName;
+        ncr.title = `NCR — ${confirmedPartName} (${confirmedPartNumber})`;
+        ncr.drnStatus = 'Approved';
+        ncr.drnApprovedAt = approvedAt;
+        ncr.drnApprovedBy = actorEmail;
+        ncr.drnApprovedByName = actorName;
+        ncr.drnApprovalConfirmation = {
+          partName: confirmedPartName,
+          partNumber: confirmedPartNumber,
+          vendorName: confirmedVendorName,
+          rejectionReason: confirmedRejectionReason,
+          confirmedBy: actorEmail,
+          confirmedByName: actorName,
+          confirmedAt: approvedAt,
+        };
+      }
       const linkedTask = ncr.taskId ? await Task.findById(ncr.taskId) : null;
+      if (linkedTask && ncr.drnApprovalConfirmation?.confirmedAt) {
+        const prevDetails =
+          linkedTask.details && typeof linkedTask.details === 'object' ? linkedTask.details : {};
+        const detailKeyName =
+          prevDetails.assemblyName && !prevDetails.partName ? 'assemblyName' : 'partName';
+        const vendorKeyName =
+          prevDetails.supplierName && !prevDetails.vendorName ? 'supplierName' : 'vendorName';
+        linkedTask.details = {
+          ...prevDetails,
+          [detailKeyName]: ncr.partName,
+          partNumber: ncr.partNumber,
+          [vendorKeyName]: ncr.vendorName,
+        };
+        linkedTask.title = ncr.partNumber ? `${ncr.partName} (${ncr.partNumber})` : ncr.partName;
+        if (typeof linkedTask.markModified === 'function') {
+          linkedTask.markModified('details');
+        }
+        await linkedTask.save();
+      }
       const splitStatus = await getSplitBatchStatus(linkedTask, {
         overrideCompletedTaskId: linkedTask?._id,
         ignoreNcrId: ncr._id,
@@ -611,7 +948,7 @@ export async function reviewNcr(req, res, next) {
       ncr.reviewedByName = actorName;
       ncr.managerDecision =
         ncr.status === 'DRN Issued'
-          ? `Registered DRN (${ncr.drnNumber}) & GRN Closed`
+          ? `DRN Approved (${ncr.drnNumber}) & GRN Closed`
           : ncr.status === 'Approved'
             ? `Moved to IIR (${ncr.iirNumber || 'IIR'}) & GRN Closed`
             : ncr.managerDecision || `${ncr.status} & GRN Closed`;
@@ -692,25 +1029,6 @@ export async function reviewNcr(req, res, next) {
       }
 
       const linkedTask = await Task.findById(ncr.taskId);
-      const origNcrAccepted =
-        ncr.inspectorAcceptedQty !== null && ncr.inspectorAcceptedQty !== undefined
-          ? Number(ncr.inspectorAcceptedQty)
-          : Number(ncr.acceptedQty || 0);
-      const origNcrRejected =
-        ncr.inspectorRejectedQty !== null && ncr.inspectorRejectedQty !== undefined
-          ? Number(ncr.inspectorRejectedQty)
-          : Number(ncr.rejectedQty || 0);
-      const origIirAccepted =
-        linkedTask?.iirReport?.inspectorAcceptedQty !== null &&
-        linkedTask?.iirReport?.inspectorAcceptedQty !== undefined
-          ? Number(linkedTask.iirReport.inspectorAcceptedQty)
-          : Number(linkedTask?.iirReport?.acceptedQty ?? ncr.acceptedQty ?? 0);
-      const origIirRejected =
-        linkedTask?.iirReport?.inspectorRejectedQty !== null &&
-        linkedTask?.iirReport?.inspectorRejectedQty !== undefined
-          ? Number(linkedTask.iirReport.inspectorRejectedQty)
-          : Number(linkedTask?.iirReport?.rejectedQty ?? ncr.rejectedQty ?? 0);
-
       const baseIirAccepted = Number(
         linkedTask?.iirReport?.acceptedQty ?? ncr.acceptedQty ?? 0
       );
@@ -720,6 +1038,19 @@ export async function reviewNcr(req, res, next) {
         Number(ncr.conditionallyApprovedQty || 0) + qtyToApprove;
       const reviewedAt = new Date();
       const condNote = ncr.managerNotes || '';
+      const tracking = buildPostNcrTrackingUpdate({
+        ncr,
+        linkedTask,
+        type: 'conditional_approve',
+        label: 'Conditionally Approved',
+        qty: qtyToApprove,
+        docNumber: ncr.iirNumber || ncr.ncrNumber || '',
+        postNcrDisposition: 'Conditionally Approved',
+        actorEmail,
+        actorName,
+        actedAt: reviewedAt,
+        notes: condNote,
+      });
       const ncrCondEntry = {
         qty: qtyToApprove,
         approvedBy: actorEmail,
@@ -742,12 +1073,13 @@ export async function reviewNcr(req, res, next) {
         iirCondEntry,
       ];
 
-      ncr.inspectorAcceptedQty = origNcrAccepted;
-      ncr.inspectorRejectedQty = origNcrRejected;
+      ncr.inspectorAcceptedQty = tracking.origNcrAccepted;
+      ncr.inspectorRejectedQty = tracking.origNcrRejected;
       ncr.acceptedQty = Number(ncr.acceptedQty || 0) + qtyToApprove;
       ncr.rejectedQty = remainingRejected;
       ncr.conditionallyApprovedQty = totalConditionallyApproved;
       ncr.conditionalApprovals = nextNcrApprovals;
+      ncr.postNcrActions = tracking.nextNcrActions;
       ncr.dispositionPath = 'Conditionally Approved';
       ncr.proposedConditionalQty = 0;
       ncr.reviewedAt = reviewedAt;
@@ -770,8 +1102,7 @@ export async function reviewNcr(req, res, next) {
         await ncr.save();
 
         const taskUpdateFields = {
-          'iirReport.inspectorAcceptedQty': origIirAccepted,
-          'iirReport.inspectorRejectedQty': origIirRejected,
+          ...tracking.taskBaselineFields,
           'iirReport.acceptedQty': updatedIirAccepted,
           'iirReport.rejectedQty': remainingRejected,
           'iirReport.conditionallyApprovedQty': totalConditionallyApproved,
@@ -781,7 +1112,6 @@ export async function reviewNcr(req, res, next) {
           'iirReport.reviewedByName': actorName,
           'iirReport.managerReviewNotes': ncr.managerNotes || ncr.managerDecision,
           status: 'Complete',
-          'iirReport.disposition': 'Conditionally Approved',
           'iirReport.grnClosed': canCloseNow,
           'iirReport.grnClosedAt': canCloseNow ? reviewedAt : null,
           'iirReport.completedAt': reviewedAt,
@@ -811,13 +1141,11 @@ export async function reviewNcr(req, res, next) {
           { _id: ncr.taskId },
           {
             $set: {
-              'iirReport.inspectorAcceptedQty': origIirAccepted,
-              'iirReport.inspectorRejectedQty': origIirRejected,
+              ...tracking.taskBaselineFields,
               'iirReport.acceptedQty': updatedIirAccepted,
               'iirReport.rejectedQty': remainingRejected,
               'iirReport.conditionallyApprovedQty': totalConditionallyApproved,
               'iirReport.conditionalApprovals': nextIirApprovals,
-              'iirReport.disposition': 'Conditionally Approved',
               'iirReport.reviewedAt': reviewedAt,
               'iirReport.reviewedBy': actorEmail,
               'iirReport.reviewedByName': actorName,

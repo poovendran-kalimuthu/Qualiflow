@@ -15,12 +15,16 @@ import { publishQmsEvent } from '../utils/realtimeBus.js';
 import {
   buildSplitGrnBlockerMessage,
   closeBatchGrnRecords,
+  getSplitBatchGrn,
   getSplitBatchStatus,
+  syncSplitBatchGrn,
 } from '../utils/splitBatchGrn.js';
 
-function getFinancialYearCode(date = new Date()) {
-  const month = date.getMonth();
-  const fullYear = date.getFullYear();
+function getFinancialYearCode(dateInput = new Date()) {
+  const date = dateInput instanceof Date ? dateInput : new Date(dateInput || Date.now());
+  const validDate = Number.isNaN(date.getTime()) ? new Date() : date;
+  const month = validDate.getMonth();
+  const fullYear = validDate.getFullYear();
   const startYear = (month >= 3 ? fullYear : fullYear - 1) % 100;
   const endYear = (startYear + 1) % 100;
   return `${String(startYear).padStart(2, '0')}-${String(endYear).padStart(2, '0')}`;
@@ -147,6 +151,9 @@ function isTaskAcceptedByUser(task, user) {
 
 function canApproveSubmittedIir(task, user) {
   if (!task || !user) return false;
+  if (task.category === 'Device Inspection') {
+    return ['QC Manager', 'Administration'].includes(user.role);
+  }
   if (user.role === 'Administration') return true;
 
   const canApproveRole =
@@ -171,6 +178,9 @@ function canApproveSubmittedIir(task, user) {
 
 function buildTaskAccessDeniedError(task, actionLabel = 'work on this task') {
   if (task?.status === 'Review') {
+    if (task.category === 'Device Inspection') {
+      return `Access denied: Device Inspection FIR review and approval is restricted to QC Manager only.`;
+    }
     const approverLabel =
       (task.assignedByRole === 'QC Inspector'
         ? task.taskApprovedByName || task.taskApprovedBy
@@ -254,7 +264,7 @@ async function resolveAssignee(rawName = '', rawEmail = '') {
   return { assignedTo: cleanName, assignedToEmail: '' };
 }
 
-async function resolveTaskAssignmentPayload(body = {}) {
+async function resolveTaskAssignmentPayload(body = {}, { singleAssigneeOnly = false } = {}) {
   const rawList = Array.isArray(body?.assignedInspectors) ? body.assignedInspectors : null;
   if (rawList !== null && rawList.length > 0) {
     const seen = new Set();
@@ -273,6 +283,7 @@ async function resolveTaskAssignmentPayload(body = {}) {
         name: resolved.assignedTo,
         email: resolved.assignedToEmail,
       });
+      if (singleAssigneeOnly) break;
     }
     if (assignees.length === 0) {
       return { assignedTo: 'Unassigned', assignedToEmail: '', assignedInspectors: [] };
@@ -319,6 +330,7 @@ const CATEGORY_SCHEMA = {
     { key: 'serialNumber', label: 'Serial / Unit Number', required: true },
     { key: 'firmwareVersion', label: 'Firmware / Build Version', required: false },
     { key: 'testRigId', label: 'Test Rig / Calibration ID', required: true },
+    { key: 'productionOrderNumber', label: 'Production Order No', required: false },
     { key: 'inspectionStage', label: 'Device Stage', required: false },
   ],
   'Vendor-line Inspection': [
@@ -339,12 +351,17 @@ const INWARD_SUBASSEMBLY_FIELDS = [
   { key: 'assemblyName', label: 'Assembly Name', required: true },
   { key: 'deviceName', label: 'Device Name', required: true },
   { key: 'vendorName', label: 'Vendor Name', required: false },
+  { key: 'workOrderNumber', label: 'Production Order / Work Order No', required: false },
   { key: 'receivedQty', label: 'Received Quantity', required: true },
 ];
 
+const DEVICE_CATEGORIES = ['New', 'Refurbished'];
+
 const DEVICE_STREAMLINED_FIELDS = [
   { key: 'deviceModel', label: 'Device / Model', required: true },
+  { key: 'deviceCategory', label: 'Device Category', required: false, defaultValue: 'New' },
   { key: 'inspectionDescription', label: 'Inspection Description', required: true },
+  { key: 'productionOrderNumber', label: 'Production Order No', required: false },
 ];
 
 const SUBCATEGORY_SCHEMA = {
@@ -381,6 +398,20 @@ function sanitizeCategoryDetails(category, subCategory, rawDetails = {}) {
         };
       }
       strVal = matchedDesc;
+    }
+    if (field.key === 'deviceCategory') {
+      const candidate = strVal || field.defaultValue || '';
+      if (candidate) {
+        const matchedCat = DEVICE_CATEGORIES.find(
+          (opt) => opt.toLowerCase() === candidate.toLowerCase()
+        );
+        if (!matchedCat) {
+          return {
+            error: `Device Category must be one of: ${DEVICE_CATEGORIES.join(', ')}.`,
+          };
+        }
+        strVal = matchedCat;
+      }
     }
     if (field.key === 'receivedQty' && strVal) {
       const qty = Number(strVal);
@@ -461,9 +492,12 @@ export async function listTasks(req, res, next) {
         { 'details.assemblyName': regex },
         { 'details.deviceName': regex },
         { 'details.deviceModel': regex },
+        { 'details.deviceCategory': regex },
         { 'details.inspectionDescription': regex },
         { 'details.vendorName': regex },
         { 'details.grnNumber': regex },
+        { 'details.workOrderNumber': regex },
+        { 'details.productionOrderNumber': regex },
       ];
     }
 
@@ -616,13 +650,8 @@ export async function createTask(req, res, next) {
         }
 
         const entryInspectors = [{ name: entry.assignedTo, email: entry.assignedToEmail }];
-        const splitFirNumber =
-          category === 'Device Inspection'
-            ? await generateNextIirNumber(new Date(), category)
-            : '';
         const created = await Task.create({
           taskCode: candidateCode,
-          ...(splitFirNumber ? { iirNumber: splitFirNumber } : {}),
           title: derivedTitle,
           category,
           subCategory,
@@ -667,30 +696,28 @@ export async function createTask(req, res, next) {
     }
 
     const { assignedTo, assignedToEmail, assignedInspectors } =
-      await resolveTaskAssignmentPayload({
-        assignedTo: rawAssignedTo,
-        assignedToEmail: rawAssignedToEmail,
-        assignedInspectors: req.body?.assignedInspectors,
-      });
+      await resolveTaskAssignmentPayload(
+        {
+          assignedTo: rawAssignedTo,
+          assignedToEmail: rawAssignedToEmail,
+          assignedInspectors: req.body?.assignedInspectors,
+        },
+        { singleAssigneeOnly: category === 'Device Inspection' }
+      );
 
     if (
       SUBCATEGORY_REQUIRED_ASSIGNMENT.has(subCategory) &&
       assignedInspectors.length === 0
     ) {
       return res.status(400).json({
-        error: `Select at least one QC inspector for ${subCategory}.`,
+        error: `Select a QC inspector for ${subCategory}.`,
       });
     }
 
     const hasAssignees = isTaskAssigned({ assignedTo, assignedToEmail, assignedInspectors });
-    const initialIirNumber =
-      category === 'Device Inspection'
-        ? await generateNextIirNumber(new Date(), category)
-        : '';
 
     const created = await Task.create({
       taskCode: baseCode,
-      ...(initialIirNumber ? { iirNumber: initialIirNumber } : {}),
       title: derivedTitle,
       category,
       subCategory,
@@ -832,13 +859,15 @@ export async function updateTask(req, res, next) {
       req.body?.assignedTo !== undefined ||
       req.body?.assignedToEmail !== undefined
     ) {
-      const resolved = await resolveTaskAssignmentPayload(req.body);
+      const resolved = await resolveTaskAssignmentPayload(req.body, {
+        singleAssigneeOnly: existing.category === 'Device Inspection',
+      });
       if (
         SUBCATEGORY_REQUIRED_ASSIGNMENT.has(existing.subCategory) &&
         resolved.assignedInspectors.length === 0
       ) {
         return res.status(400).json({
-          error: `Select at least one QC inspector for ${existing.subCategory}.`,
+          error: `Select a QC inspector for ${existing.subCategory}.`,
         });
       }
       existing.assignedTo = resolved.assignedTo;
@@ -884,6 +913,12 @@ export async function updateTask(req, res, next) {
     }
 
     await existing.save();
+    const updatedTaskGrn = String(
+      existing.details?.grnNumber || existing.details?.poOrGrnNumber || ''
+    ).trim();
+    if (req.body?.details !== undefined && updatedTaskGrn) {
+      await syncSplitBatchGrn({ task: existing, grnNumber: updatedTaskGrn });
+    }
     publishQmsEvent({
       scope: 'tasks',
       action: 'update',
@@ -952,6 +987,12 @@ export async function acceptTask(req, res, next) {
     }
 
     await existing.save();
+    const updatedTaskGrn = String(
+      existing.details?.grnNumber || existing.details?.poOrGrnNumber || ''
+    ).trim();
+    if (req.body?.details !== undefined && updatedTaskGrn) {
+      await syncSplitBatchGrn({ task: existing, grnNumber: updatedTaskGrn });
+    }
     publishQmsEvent({
       scope: 'tasks',
       action: 'update',
@@ -1103,6 +1144,55 @@ export async function submitTaskIir(req, res, next) {
       }
       const actorEmail = normalizeEmail(req.user?.email || '');
       const actorName = String(req.user?.name || actorEmail).trim();
+      const batchGrnForClose = String(
+        req.body?.grnNumber || (await getSplitBatchGrn(existing)) || ''
+      ).trim();
+      const incomingProdOrderForClose = String(
+        req.body?.productionOrderNumber || existing.details?.productionOrderNumber || ''
+      ).trim();
+      const incomingWorkOrderForClose = String(
+        req.body?.workOrderNumber || existing.details?.workOrderNumber || ''
+      ).trim();
+
+      if (
+        existing.category === 'Device Inspection' &&
+        !incomingProdOrderForClose &&
+        !incomingWorkOrderForClose
+      ) {
+        return res.status(400).json({
+          error: 'Production Order / Work Order No is mandatory before closing this FIR.',
+        });
+      }
+      if (
+        existing.subCategory === 'Sub - Assembly QC' &&
+        !incomingWorkOrderForClose &&
+        !incomingProdOrderForClose
+      ) {
+        return res.status(400).json({
+          error: 'Work Order No is mandatory before closing this Work Order.',
+        });
+      }
+
+      if (batchGrnForClose || incomingProdOrderForClose || incomingWorkOrderForClose) {
+        existing.details = {
+          ...(existing.details || {}),
+          ...(batchGrnForClose ? { grnNumber: batchGrnForClose } : {}),
+          ...(batchGrnForClose &&
+          (existing.subCategory === 'Bought - out (Consumables)' ||
+            existing.details?.poOrGrnNumber !== undefined)
+            ? { poOrGrnNumber: batchGrnForClose }
+            : {}),
+          ...(incomingProdOrderForClose
+            ? { productionOrderNumber: incomingProdOrderForClose }
+            : {}),
+          ...(incomingWorkOrderForClose
+            ? { workOrderNumber: incomingWorkOrderForClose }
+            : {}),
+        };
+        if (typeof existing.markModified === 'function') {
+          existing.markModified('details');
+        }
+      }
       if (!existing.iirNumber) {
         existing.iirNumber = await generateNextIirNumber(
           existing.acceptedAt || new Date(),
@@ -1129,6 +1219,9 @@ export async function submitTaskIir(req, res, next) {
         updatedAt: now,
       };
       await existing.save();
+      if (batchGrnForClose) {
+        await syncSplitBatchGrn({ task: existing, grnNumber: batchGrnForClose });
+      }
       await closeBatchGrnRecords({
         taskIds: splitStatus.siblingIds,
         actorEmail,
@@ -1141,10 +1234,11 @@ export async function submitTaskIir(req, res, next) {
       return res.json({ data: existing });
     }
 
+    const docCode = getInspectionRefPrefix(existing.category);
     if (!canUserWorkOnTask(existing, req.user)) {
       const actionLabel =
         existing.status === 'Review'
-          ? 'approve or return this completed IIR'
+          ? `approve or return this completed ${docCode}`
           : 'work on or complete this inspection';
       return res.status(403).json({
         error: buildTaskAccessDeniedError(existing, actionLabel),
@@ -1152,7 +1246,7 @@ export async function submitTaskIir(req, res, next) {
     }
 
     if (existing.status === 'Complete') {
-      return res.status(400).json({ error: 'This IIR has already been completed.' });
+      return res.status(400).json({ error: `This ${docCode} has already been completed.` });
     }
 
     const action = ['draft', 'review', 'complete', 'return'].includes(req.body?.action)
@@ -1165,7 +1259,7 @@ export async function submitTaskIir(req, res, next) {
       return res.status(403).json({
         error: buildTaskAccessDeniedError(
           { ...existing.toObject?.(), status: 'Review', ...existing },
-          'approve or return submitted IIRs'
+          `approve or return submitted ${docCode}s`
         ),
       });
     }
@@ -1177,7 +1271,7 @@ export async function submitTaskIir(req, res, next) {
     ) {
       return res.status(403).json({
         error:
-          'IIR inspection data is locked while in Review. Return it to the assignee for edits, or Approve/Return.',
+          `${docCode} inspection data is locked while in Review. Return it to the assignee for edits, or Approve/Return.`,
       });
     }
 
@@ -1202,11 +1296,22 @@ export async function submitTaskIir(req, res, next) {
       rawAcceptedInput === '' || rawAcceptedInput === undefined || rawAcceptedInput === null
         ? 0
         : Number(rawAcceptedInput);
-    const rawDisposition = String(sourceReport.disposition ?? '').trim();
-    if ((targetAction === 'review' || targetAction === 'complete') && !VALID_IIR_DISPOSITIONS.includes(rawDisposition)) {
+    const isDeviceFir = existing.category === 'Device Inspection';
+    const rawDisposition = isDeviceFir
+      ? 'Accepted'
+      : String(sourceReport.disposition ?? '').trim();
+    if (
+      !isDeviceFir &&
+      (targetAction === 'review' || targetAction === 'complete') &&
+      !VALID_IIR_DISPOSITIONS.includes(rawDisposition)
+    ) {
       return res.status(400).json({ error: 'Select a valid Disposition manually before submitting.' });
     }
-    const disposition = VALID_IIR_DISPOSITIONS.includes(rawDisposition) ? rawDisposition : '';
+    const disposition = isDeviceFir
+      ? 'Accepted'
+      : VALID_IIR_DISPOSITIONS.includes(rawDisposition)
+        ? rawDisposition
+        : '';
     const ncrNumber = String(sourceReport.ncrNumber || '').trim();
     const remarks = String(sourceReport.remarks || '').trim();
     const managerReviewNotes = String(req.body?.managerReviewNotes || '').trim();
@@ -1214,7 +1319,15 @@ export async function submitTaskIir(req, res, next) {
     const existingGrnNumber = String(
       existing.details?.grnNumber || existing.details?.poOrGrnNumber || ''
     ).trim();
-    const resolvedGrnNumber = incomingGrnNumber || existingGrnNumber;
+    const inheritedBatchGrn =
+      !incomingGrnNumber && !existingGrnNumber ? await getSplitBatchGrn(existing) : '';
+    const resolvedGrnNumber = incomingGrnNumber || existingGrnNumber || inheritedBatchGrn;
+    const incomingWorkOrderNumber = String(req.body?.workOrderNumber ?? '').trim();
+    const resolvedWorkOrderNumber =
+      incomingWorkOrderNumber || String(existing.details?.workOrderNumber || '').trim();
+    const incomingProdOrderNumber = String(req.body?.productionOrderNumber ?? '').trim();
+    const resolvedProdOrderNumber =
+      incomingProdOrderNumber || String(existing.details?.productionOrderNumber || '').trim();
 
     if (
       targetAction === 'complete' &&
@@ -1224,6 +1337,26 @@ export async function submitTaskIir(req, res, next) {
     ) {
       return res.status(400).json({
         error: 'GRN Number is mandatory before approving this IIR.',
+      });
+    }
+    if (
+      targetAction === 'complete' &&
+      existing.category === 'Device Inspection' &&
+      !resolvedProdOrderNumber &&
+      !resolvedWorkOrderNumber
+    ) {
+      return res.status(400).json({
+        error: 'Production Order / Work Order No is mandatory before approving this FIR.',
+      });
+    }
+    if (
+      targetAction === 'complete' &&
+      existing.subCategory === 'Sub - Assembly QC' &&
+      !resolvedWorkOrderNumber &&
+      !resolvedProdOrderNumber
+    ) {
+      return res.status(400).json({
+        error: 'Production Order / Work Order No is mandatory before approving this Work Order inspection.',
       });
     }
 
@@ -1250,7 +1383,11 @@ export async function submitTaskIir(req, res, next) {
         ? Math.max(0, sampledQty - effectiveAcceptedQty)
         : 0;
 
-    const rawRejections = Array.isArray(sourceReport.rejections) ? sourceReport.rejections : [];
+    const rawRejections = isDeviceFir
+      ? []
+      : Array.isArray(sourceReport.rejections)
+        ? sourceReport.rejections
+        : [];
     const rejections = [];
     for (let i = 0; i < rawRejections.length; i += 1) {
       const item = rawRejections[i] || {};
@@ -1279,8 +1416,69 @@ export async function submitTaskIir(req, res, next) {
       ? Math.max(1, Math.min(20, Math.floor(rawSampleCount)))
       : 1;
 
+    const actorEmailForParts = normalizeEmail(req.user?.email || '');
+    const actorNameForParts = String(req.user?.name || actorEmailForParts).trim();
+    const isVendorVir = existing.category === 'Vendor-line Inspection';
+    const rawVirParts =
+      isVendorVir && Array.isArray(sourceReport.virParts) ? sourceReport.virParts : [];
+    const virParts = rawVirParts
+      .map((p, idx) => {
+        const pSampled = Math.max(0, Number(p?.sampledQty || 0) || 0);
+        const pAccepted = Math.max(0, Number(p?.acceptedQty || 0) || 0);
+        const pRejected = Math.max(0, pSampled - pAccepted);
+        const pDisp = VALID_IIR_DISPOSITIONS.includes(p?.disposition) ? p.disposition : '';
+        const isDispatched = Boolean(p?.approvedForDispatch);
+        return {
+          partKey: String(p?.partKey || `part-${idx + 1}`).trim(),
+          partName: String(p?.partName || '').trim(),
+          deviceName: String(p?.deviceName || '').trim(),
+          sampledQty: pSampled,
+          acceptedQty: pAccepted,
+          rejectedQty: pRejected,
+          disposition: pDisp,
+          rejectionReason: String(p?.rejectionReason || '').trim(),
+          approvedForDispatch: isDispatched,
+          dispatchedAt: isDispatched ? p?.dispatchedAt || new Date() : null,
+          dispatchedBy: isDispatched ? p?.dispatchedBy || actorEmailForParts : '',
+          dispatchedByName: isDispatched ? p?.dispatchedByName || actorNameForParts : '',
+        };
+      })
+      .filter((p) => p.partName || p.deviceName || targetAction === 'draft');
+    const virPartMap = new Map(virParts.map((p) => [p.partKey, p]));
+
     const rawChecks = Array.isArray(sourceReport.checks) ? sourceReport.checks : [];
-    const checks = rawChecks
+    if (isDeviceFir && rawChecks.length > 100) {
+      return res.status(400).json({
+        error: 'Maximum 100 devices allowed per Device Inspection report.',
+      });
+    }
+    if (isDeviceFir) {
+      const passedRowByPid = new Map();
+      for (let i = 0; i < rawChecks.length; i += 1) {
+        const rawPid = String(
+          rawChecks[i]?.productId ?? rawChecks[i]?.parameter ?? ''
+        );
+        const rowTag = String(i + 1).padStart(2, '0');
+        if (rawPid && /\s/.test(rawPid)) {
+          return res.status(400).json({
+            error: `Product ID on device row ${rowTag} ("${rawPid.trim() || rawPid}") cannot contain spaces.`,
+          });
+        }
+        const trimmedPid = rawPid.trim();
+        if (!trimmedPid) continue;
+        const pidKey = trimmedPid.toLowerCase();
+        if (passedRowByPid.has(pidKey)) {
+          const passedTag = String(passedRowByPid.get(pidKey) + 1).padStart(2, '0');
+          return res.status(400).json({
+            error: `Product ID "${trimmedPid}" already Passed on device row ${passedTag} and cannot be repeated on device row ${rowTag}.`,
+          });
+        }
+        if (rawChecks[i]?.result === 'Pass') {
+          passedRowByPid.set(pidKey, i);
+        }
+      }
+    }
+    const mappedChecks = rawChecks
       .map((item) => {
         const requestedRowCount = Number(
           item?.sampleCount || (Array.isArray(item?.samples) && item.samples.length) || sampleCount
@@ -1302,10 +1500,30 @@ export async function submitTaskIir(req, res, next) {
         const testedQty = Number.isFinite(rawTested) && rawTested >= 0 ? rawTested : 0;
         const passedQty = Number.isFinite(rawPassed) && rawPassed >= 0 ? rawPassed : 0;
         const rejectedQty = Number.isFinite(rawRejected) && rawRejected >= 0 ? rawRejected : 0;
-        const observedSummary =
-          rawSamples.filter(Boolean).join(', ') || String(item?.observed || '').trim();
+        const rawPid = String(
+          item?.productId || (isDeviceFir ? item?.parameter : '') || ''
+        ).trim();
+        const productId = isDeviceFir ? rawPid.toUpperCase() : rawPid;
+        const reason = String(item?.reason || '').trim();
+        const cleanResult = VALID_CHECK_RESULTS.includes(item?.result) ? item.result : '';
+        const observedSummary = isDeviceFir
+          ? [cleanResult, reason].filter(Boolean).join(' - ')
+          : rawSamples.filter(Boolean).join(', ') || String(item?.observed || '').trim();
+        const partKey = isVendorVir ? String(item?.partKey || '').trim() : '';
+        const matchedPart = partKey ? virPartMap.get(partKey) : null;
+        const partName = isVendorVir
+          ? String(matchedPart?.partName ?? item?.partName ?? '').trim()
+          : '';
+        const deviceName = isVendorVir
+          ? String(matchedPart?.deviceName ?? item?.deviceName ?? '').trim()
+          : '';
         return {
-          parameter: String(item?.parameter || '').trim(),
+          partKey,
+          partName,
+          deviceName,
+          parameter: isDeviceFir ? productId : String(item?.parameter || '').trim(),
+          productId,
+          reason,
           specification: String(item?.specification || '').trim(),
           tolerancePlus: String(item?.tolerancePlus || '').trim(),
           toleranceMinus: String(item?.toleranceMinus || '').trim(),
@@ -1317,25 +1535,35 @@ export async function submitTaskIir(req, res, next) {
           passedQty,
           rejectedQty,
           observed: observedSummary,
-          result: VALID_CHECK_RESULTS.includes(item?.result) ? item.result : 'Pass',
+          result: cleanResult,
+          remarks: String(item?.remarks || '').trim(),
         };
-      })
-      .filter(
-        (item) =>
-          item.parameter ||
-          item.specification ||
-          item.tolerancePlus ||
-          item.toleranceMinus ||
-          item.instrument ||
-          item.uom ||
-          item.testedQty > 0 ||
-          item.passedQty > 0 ||
-          item.rejectedQty > 0 ||
-          item.observed ||
-          item.samples.some(Boolean)
-      );
+      });
+    const checks =
+      isDeviceFir && targetAction === 'draft'
+        ? mappedChecks.slice(0, 100)
+        : mappedChecks.filter(
+            (item) =>
+              item.parameter ||
+              item.productId ||
+              item.reason ||
+              item.specification ||
+              item.tolerancePlus ||
+              item.toleranceMinus ||
+              item.instrument ||
+              item.uom ||
+              item.testedQty > 0 ||
+              item.passedQty > 0 ||
+              item.rejectedQty > 0 ||
+              item.remarks ||
+              (isDeviceFir && Boolean(item.result)) ||
+              item.observed ||
+              item.samples.some(Boolean)
+          );
 
     if (targetAction === 'review' || targetAction === 'complete') {
+      const inspectedQtyLabel = isDeviceFir ? 'Inspected Quantity' : 'Sampled Qty';
+      const passedQtyLabel = isDeviceFir ? 'Passed Quantity' : 'Accepted Qty';
       if (
         rawSampledInput === '' ||
         rawSampledInput === undefined ||
@@ -1344,75 +1572,110 @@ export async function submitTaskIir(req, res, next) {
       ) {
         return res
           .status(400)
-          .json({ error: 'Enter Sampled Qty manually (> 0) before submitting IIR.' });
+          .json({ error: `Enter ${inspectedQtyLabel} manually (> 0) before submitting ${docCode}.` });
       }
       if (!hasAcceptedEntry) {
         return res
           .status(400)
-          .json({ error: 'Enter Accepted Qty manually before submitting IIR.' });
+          .json({ error: `Enter ${passedQtyLabel} manually before submitting ${docCode}.` });
       }
       if (hasReceivedLot && sampledQty > rawReceived) {
         return res.status(400).json({
-          error: `Sampled Qty (${sampledQty}) cannot exceed Received Qty (${rawReceived}).`,
+          error: `${inspectedQtyLabel} (${sampledQty}) cannot exceed Received Qty (${rawReceived}).`,
         });
       }
       if (hasReceivedLot && effectiveAcceptedQty > rawReceived) {
         return res.status(400).json({
-          error: `Accepted Qty (${effectiveAcceptedQty}) cannot exceed Received Qty (${rawReceived}).`,
+          error: `${passedQtyLabel} (${effectiveAcceptedQty}) cannot exceed Received Qty (${rawReceived}).`,
         });
       }
       if (!hasReceivedLot && effectiveAcceptedQty > sampledQty) {
         return res.status(400).json({
-          error: `Accepted Qty (${effectiveAcceptedQty}) cannot exceed Sampled Qty (${sampledQty}).`,
+          error: `${passedQtyLabel} (${effectiveAcceptedQty}) cannot exceed ${inspectedQtyLabel} (${sampledQty}).`,
         });
       }
-      for (let i = 0; i < rejections.length; i += 1) {
-        const rejRow = rejections[i];
-        if (rejRow.qty > 0 && !rejRow.reason) {
-          return res.status(400).json({
-            error: `Enter Reason for Rejection on rejection row ${i + 1} (Qty ${rejRow.qty}).`,
-          });
+      if (!isDeviceFir) {
+        for (let i = 0; i < rejections.length; i += 1) {
+          const rejRow = rejections[i];
+          if (rejRow.qty > 0 && !rejRow.reason) {
+            return res.status(400).json({
+              error: `Enter Reason for Rejection on rejection row ${i + 1} (Qty ${rejRow.qty}).`,
+            });
+          }
+          if (rejRow.reason && rejRow.qty <= 0) {
+            return res.status(400).json({
+              error: `Enter a rejected quantity greater than 0 for "${rejRow.reason}".`,
+            });
+          }
+          if (
+            rejRow.qty > 0 &&
+            isDimensionalRejectionReason(rejRow.reason) &&
+            !rejRow.observedMeasurement
+          ) {
+            return res.status(400).json({
+              error: `Enter Observed Measurement for dimensional rejection on row ${i + 1} ("${rejRow.reason}").`,
+            });
+          }
         }
-        if (rejRow.reason && rejRow.qty <= 0) {
-          return res.status(400).json({
-            error: `Enter a rejected quantity greater than 0 for "${rejRow.reason}".`,
-          });
-        }
-        if (
-          rejRow.qty > 0 &&
-          isDimensionalRejectionReason(rejRow.reason) &&
-          !rejRow.observedMeasurement
-        ) {
-          return res.status(400).json({
-            error: `Enter Observed Measurement for dimensional rejection on row ${i + 1} ("${rejRow.reason}").`,
-          });
-        }
-      }
-      const prevCondApprovedQty = Number(existing.iirReport?.conditionallyApprovedQty || 0);
-      const expectedRejectionTotal =
-        prevCondApprovedQty > 0 && targetAction === 'complete'
-          ? Number(
-              existing.iirReport?.inspectorRejectedQty ??
-                effectiveRejectedQty + prevCondApprovedQty
-            )
-          : effectiveRejectedQty;
+        const prevCondApprovedQty = Number(existing.iirReport?.conditionallyApprovedQty || 0);
+        const prevRejectedToDrnQty = Number(existing.iirReport?.rejectedToDrnQty || 0);
+        const hasPriorPostNcr =
+          prevCondApprovedQty > 0 ||
+          prevRejectedToDrnQty > 0 ||
+          Boolean(existing.iirReport?.postNcrDisposition) ||
+          (Array.isArray(existing.iirReport?.postNcrActions) &&
+            existing.iirReport.postNcrActions.length > 0);
+        const expectedRejectionTotal =
+          hasPriorPostNcr && targetAction === 'complete'
+            ? Number(
+                existing.iirReport?.inspectorRejectedQty ??
+                  effectiveRejectedQty + prevCondApprovedQty
+              )
+            : effectiveRejectedQty;
 
-      if (expectedRejectionTotal > 0) {
-        if (rejections.length === 0) {
-          return res.status(400).json({
-            error: `Enter the reason(s) for the ${expectedRejectionTotal} rejected quantity in the Summary before submitting.`,
-          });
-        }
-        if (rejectionBreakdownTotal !== expectedRejectionTotal) {
-          return res.status(400).json({
-            error: `Rejection breakdown total (${rejectionBreakdownTotal}) must equal Rejected Qty (${expectedRejectionTotal}).`,
-          });
+        if (expectedRejectionTotal > 0) {
+          if (rejections.length === 0) {
+            return res.status(400).json({
+              error: `Enter the reason(s) for the ${expectedRejectionTotal} rejected quantity in the Summary before submitting.`,
+            });
+          }
+          if (rejectionBreakdownTotal !== expectedRejectionTotal) {
+            return res.status(400).json({
+              error: `Rejection breakdown total (${rejectionBreakdownTotal}) must equal Rejected Qty (${expectedRejectionTotal}).`,
+            });
+          }
         }
       }
       const isMechanical = existing.subCategory === 'Mechanical components Inward';
       const isCheckpointsMode = CHECKPOINT_SUBCATEGORIES.includes(existing.subCategory);
 
-      if (isCheckpointsMode) {
+      if (isDeviceFir) {
+        if (checks.length === 0) {
+          return res.status(400).json({
+            error:
+              'Enter No. of Devices Inspected and fill each device row (Product ID, Result, Reason if Fail).',
+          });
+        }
+        for (let i = 0; i < checks.length; i += 1) {
+          const dev = checks[i];
+          const rowTag = String(i + 1).padStart(2, '0');
+          if (!dev.productId) {
+            return res.status(400).json({
+              error: `Enter Product ID for inspected device row ${rowTag}.`,
+            });
+          }
+          if (!VALID_CHECK_RESULTS.includes(dev.result)) {
+            return res.status(400).json({
+              error: `Select Result manually (Pass, Fail, or N/A) for Product ID "${dev.productId}".`,
+            });
+          }
+          if (dev.result === 'Fail' && !dev.reason) {
+            return res.status(400).json({
+              error: `Enter Failure Reason for failed Product ID "${dev.productId}".`,
+            });
+          }
+        }
+      } else if (isCheckpointsMode) {
         if (checks.length === 0) {
           return res.status(400).json({
             error: 'Add at least one check point with Tested QTY, Result, and Passed/Rejected QTY.',
@@ -1420,6 +1683,7 @@ export async function submitTaskIir(req, res, next) {
         }
         const invalidCheckpoint = checks.find((c) => {
           if (!c.parameter) return true;
+          if (!VALID_CHECK_RESULTS.includes(c.result)) return true;
           if (c.result === 'N/A') return false;
           if (!Number.isFinite(c.testedQty) || c.testedQty <= 0) return true;
           if (hasReceivedLot && c.testedQty > rawReceived) return true;
@@ -1428,17 +1692,64 @@ export async function submitTaskIir(req, res, next) {
         if (invalidCheckpoint) {
           return res.status(400).json({
             error:
-              hasReceivedLot && invalidCheckpoint.testedQty > rawReceived
-                ? `Tested QTY (${invalidCheckpoint.testedQty}) cannot exceed Received Qty (${rawReceived}) on "${invalidCheckpoint.parameter || 'check point'}".`
-                : 'For each check point, enter Check point name, Tested QTY (> 0), Result, and ensure Passed QTY + Rejected QTY equals Tested QTY.',
+              !VALID_CHECK_RESULTS.includes(invalidCheckpoint.result)
+                ? `Select Result manually (Pass, Fail, or N/A) for "${invalidCheckpoint.parameter || 'check point'}".`
+                : hasReceivedLot && invalidCheckpoint.testedQty > rawReceived
+                  ? `Tested QTY (${invalidCheckpoint.testedQty}) cannot exceed Received Qty (${rawReceived}) on "${invalidCheckpoint.parameter || 'check point'}".`
+                  : 'For each check point, enter Check point name, Tested QTY (> 0), Result, and ensure Passed QTY + Rejected QTY equals Tested QTY.',
           });
         }
       } else {
         if (checks.length === 0) {
           return res.status(400).json({
-            error:
-              'Add at least one inspection parameter with sample measurements before submitting IIR.',
+            error: isVendorVir
+              ? 'Add at least one Part (Part Name, Device Name) and Parameter with sample measurements before submitting VIR.'
+              : 'Add at least one inspection parameter with sample measurements before submitting IIR.',
           });
+        }
+        if (isVendorVir) {
+          for (let pIdx = 0; pIdx < virParts.length; pIdx += 1) {
+            const part = virParts[pIdx];
+            const tag = part.partName || `Part #${String(pIdx + 1).padStart(2, '0')}`;
+            if (!part.partName || !part.deviceName) {
+              return res.status(400).json({
+                error: `Enter Part Name and Device Name for ${tag}.`,
+              });
+            }
+            if (!Number.isFinite(part.sampledQty) || part.sampledQty <= 0) {
+              return res.status(400).json({
+                error: `Enter Sampled Qty (> 0) in Partwise Summary for "${tag}".`,
+              });
+            }
+            if (part.acceptedQty < 0 || part.acceptedQty > part.sampledQty) {
+              return res.status(400).json({
+                error: `Accepted Qty (${part.acceptedQty}) cannot exceed Sampled Qty (${part.sampledQty}) for "${tag}".`,
+              });
+            }
+            if (!part.disposition) {
+              return res.status(400).json({
+                error: `Select Disposition in Partwise Summary for "${tag}".`,
+              });
+            }
+            if (part.rejectedQty > 0 && !part.rejectionReason) {
+              return res.status(400).json({
+                error: `Enter Rejection Reason for the ${part.rejectedQty} rejected quantity on "${tag}".`,
+              });
+            }
+            if (!part.approvedForDispatch) {
+              return res.status(400).json({
+                error: `Move "${tag}" to Approved for Dispatch before submitting VIR.`,
+              });
+            }
+          }
+          const missingPartMeta = checks.find((c) => !c.partName || !c.deviceName);
+          if (missingPartMeta) {
+            return res.status(400).json({
+              error: `Enter Part Name and Device Name for ${
+                missingPartMeta.parameter || 'every Vendor-line Inspection parameter'
+              }.`,
+            });
+          }
         }
         const invalidCheck = checks.find((c) => {
           const expectedCount = c.sampleCount || sampleCount;
@@ -1478,10 +1789,28 @@ export async function submitTaskIir(req, res, next) {
       );
     }
 
-    if (incomingGrnNumber && targetAction !== 'return') {
+    if (
+      (resolvedGrnNumber ||
+        (existing.subCategory === 'Sub - Assembly QC' && req.body?.workOrderNumber !== undefined) ||
+        (existing.category === 'Device Inspection' &&
+          req.body?.productionOrderNumber !== undefined)) &&
+      targetAction !== 'return'
+    ) {
       existing.details = {
         ...(existing.details || {}),
-        grnNumber: incomingGrnNumber,
+        ...(resolvedGrnNumber ? { grnNumber: resolvedGrnNumber } : {}),
+        ...(resolvedGrnNumber &&
+        (existing.subCategory === 'Bought - out (Consumables)' ||
+          existing.details?.poOrGrnNumber !== undefined)
+          ? { poOrGrnNumber: resolvedGrnNumber }
+          : {}),
+        ...(existing.subCategory === 'Sub - Assembly QC' && req.body?.workOrderNumber !== undefined
+          ? { workOrderNumber: resolvedWorkOrderNumber }
+          : {}),
+        ...(existing.category === 'Device Inspection' &&
+        req.body?.productionOrderNumber !== undefined
+          ? { productionOrderNumber: resolvedProdOrderNumber }
+          : {}),
       };
       if (typeof existing.markModified === 'function') {
         existing.markModified('details');
@@ -1489,20 +1818,30 @@ export async function submitTaskIir(req, res, next) {
     }
 
     const prevReport = existing.iirReport || {};
-    const preserveConditionalOnComplete =
-      targetAction === 'complete' && Number(prevReport.conditionallyApprovedQty || 0) > 0;
+    const prevHasPostNcr =
+      Number(prevReport.conditionallyApprovedQty || 0) > 0 ||
+      Number(prevReport.rejectedToDrnQty || 0) > 0 ||
+      Boolean(prevReport.postNcrDisposition) ||
+      (Array.isArray(prevReport.postNcrActions) && prevReport.postNcrActions.length > 0);
+    const preserveConditionalOnComplete = targetAction === 'complete' && prevHasPostNcr;
 
+    const isNcrEligibleInspection = existing.category === 'Inward Inspection';
     let createdNcr = null;
     let deletedNcrCount = 0;
     let resolvedNcrNumber =
-      targetAction === 'return' ? '' : ncrNumber || existing.iirReport?.ncrNumber || '';
+      !isNcrEligibleInspection || targetAction === 'return'
+        ? ''
+        : ncrNumber || existing.iirReport?.ncrNumber || '';
     let resolvedNcrId =
-      targetAction === 'return' ? null : existing.iirReport?.ncrId || null;
+      !isNcrEligibleInspection || targetAction === 'return'
+        ? null
+        : existing.iirReport?.ncrId || null;
 
     if (targetAction === 'return') {
       const ncrDelRes = await Ncr.deleteMany({ taskId: existing._id });
       deletedNcrCount = Number(ncrDelRes?.deletedCount || 0);
     } else if (
+      isNcrEligibleInspection &&
       !preserveConditionalOnComplete &&
       (targetAction === 'review' || targetAction === 'complete') &&
       effectiveRejectedQty > 0
@@ -1518,8 +1857,10 @@ export async function submitTaskIir(req, res, next) {
         actorEmail,
         actorName,
       });
-      resolvedNcrNumber = createdNcr.ncrNumber;
-      resolvedNcrId = createdNcr._id;
+      if (createdNcr) {
+        resolvedNcrNumber = createdNcr.ncrNumber;
+        resolvedNcrId = createdNcr._id;
+      }
     }
 
     existing.iirReport = {
@@ -1541,19 +1882,45 @@ export async function submitTaskIir(req, res, next) {
         targetAction === 'return'
           ? null
           : prevReport.inspectorRejectedQty ?? null,
+      inspectorDisposition: isDeviceFir
+        ? 'Accepted'
+        : targetAction === 'return'
+          ? ''
+          : preserveConditionalOnComplete
+            ? prevReport.inspectorDisposition || prevReport.disposition || disposition
+            : disposition,
       conditionallyApprovedQty:
         targetAction === 'return'
           ? 0
           : Number(prevReport.conditionallyApprovedQty || 0),
+      rejectedToDrnQty:
+        targetAction === 'return'
+          ? 0
+          : Number(prevReport.rejectedToDrnQty || 0),
+      deviationRef:
+        targetAction === 'return'
+          ? ''
+          : prevReport.deviationRef || '',
+      postNcrDisposition:
+        targetAction === 'return'
+          ? ''
+          : prevReport.postNcrDisposition || '',
+      postNcrActions:
+        targetAction === 'return'
+          ? []
+          : Array.isArray(prevReport.postNcrActions)
+            ? prevReport.postNcrActions
+            : [],
       conditionalApprovals:
         targetAction === 'return'
           ? []
           : Array.isArray(prevReport.conditionalApprovals)
             ? prevReport.conditionalApprovals
             : [],
-      disposition:
-        preserveConditionalOnComplete
-          ? prevReport.disposition || 'Conditionally Approved'
+      disposition: isDeviceFir
+        ? 'Accepted'
+        : preserveConditionalOnComplete
+          ? prevReport.inspectorDisposition || prevReport.disposition || disposition
           : disposition,
       ncrNumber: resolvedNcrNumber,
       ncrId: resolvedNcrId,
@@ -1620,6 +1987,7 @@ export async function submitTaskIir(req, res, next) {
           ? actorName
           : prevReport.reviewedByName || '',
       rejections,
+      virParts: targetAction === 'return' ? [] : isVendorVir ? virParts : [],
       checks,
       remarks,
       updatedAt: new Date(),
@@ -1643,10 +2011,17 @@ export async function submitTaskIir(req, res, next) {
     }
 
     await existing.save();
-    if (deletedNcrCount > 0) {
+    let splitGrnSync = { synced: false, batchId: '', syncedTaskCount: 0 };
+    if (resolvedGrnNumber && targetAction !== 'return') {
+      splitGrnSync = await syncSplitBatchGrn({
+        task: existing,
+        grnNumber: resolvedGrnNumber,
+      });
+    }
+    if (deletedNcrCount > 0 || splitGrnSync.synced) {
       publishQmsEvent({
         scope: 'ncrs',
-        action: 'iir_return_cleanup',
+        action: deletedNcrCount > 0 ? 'iir_return_cleanup' : 'grn_sync',
         entityId: existing._id,
         actorEmail,
       });
@@ -1661,6 +2036,12 @@ export async function submitTaskIir(req, res, next) {
       data: existing,
       ...(createdNcr ? { ncr: createdNcr } : {}),
       ...(deletedNcrCount > 0 ? { removedNcrCount: deletedNcrCount } : {}),
+      ...(splitGrnSync.synced
+        ? {
+            splitBatchSyncedCount: splitGrnSync.syncedTaskCount,
+            syncedBatchId: splitGrnSync.batchId,
+          }
+        : {}),
     });
   } catch (error) {
     return next(error);

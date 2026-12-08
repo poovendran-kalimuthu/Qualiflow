@@ -51,12 +51,22 @@ function getInitials(name = 'Q') {
 
 function getStatusMeta(record, mode) {
   if (mode === 'drn' || record.status === 'DRN Issued') {
+    const isDrnApproved = record.drnStatus === 'Approved' || Boolean(record.grnClosed);
+    if (isDrnApproved) {
+      return {
+        label: record.grnClosed ? 'DRN Approved & Closed' : 'DRN Approved',
+        countClass: 'kb-count-complete',
+        dotClass: 'kb-dot-complete',
+        stageClass: 'stage-complete',
+        progress: 4,
+      };
+    }
     return {
-      label: 'DRN Issued',
-      countClass: 'kb-count-todo',
-      dotClass: 'kb-dot-todo',
-      stageClass: 'stage-complete',
-      progress: 4,
+      label: 'DRN · Pending Approval',
+      countClass: 'kb-count-review',
+      dotClass: 'kb-dot-review',
+      stageClass: 'stage-review',
+      progress: 3,
     };
   }
   if (
@@ -562,7 +572,12 @@ export function QualityRecordDetailModal({
               {record.vendorName && <span>Vendor: {record.vendorName}</span>}
               {record.partName && <span>Part: {record.partName}</span>}
               {record.partNumber && <span>Part #: {record.partNumber}</span>}
-              {record.grnNumber && <span>GRN: {record.grnNumber}</span>}
+              {record.grnNumber && (
+                <span>
+                  {record.subCategory === 'Sub - Assembly QC' ? 'Work Order' : 'GRN'}:{' '}
+                  {record.grnNumber}
+                </span>
+              )}
               {record.deviationRef && <span>Deviation Ref: {record.deviationRef}</span>}
               {record.createdByName && <span>Raised by: {record.createdByName}</span>}
               {canEditPartVendor && !editingDetails && (
@@ -686,10 +701,10 @@ export function QualityRecordDetailModal({
           )}
           {(() => {
             const condSummary = getConditionalApprovalSummary({ ncr: record });
-            const inspAcc = condSummary.hasConditionalApproval
+            const inspAcc = condSummary.hasPostNcrDecision
               ? condSummary.inspectorAcceptedQty
               : record.acceptedQty ?? 0;
-            const inspRej = condSummary.hasConditionalApproval
+            const inspRej = condSummary.hasPostNcrDecision
               ? condSummary.inspectorRejectedQty
               : record.rejectedQty ?? 0;
             return (
@@ -704,7 +719,7 @@ export function QualityRecordDetailModal({
                 </div>
                 <div className="ncr-qty-chip is-pass">
                   <span>
-                    {condSummary.hasConditionalApproval ? 'Inspector Accepted' : 'Accepted (IIR)'}
+                    {condSummary.hasPostNcrDecision ? 'Inspector Accepted' : 'Accepted (IIR)'}
                   </span>
                   <strong>{inspAcc}</strong>
                 </div>
@@ -712,7 +727,7 @@ export function QualityRecordDetailModal({
                   <span>
                     {isDrnMode
                       ? 'Rejected (DRN)'
-                      : condSummary.hasConditionalApproval
+                      : condSummary.hasPostNcrDecision
                         ? 'Inspector Rejected (NCR)'
                         : 'Rejected (NCR)'}
                   </span>
@@ -750,7 +765,7 @@ export function QualityRecordDetailModal({
             </p>
           )}
 
-          {getConditionalApprovalSummary({ ncr: record }).hasConditionalApproval && (
+          {getConditionalApprovalSummary({ ncr: record }).hasPostNcrDecision && (
             <ConditionalApprovalSection
               ncr={record}
               iirReport={{ iirNumber: record.iirNumber }}

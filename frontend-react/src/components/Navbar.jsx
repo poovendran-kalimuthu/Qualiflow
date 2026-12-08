@@ -122,6 +122,14 @@ function MenuCardIcon({ type }) {
           <path d="M9 16h4" />
         </svg>
       );
+    case 'database':
+      return (
+        <svg {...common}>
+          <ellipse cx="12" cy="5" rx="8" ry="3" />
+          <path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5" />
+          <path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6" />
+        </svg>
+      );
     default:
       return (
         <svg {...common}>
@@ -144,9 +152,14 @@ export default function Navbar({
   firCount = 0,
   virCount = 0,
   grnCount = 0,
+  dispatchCount = 0,
+  isComplaintsOnly = false,
   dirCount = 0,
   dirPendingCount = 0,
   approvalsCount = 0,
+  announcementsCount = 0,
+  supportCount = 0,
+  complaintsPendingCount = 0,
   canOpenApprovals,
   onSelectSection,
   onSelectTaskCategory,
@@ -158,6 +171,7 @@ export default function Navbar({
   const navRef = useRef(null);
 
   const canViewUsers = Boolean(user?.permissions?.users?.view);
+  const isAdministration = user?.role === 'Administration';
   const canManageRbac = Boolean(
     user?.permissions?.rbac?.manage || user?.permissions?.rbac?.view
   );
@@ -242,6 +256,18 @@ export default function Navbar({
       description: 'Configure your Email & Password alongside Google OAuth',
       action: () => onOpenPassword(),
     },
+    ...(isAdministration
+      ? [
+          {
+            id: 'db-flush',
+            icon: 'database',
+            tone: 'amber',
+            title: 'Database Flush',
+            description: 'Password-verified operational wipe, selective purge & counter reset',
+            action: () => onSelectSection('db-flush'),
+          },
+        ]
+      : []),
   ];
 
   const registerCards = [
@@ -276,10 +302,19 @@ export default function Navbar({
       id: 'grns',
       icon: 'box',
       tone: 'emerald',
-      title: 'GRN Register',
+      title: 'GRN / Order Register',
       count: grnCount,
-      description: 'Goods Receipt Note tracking & final GRN lot closures',
+      description: 'GRN, Production & Work Order tracking and final closures',
       action: () => onSelectSection('grns'),
+    },
+    {
+      id: 'dispatches',
+      icon: 'box',
+      tone: 'emerald',
+      title: 'Dispatch Register',
+      count: dispatchCount,
+      description: 'VIR parts approved for dispatch, quantities & sign-off status',
+      action: () => onSelectSection('dispatches'),
     },
     {
       id: 'ncrs',
@@ -310,6 +345,16 @@ export default function Navbar({
       description: 'Daily QC Work Logs, worked hours & consolidated staff reports',
       action: () => onSelectSection('dirs'),
     },
+    {
+      id: 'complaints',
+      icon: 'alert',
+      tone: 'amber',
+      title: 'Field Failure & Complaints',
+      count: complaintsPendingCount,
+      badgeAlert: complaintsPendingCount > 0,
+      description: 'Customer complaints, field failures, RCA & CAPA tracking',
+      action: () => onSelectSection('complaints'),
+    },
   ];
 
   const isRegisterSection = [
@@ -317,9 +362,11 @@ export default function Navbar({
     'firs',
     'virs',
     'grns',
+    'dispatches',
     'ncrs',
     'drns',
     'dirs',
+    'complaints',
   ].includes(activeSection);
   const registersAttentionCount = ncrReviewCount + dirPendingCount;
 
@@ -344,7 +391,7 @@ export default function Navbar({
             aria-label="ikin QMS Home"
             onClick={() => {
               setOpenMenu('');
-              onSelectSection(canViewUsers ? 'users' : 'tasks');
+              onSelectSection(isComplaintsOnly ? 'complaints' : 'dashboard');
             }}
           >
             <img src={ikinNavbarLogo} alt="ikin" className="top-navbar-logo" />
@@ -353,6 +400,38 @@ export default function Navbar({
           <span className="top-navbar-vdivider" aria-hidden="true" />
 
           <nav className="top-navbar-links" aria-label="Top navigation">
+            {isComplaintsOnly ? (
+              <button
+                type="button"
+                className={`top-nav-link ${
+                  ['complaints', 'complaint-register', 'complaint-detail'].includes(activeSection) &&
+                  !openMenu
+                    ? 'is-active'
+                    : ''
+                }`}
+                onClick={() => {
+                  setOpenMenu('');
+                  onSelectSection('complaints');
+                }}
+              >
+                <span>Field Complaints</span>
+                {complaintsPendingCount > 0 && (
+                  <span className="nav-badge-count">{complaintsPendingCount}</span>
+                )}
+              </button>
+            ) : (
+              <>
+            <button
+              type="button"
+              className={`top-nav-link ${activeSection === 'dashboard' && !openMenu ? 'is-active' : ''}`}
+              onClick={() => {
+                setOpenMenu('');
+                onSelectSection('dashboard');
+              }}
+            >
+              <span>Dashboard</span>
+            </button>
+
             <button
               type="button"
               className={`top-nav-link ${
@@ -417,6 +496,17 @@ export default function Navbar({
               </button>
             )}
 
+            <button
+              type="button"
+              className={`top-nav-link ${activeSection === 'reports' && !openMenu ? 'is-active' : ''}`}
+              onClick={() => {
+                setOpenMenu('');
+                onSelectSection('reports');
+              }}
+            >
+              <span>Reports</span>
+            </button>
+
             {canViewUsers && (
               <button
                 type="button"
@@ -434,7 +524,10 @@ export default function Navbar({
               <button
                 type="button"
                 className={`top-nav-link ${
-                  openMenu === 'admin' || (activeSection === 'rbac' && !openMenu) ? 'is-open' : ''
+                  openMenu === 'admin' ||
+                  ((activeSection === 'rbac' || activeSection === 'db-flush') && !openMenu)
+                    ? 'is-open'
+                    : ''
                 }`}
                 onMouseEnter={() => setOpenMenu('admin')}
                 onClick={() => setOpenMenu((prev) => (prev === 'admin' ? '' : 'admin'))}
@@ -455,6 +548,34 @@ export default function Navbar({
             >
               <span>My Account</span>
             </button>
+
+            <button
+              type="button"
+              className={`top-nav-link ${activeSection === 'announcements' && !openMenu ? 'is-active' : ''}`}
+              onClick={() => {
+                setOpenMenu('');
+                onSelectSection('announcements');
+              }}
+            >
+              <span>Announcements</span>
+              {announcementsCount > 0 && (
+                <span className="nav-badge-count">{announcementsCount}</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className={`top-nav-link ${activeSection === 'support' && !openMenu ? 'is-active' : ''}`}
+              onClick={() => {
+                setOpenMenu('');
+                onSelectSection('support');
+              }}
+            >
+              <span>Support</span>
+              {supportCount > 0 && <span className="nav-badge-count">{supportCount}</span>}
+            </button>
+              </>
+            )}
           </nav>
         </div>
 
@@ -624,6 +745,17 @@ export default function Navbar({
                   }}
                 >
                   Access Control (RBAC)
+                </button>
+              )}
+              {isAdministration && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu('');
+                    onSelectSection('db-flush');
+                  }}
+                >
+                  Database Flush
                 </button>
               )}
               <button

@@ -129,6 +129,9 @@ export default function DirPanel({
   const [selectedDirId, setSelectedDirId] = useState('');
   const [reportDate, setReportDate] = useState(getTodayDateKey);
   const [entries, setEntries] = useState(() => [createEmptyEntry(1)]);
+  const [plannedHoursInput, setPlannedHoursInput] = useState('');
+  const [plannedMinutes, setPlannedMinutes] = useState(0);
+  const [hoursSplitReady, setHoursSplitReady] = useState(false);
   const [overallRemarks, setOverallRemarks] = useState('');
   const [eligibleTasks, setEligibleTasks] = useState([]);
   const [eligibleLoading, setEligibleLoading] = useState(false);
@@ -194,11 +197,25 @@ export default function DirPanel({
 
   useEffect(() => {
     if (activeDoc) {
-      setEntries(hydrateEntriesFromDoc(activeDoc));
+      const hydrated = hydrateEntriesFromDoc(activeDoc);
+      setEntries(hydrated);
+      const savedPlannedHrs = Number(activeDoc.totals?.plannedWorkedHours || 0);
+      const savedPlannedMins = Number(
+        activeDoc.totals?.plannedWorkedMinutes || Math.round(savedPlannedHrs * 60)
+      );
+      setPlannedHoursInput(savedPlannedHrs > 0 ? String(savedPlannedHrs) : '');
+      setPlannedMinutes(savedPlannedMins > 0 ? savedPlannedMins : 0);
+      setHoursSplitReady(
+        savedPlannedMins > 0 ||
+          hydrated.some((r) => Boolean(r.taskId || r.partName || r.startTime || r.endTime))
+      );
       setOverallRemarks(activeDoc.overallRemarks || '');
       setManagerReviewNotes(activeDoc.managerNotes || '');
     } else {
       setEntries([createEmptyEntry(1)]);
+      setPlannedHoursInput('');
+      setPlannedMinutes(0);
+      setHoursSplitReady(false);
       setOverallRemarks('');
       setManagerReviewNotes('');
     }
@@ -277,7 +294,16 @@ export default function DirPanel({
       passed += Number(row.qtyPassed || 0) || 0;
       failed += Number(row.qtyFailed || 0) || 0;
     }
+    const plannedHours =
+      plannedMinutes > 0 ? Math.round((plannedMinutes / 60) * 100) / 100 : 0;
+    const shortageMinutes =
+      plannedMinutes > 0 ? Math.max(0, plannedMinutes - actualMins) : 0;
+    const shortageHours = Math.round((shortageMinutes / 60) * 100) / 100;
     return {
+      plannedHours,
+      plannedMinutes,
+      shortageMinutes,
+      shortageHours,
       totalManualWorkedHours: Math.round(manualHours * 100) / 100,
       totalActualMinutes: actualMins,
       totalActualWorkedHours: Math.round((actualMins / 60) * 100) / 100,
@@ -285,7 +311,7 @@ export default function DirPanel({
       totalQtyPassed: passed,
       totalQtyFailed: failed,
     };
-  }, [entries]);
+  }, [entries, plannedMinutes]);
 
   const taskOptions = useMemo(
     () => [
@@ -337,7 +363,7 @@ export default function DirPanel({
               qtyPassed: String(matched.qtyPassed ?? 0),
               qtyFailed: String(matched.qtyFailed ?? 0),
               remarks: matched.remarks || '',
-              linkedLocked: !canEditLinkedValues,
+              linkedLocked: !isOwner && !canEditLinkedValues,
             }
           : r
       )
@@ -354,14 +380,66 @@ export default function DirPanel({
           const calc = calcActualDuration(next.startTime, next.endTime);
           next.actualMinutes = calc.actualMinutes;
           next.actualWorkedHours = calc.actualWorkedHours;
+          if (calc.actualMinutes > 0 && (!row.manualWorkedHours || Number(row.manualWorkedHours) === Number(row.actualWorkedHours))) {
+            next.manualWorkedHours = String(calc.actualWorkedHours);
+          }
         }
         return next;
       })
     );
   }
 
+  function handleAddWorkedHours() {
+    if (!canEditForm) return;
+    setFormError('');
+    const hrs = Number(plannedHoursInput);
+    if (!String(plannedHoursInput || '').trim() || !Number.isFinite(hrs) || hrs <= 0) {
+      reportAlert(
+        setFormError,
+        'Enter how many hours you worked today (> 0) before clicking Add.',
+        'Worked Hours Required'
+      );
+      return;
+    }
+    const mins = Math.round(hrs * 60);
+    setPlannedMinutes(mins);
+    setHoursSplitReady(true);
+
+    if (eligibleTasks.length > 0) {
+      setEntries((prev) => {
+        const existingTaskIds = new Set(prev.map((r) => r.taskId).filter(Boolean));
+        const hasOnlyBlankRow =
+          prev.length === 1 &&
+          !prev[0].taskId &&
+          !String(prev[0].partName || '').trim() &&
+          !String(prev[0].startTime || '').trim() &&
+          !String(prev[0].endTime || '').trim();
+        const toAdd = eligibleTasks
+          .filter((t) => !existingTaskIds.has(t.taskId))
+          .map((matched, i) => ({
+            ...createEmptyEntry(i + 1),
+            entryType: matched.entryType,
+            taskId: matched.taskId,
+            taskCode: matched.taskCode,
+            refNumber: matched.refNumber,
+            qcCategory: matched.qcCategory,
+            partName: matched.partName,
+            qtyInspected: String(matched.qtyInspected ?? 0),
+            qtyPassed: String(matched.qtyPassed ?? 0),
+            qtyFailed: String(matched.qtyFailed ?? 0),
+            remarks: matched.remarks || '',
+            linkedLocked: !isOwner && !canEditLinkedValues,
+          }));
+        if (toAdd.length === 0) return prev;
+        const base = hasOnlyBlankRow ? [] : prev;
+        return [...base, ...toAdd].map((row, idx) => ({ ...row, slNo: idx + 1 }));
+      });
+    }
+  }
+
   function addEntryRow() {
     if (!canEditForm) return;
+    setHoursSplitReady(true);
     setEntries((prev) => [...prev, createEmptyEntry(prev.length + 1)]);
   }
 
@@ -450,6 +528,7 @@ export default function DirPanel({
       const saved = await onSaveDir(activeDoc?._id || null, {
         action,
         reportDate: effectiveDate,
+        plannedWorkedHours: liveTotals.plannedHours,
         entries: payloadEntries,
         overallRemarks: overallRemarks.trim(),
       });
@@ -825,58 +904,121 @@ export default function DirPanel({
                 </div>
               )}
 
-              {/* Same-Date Task Suggestion Toolbar */}
-              <div className="dir-table-toolbar">
-                <div className="dir-eligible-info">
-                  <strong>Same-Date Tasks Available ({effectiveDate}):</strong>{' '}
-                  {eligibleLoading ? (
-                    <span>Checking tasks worked on {effectiveDate}...</span>
-                  ) : eligibleTasks.length > 0 ? (
-                    <span>
-                      {eligibleTasks.length} completed/partial IIR·FIR·VIR task
-                      {eligibleTasks.length === 1 ? '' : 's'} available to auto-fill (locked once
-                      linked unless permission granted)
-                    </span>
-                  ) : (
-                    <span>
-                      No completed or partial IIR/FIR/VIR tasks worked on {effectiveDate} — enter
-                      rows manually.
-                    </span>
-                  )}
+              {/* Worked Hours Entry & Auto-Converted Minutes / Shortage Hub */}
+              <div className="dir-hours-hub" aria-label="Worked Hours and Time Split Calculator">
+                <div className="dir-hours-input-row">
+                  <div className="dir-hours-field">
+                    <label htmlFor="dir-planned-hours-input">
+                      Hours Worked Today <span className="dir-req">*</span>
+                    </label>
+                    <div className="dir-hours-controls">
+                      <input
+                        id="dir-planned-hours-input"
+                        type="number"
+                        step="0.25"
+                        min="0.25"
+                        max="24"
+                        autoComplete="off"
+                        disabled={!canEditForm}
+                        placeholder="e.g. 8"
+                        value={plannedHoursInput}
+                        onChange={(e) => setPlannedHoursInput(e.target.value)}
+                      />
+                      {canEditForm && (
+                        <button
+                          id="dir-add-hours-btn"
+                          type="button"
+                          className="btn btn-primary tm-btn-icon"
+                          onClick={handleAddWorkedHours}
+                        >
+                          <Plus size={14} strokeWidth={2} aria-hidden="true" />
+                          <span>Add</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="dir-hours-metrics">
+                    <div className="dir-metric-pill">
+                      <span>Worked Duration</span>
+                      <strong>
+                        {plannedMinutes > 0 ? `${plannedMinutes} min` : 'Enter hrs & click Add'}
+                      </strong>
+                    </div>
+                    <div className="dir-metric-pill">
+                      <span>Actual Split Logged</span>
+                      <strong>
+                        {liveTotals.totalActualWorkedHours.toFixed(2)}h ({liveTotals.totalActualMinutes}m)
+                      </strong>
+                    </div>
+                    <div
+                      className={`dir-metric-pill ${
+                        plannedMinutes > 0
+                          ? liveTotals.shortageMinutes > 0
+                            ? 'is-shortage'
+                            : 'is-complete'
+                          : ''
+                      }`}
+                    >
+                      <span>Shortage Hours</span>
+                      <strong>
+                        {plannedMinutes > 0
+                          ? liveTotals.shortageMinutes > 0
+                            ? `${liveTotals.shortageHours.toFixed(2)}h (${liveTotals.shortageMinutes}m)`
+                            : '0.00h (Target Met)'
+                          : '—'}
+                      </strong>
+                    </div>
+                  </div>
                 </div>
 
-                {canEditForm && (
-                  <div className="iir-banner-actions">
-                    {activeDoc && hasLinkedRow && !canEditLinkedValues && (
+                <div className="dir-table-toolbar">
+                  <div className="dir-eligible-info">
+                    <strong>Completed &amp; Ongoing Tasks ({effectiveDate}):</strong>{' '}
+                    {eligibleLoading ? (
+                      <span>Checking IIR/FIR/VIR tasks worked on {effectiveDate}...</span>
+                    ) : eligibleTasks.length > 0 ? (
+                      <span>
+                        {eligibleTasks.length} completed/ongoing IIR·FIR·VIR task
+                        {eligibleTasks.length === 1 ? '' : 's'} ready for Start/End time split &amp;
+                        auto-filled Ref No / Qty (editable by owner only).
+                      </span>
+                    ) : (
+                      <span>
+                        No completed or ongoing IIR/FIR/VIR tasks on {effectiveDate} — enter split rows
+                        manually.
+                      </span>
+                    )}
+                  </div>
+
+                  {canEditForm && (
+                    <div className="iir-banner-actions">
                       <button
                         type="button"
                         className="btn btn-ghost tm-btn-icon"
-                        onClick={() => {
-                          setEditRequestScope('linked_fields');
-                          setEditRequestOpen(true);
-                        }}
+                        onClick={addEntryRow}
                       >
-                        <Lock size={13} strokeWidth={1.9} aria-hidden="true" />
-                        <span>Request Edit for Linked Values</span>
+                        <Plus size={14} strokeWidth={2} aria-hidden="true" />
+                        <span>Add Split Row</span>
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn btn-primary tm-btn-icon"
-                      onClick={addEntryRow}
-                    >
-                      <Plus size={14} strokeWidth={2} aria-hidden="true" />
-                      <span>Add Row</span>
-                    </button>
-                  </div>
-                )}
+                    </div>
+                  )}
+                </div>
               </div>
 
-              {/* Structured Work Log Rows (Overflow-Free, Full Dropdown Visibility) */}
+              {/* Structured Work Log Rows (Unlocked once Add is clicked or entries exist) */}
+              {!hoursSplitReady && canEditForm ? (
+                <div className="empty-state" style={{ padding: '22px 16px' }}>
+                  <span>
+                    Enter <strong>Hours Worked Today</strong> above and click <strong>Add</strong> to
+                    convert hours to minutes and open completed / ongoing task split rows.
+                  </span>
+                </div>
+              ) : (
               <div className="dir-entries-list" aria-label="Daily QC Work Log Entries">
                 {entries.map((row, idx) => {
                   const calc = calcActualDuration(row.startTime, row.endTime);
-                  const isRowLinkedLocked = Boolean(row.taskId) && !canEditLinkedValues;
+                  const isRowLinkedLocked = Boolean(row.taskId) && !isOwner && !canEditLinkedValues;
                   const disableDataFields = !canEditForm || isRowLinkedLocked;
                   return (
                     <div
@@ -886,13 +1028,18 @@ export default function DirPanel({
                       <div className="dir-entry-primary">
                         <div className="dir-entry-sl">
                           <span className="dir-sl-badge">#{idx + 1}</span>
+                          {row.refNumber && (
+                            <span className="dir-ref-badge" title="IIR / FIR / VIR Reference No">
+                              {row.refNumber}
+                            </span>
+                          )}
                           {row.taskId && (
                             <span
                               className={`dir-entry-kind ${
                                 row.entryType === 'iir_partial' ? 'is-partial' : 'is-linked'
                               }`}
                             >
-                              {row.entryType === 'iir_partial' ? 'Partial' : 'Linked'}
+                              {row.entryType === 'iir_partial' ? 'Ongoing' : 'Completed'}
                             </span>
                           )}
                         </div>
@@ -1087,24 +1234,29 @@ export default function DirPanel({
                   );
                 })}
               </div>
+              )}
 
               {/* Live Totals Summary Bar */}
               <div className="iir-summary-strip dir-totals-strip" aria-label="Daily Work Log Totals">
                 <div className="iir-summary-card">
-                  <span className="iir-summary-label">Work Entries</span>
-                  <strong className="iir-summary-value">{entries.length}</strong>
+                  <span className="iir-summary-label">Target Duration</span>
+                  <strong className="iir-summary-value">
+                    {liveTotals.plannedHours.toFixed(2)}h
+                    <small className="dir-summary-sub"> ({liveTotals.plannedMinutes}m)</small>
+                  </strong>
                 </div>
                 <div className="iir-summary-card">
-                  <span className="iir-summary-label">Actual Hrs (Auto)</span>
+                  <span className="iir-summary-label">Actual Worked (Split)</span>
                   <strong className="iir-summary-value">
                     {liveTotals.totalActualWorkedHours.toFixed(2)}h
                     <small className="dir-summary-sub"> ({liveTotals.totalActualMinutes}m)</small>
                   </strong>
                 </div>
-                <div className="iir-summary-card">
-                  <span className="iir-summary-label">Worked Hrs (Manual)</span>
+                <div className={`iir-summary-card ${liveTotals.shortageMinutes > 0 ? 'is-fail' : 'is-pass'}`}>
+                  <span className="iir-summary-label">Shortage Hours</span>
                   <strong className="iir-summary-value">
-                    {liveTotals.totalManualWorkedHours.toFixed(2)}h
+                    {liveTotals.shortageHours.toFixed(2)}h
+                    <small className="dir-summary-sub"> ({liveTotals.shortageMinutes}m)</small>
                   </strong>
                 </div>
                 <div className="iir-summary-card is-pass">

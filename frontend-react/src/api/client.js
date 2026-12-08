@@ -189,4 +189,42 @@ export const qmsApi = {
       method: 'POST',
       body: JSON.stringify({ dirIds }),
     }),
+  getAdminFlushSummary: () => request('/admin/flush/summary'),
+  executeAdminDbFlush: (body) =>
+    request('/admin/flush', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  listSupportTickets: () => request('/support'),
+  createSupportTicket: (body) =>
+    request('/support', { method: 'POST', body: JSON.stringify(body) }),
+  replySupportTicket: (id, body) =>
+    request(`/support/${id}/reply`, { method: 'POST', body: JSON.stringify(body) }),
+  updateSupportTicketStatus: (id, body) =>
+    request(`/support/${id}/status`, { method: 'PATCH', body: JSON.stringify(body) }),
+  listComplaints: () => request('/complaints'),
+  listComplaintProducts: () => request('/complaints/products'),
+  createComplaintProduct: (body) =>
+    request('/complaints/products', { method: 'POST', body: JSON.stringify(body) }),
+  registerComplaint: (body) =>
+    request('/complaints', { method: 'POST', body: JSON.stringify(body) }),
+  updateComplaint: (id, body) =>
+    request(`/complaints/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  updateComplaintStatus: (id, body) =>
+    request(`/complaints/${id}/status`, { method: 'PATCH', body: JSON.stringify(body) }),
+  routeComplaintDepartment: (id, body) =>
+    request(`/complaints/${id}/department-route`, { method: 'POST', body: JSON.stringify(body) }),
+  submitComplaintDepartmentReport: (id, body) =>
+    request(`/complaints/${id}/department-report`, { method: 'POST', body: JSON.stringify(body) }),
+  deleteComplaint: (id) =>
+    request(`/complaints/${id}`, { method: 'DELETE' }),
+  listAnnouncements: () => request('/announcements'),
+  createAnnouncement: (body) =>
+    request('/announcements', { method: 'POST', body: JSON.stringify(body) }),
+  acknowledgeAnnouncement: (id) =>
+    request(`/announcements/${id}/acknowledge`, { method: 'POST' }),
+  toggleAnnouncementStatus: (id, body) =>
+    request(`/announcements/${id}/status`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteAnnouncement: (id) =>
+    request(`/announcements/${id}`, { method: 'DELETE' }),
 };
