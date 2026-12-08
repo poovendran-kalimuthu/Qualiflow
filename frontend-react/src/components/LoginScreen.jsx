@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import ikinLogo from '../assets/ikin-logo.png';
+import ikinLogo from '../assets/ikin-navbar-logo.png';
 import { handleFormEnterAdvance } from './CustomSelect.jsx';
 import { notifyError, reportAlert } from '../utils/toastBus.js';
 
@@ -30,7 +30,12 @@ function GoogleLogo() {
 
 function IkinBrandLogo() {
   return (
-    <img src={ikinLogo} alt="ikin logo" className="auth-brand-logo" />
+    <img
+      src={ikinLogo}
+      alt="ikin"
+      className="auth-brand-logo"
+      style={{ height: '44px', width: 'auto', display: 'block', objectFit: 'contain' }}
+    />
   );
 }
 
@@ -192,7 +197,7 @@ export default function LoginScreen({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        background: 'radial-gradient(circle at 30% 20%, #151b33 0%, #05070e 70%)',
+        background: 'linear-gradient(155deg, #f8fafc 0%, #eef2ff 55%, #f1f5f9 100%)',
         padding: '24px',
       }}
     >
@@ -204,9 +209,9 @@ export default function LoginScreen({
           gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))',
           borderRadius: '24px',
           overflow: 'hidden',
-          border: '1px solid rgba(255, 255, 255, 0.12)',
-          boxShadow: '0 32px 90px rgba(0, 0, 0, 0.72)',
-          background: 'linear-gradient(155deg, #0b1020 0%, #070a14 100%)',
+          border: '1px solid #e2e8f0',
+          boxShadow: '0 24px 60px rgba(15, 23, 42, 0.12)',
+          background: '#ffffff',
         }}
       >
         <LoginHeroVideo />
@@ -219,18 +224,20 @@ export default function LoginScreen({
             alignItems: 'center',
             justifyContent: 'center',
             padding: '40px 36px',
-            background: 'transparent',
+            background: '#ffffff',
             minHeight: 'auto',
           }}
         >
           <div
-            className="auth-card is-transparent-glass"
+            className="auth-card"
             aria-label="Log in to ikin"
             style={{
               width: '100%',
-              maxWidth: '400px',
-              background: 'rgba(255, 255, 255, 0.03)',
-              border: '1px solid rgba(255, 255, 255, 0.1)',
+              maxWidth: '380px',
+              background: 'transparent',
+              border: 'none',
+              boxShadow: 'none',
+              padding: 0,
             }}
           >
           <div className="auth-brand">
