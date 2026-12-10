@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { getDBStatus } from '../config/db.js';
 import { getPermissionsForRole, normalizeEmail, resolveUserRole } from '../config/rbac.js';
@@ -10,7 +11,11 @@ export function getJwtSecret() {
   return process.env.JWT_SECRET || FALLBACK_SECRET;
 }
 
-export function signAuthToken(user) {
+export function verifyAuthToken(token) {
+  return jwt.verify(token, getJwtSecret());
+}
+
+export function signAuthToken(user, sessionId = crypto.randomUUID()) {
   const role = resolveUserRole(user.email, user.role);
   return jwt.sign(
     {
@@ -20,6 +25,7 @@ export function signAuthToken(user) {
       picture: user.picture || '',
       role,
       provider: user.provider || 'google',
+      jti: sessionId,
     },
     getJwtSecret(),
     { expiresIn: '7d' }
@@ -74,6 +80,7 @@ export async function requireAuth(req, res, next) {
       role,
       hasPassword,
       provider: decoded.provider || 'google',
+      sessionId: decoded.jti || '',
       permissions: getPermissionsForRole(role),
     };
     return next();

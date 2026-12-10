@@ -53,6 +53,25 @@ const userSchema = new mongoose.Schema(
       type: Date,
       default: Date.now,
     },
+    lastLogoutAt: {
+      type: Date,
+      default: null,
+    },
+    activeSessionId: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    activeSessionIp: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    activeSessionDevice: {
+      type: String,
+      default: '',
+      trim: true,
+    },
   },
   {
     timestamps: true,

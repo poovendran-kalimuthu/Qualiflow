@@ -228,6 +228,7 @@ function drawControlledQmsHeader(
     reportDate,
     statusText,
     statusTone,
+    hideSubStrip = true,
   }
 ) {
   const topY = 10;
@@ -348,6 +349,10 @@ function drawControlledQmsHeader(
   doc.text(pdfText(bannerTitle), midX + (CONTENT_W - logoColW) / 2, bannerY + 6.3, {
     align: 'center',
   });
+
+  if (hideSubStrip) {
+    return bannerY + bannerH + 2.5;
+  }
 
   // Row 3: Thin white ruled sub-strip for Subject & Subtitle
   const subStripY = bannerY + bannerH;
@@ -509,7 +514,16 @@ function drawQuantityRuledStrip(doc, startY, cards) {
   return (doc.lastAutoTable?.finalY || startY) + 3;
 }
 
-function drawSignatureGrid(doc, startY, leftSign, rightSign) {
+function drawSignatureGrid(doc, startY, leftSign, rightSign, options = {}) {
+  const hideStatus = options.hideStatus ?? true;
+  const formatSignCell = (sign, fallbackLabel) => {
+    const lines = [`Name: ${pdfText(sign.name)}`];
+    if (!hideStatus) {
+      lines.push(`Status: ${pdfText(sign.signLabel || fallbackLabel)}`);
+    }
+    lines.push(`Date & Time: ${pdfText(sign.time)}`);
+    return lines.join('\n');
+  };
   autoTable(doc, {
     startY,
     margin: { left: MARGIN, right: MARGIN, bottom: 18 },
@@ -518,8 +532,8 @@ function drawSignatureGrid(doc, startY, leftSign, rightSign) {
     head: [[pdfText(leftSign.role).toUpperCase(), pdfText(rightSign.role).toUpperCase()]],
     body: [
       [
-        `Name: ${pdfText(leftSign.name)}\nStatus: ${pdfText(leftSign.signLabel || 'Signed / Submitted')}\nDate & Time: ${pdfText(leftSign.time)}`,
-        `Name: ${pdfText(rightSign.name)}\nStatus: ${pdfText(rightSign.signLabel || 'Authorized Signatory')}\nDate & Time: ${pdfText(rightSign.time)}`,
+        formatSignCell(leftSign, 'Signed / Submitted'),
+        formatSignCell(rightSign, 'Authorized Signatory'),
       ],
     ],
     headStyles: {
@@ -1315,7 +1329,7 @@ export function downloadDrnPdfReport(drn, options = {}) {
   let y = drawControlledQmsHeader(doc, {
     bannerTitle: 'Discrepant / Rejection Note (DRN)',
     titleLine: (drn.title || 'Material Rejection Note').replace(/^NCR\s*[—-]\s*/i, 'DRN - '),
-    subTitleLine: `Linked NCR: ${drn.ncrNumber || '-'}  |  Linked Inspection: ${drn.iirNumber || '-'}  |  Task: ${drn.taskCode || '-'}`,
+    subTitleLine: '',
     formatNo: 'QMS-DRN',
     docRef: drnRef,
     reportDate: drn.grnClosedAt || drn.drnApprovedAt || drn.reviewedAt || drn.createdAt,
@@ -1325,13 +1339,14 @@ export function downloadDrnPdfReport(drn, options = {}) {
         : 'DRN Approved'
       : 'DRN Pending Manager Approval',
     statusTone: isDrnApproved ? 'pass' : 'warn',
+    hideSubStrip: true,
   });
 
   y = drawSectionBanner(doc, y, '01.', 'Rejection Note Metadata & Traceability');
   y = drawMetadataFormGrid(doc, y, [
-    ['DRN Reference', drnRef],
-    ['Linked NCR', drn.ncrNumber || '-'],
-    ['Category', drn.category || '-'],
+    ['DRN No.', drnRef],
+    ['NCR No.', drn.ncrNumber || '-'],
+    ['Inspection Category', drn.category || '-'],
     ['Sub-Category', drn.subCategory || '-'],
     ['Part / Assembly', drn.partName || '-'],
     ['Part / Serial #', drn.partNumber || '-'],
@@ -1344,7 +1359,7 @@ export function downloadDrnPdfReport(drn, options = {}) {
           : 'GRN / Lot',
       drn.grnNumber || '-',
     ],
-    ['Linked Inspection', drn.iirNumber || '-'],
+    ['IIR No.', drn.iirNumber || '-'],
     ['Invoice Number', drn.drnApprovalConfirmation?.invoiceNumber || drn.invoiceNumber || '-'],
     ['PO Number', drn.drnApprovalConfirmation?.poNumber || drn.poNumber || '-'],
     ['GRN Status', drn.grnClosed ? 'Closed' : 'Open'],
@@ -1364,40 +1379,20 @@ export function downloadDrnPdfReport(drn, options = {}) {
   y = drawSectionBanner(doc, y, '04.', 'CAPA (Corrective & Preventive Action)');
   y = drawCapaTable(doc, y, drn);
 
-  const drnConfirmationSummary = drn.drnApprovalConfirmation?.confirmedAt
-    ? `Confirmed by ${drn.drnApprovalConfirmation.confirmedByName || drn.drnApprovedByName || 'QC Manager'}: Part=${drn.drnApprovalConfirmation.partName}, Part No=${drn.drnApprovalConfirmation.partNumber}, Vendor=${drn.drnApprovalConfirmation.vendorName}, Invoice=${drn.drnApprovalConfirmation.invoiceNumber || drn.invoiceNumber || '-'}, PO=${drn.drnApprovalConfirmation.poNumber || drn.poNumber || '-'}, Reason=${drn.drnApprovalConfirmation.rejectionReason}`
-    : '';
-  y = drawSectionBanner(doc, y, '05.', 'Remarks, Authorization & Sign-Off');
-  y = drawTwoColumnNotesTable(
-    doc,
-    y,
-    'Inspector Remarks',
-    'QC Manager DRN Authorization & Verification',
-    drn.remarks || 'None',
-    [drnConfirmationSummary, drn.managerDecision, drn.managerNotes]
-      .filter(Boolean)
-      .join(' - ') || 'DRN Pending QC Manager Approval'
-  );
-
   drawSignatureGrid(
     doc,
     y,
     {
       role: 'NCR Raised By (QC Inspector)',
       name: drn.createdByName || drn.createdBy || 'QC Inspector',
-      signLabel: 'NCR Logged',
       time: formatDateTime(drn.createdAt),
     },
     {
       role: 'DRN Approved & Confirmed By (QC Manager)',
       name: drn.drnApprovedByName || drn.reviewedByName || 'Pending QC Manager',
-      signLabel: isDrnApproved
-        ? drn.grnClosed
-          ? 'DRN Approved & GRN Closed'
-          : 'DRN Confirmed & Approved'
-        : 'Pending QC Manager Approval',
       time: formatDateTime(drn.drnApprovedAt || drn.grnClosedAt || drn.reviewedAt),
-    }
+    },
+    { hideStatus: true }
   );
 
   const key = pdfText(drnRef);

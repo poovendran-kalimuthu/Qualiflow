@@ -106,6 +106,7 @@ export const qmsApi = {
       method: 'POST',
       body: JSON.stringify(typeof payload === 'string' ? { credential: payload } : payload),
     }),
+  logout: () => request('/auth/logout', { method: 'POST' }),
   setPassword: (newPassword) =>
     request('/auth/password', { method: 'POST', body: JSON.stringify({ newPassword }) }),
   getMe: () => request('/auth/me'),
@@ -228,4 +229,11 @@ export const qmsApi = {
     request(`/announcements/${id}/status`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteAnnouncement: (id) =>
     request(`/announcements/${id}`, { method: 'DELETE' }),
+  listAuditLogs: (params = {}) => {
+    const clean = Object.fromEntries(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    );
+    const qs = new URLSearchParams(clean).toString();
+    return request(`/audit-logs${qs ? `?${qs}` : ''}`);
+  },
 };

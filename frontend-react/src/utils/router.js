@@ -16,6 +16,7 @@ export const ROUTE_PATHS = {
   complaints: '/complaints',
   users: '/users',
   rbac: '/users/roles',
+  'audit-logs': '/audit-logs',
   'db-flush': '/admin/database-flush',
   announcements: '/announcements',
   support: '/support',
@@ -84,6 +85,7 @@ export function parseAppRoute(
   else if (cleanPath === '/complaints' || cleanPath === '/field-failures') section = 'complaints';
   else if (cleanPath === '/users') section = 'users';
   else if (cleanPath === '/users/roles' || cleanPath === '/rbac') section = 'rbac';
+  else if (cleanPath === '/audit-logs') section = 'audit-logs';
   else if (cleanPath === '/admin/database-flush' || cleanPath === '/database-flush') section = 'db-flush';
   else if (cleanPath === '/announcements') section = 'announcements';
   else if (cleanPath === '/support') section = 'support';
@@ -213,6 +215,8 @@ export function getPageTitle(section, taskCategory = '') {
       return 'User Management — ikin QMS';
     case 'rbac':
       return 'Role Permissions — ikin QMS';
+    case 'audit-logs':
+      return 'User Audit Logs — ikin QMS';
     case 'db-flush':
       return 'Database Flush — ikin QMS';
     case 'profile':

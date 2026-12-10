@@ -38,7 +38,9 @@ import AnnouncementsPanel from './components/AnnouncementsPanel.jsx';
 import AnnouncementBlockingModal from './components/AnnouncementBlockingModal.jsx';
 import UsersPanel from './components/UsersPanel.jsx';
 import RbacMatrixPanel from './components/RbacMatrixPanel.jsx';
+import AuditLogsPanel from './components/AuditLogsPanel.jsx';
 import AdminFlushPanel from './components/AdminFlushPanel.jsx';
+import { connectQmsSocket, disconnectQmsSocket } from './utils/socketClient.js';
 import {
   DefaultLoader,
   ProfileSkeletonCards,
@@ -113,6 +115,9 @@ export default function App() {
   const appFrameRef = useRef(null);
 
   const userId = user?.id || '';
+  const [liveAuditLogs, setLiveAuditLogs] = useState([]);
+  const [liveActiveSessions, setLiveActiveSessions] = useState(null);
+  const [concurrentAlert, setConcurrentAlert] = useState(null);
   const canViewUsers = Boolean(user?.permissions?.users?.view);
   const canManageUsers = Boolean(user?.permissions?.users?.manage);
   const isAdministration = user?.role === 'Administration';
@@ -687,6 +692,45 @@ export default function App() {
   }, [resolveLandingRoute]);
 
   useEffect(() => {
+    if (!userId) return undefined;
+    const token = getStoredToken();
+    if (!token) return undefined;
+
+    const sock = connectQmsSocket(token, {
+      onConcurrentLogin: (payload) => {
+        const msg =
+          payload?.message ||
+          'Your account was signed in on another browser or device.';
+        setConcurrentAlert({
+          active: true,
+          message: msg,
+          device: payload?.device || '',
+          ipAddress: payload?.ipAddress || '',
+        });
+        pushToast({
+          type: 'warning',
+          title: 'Concurrent Login Alert',
+          message: msg,
+          duration: 10000,
+        });
+      },
+      onAuditLog: (logEntry) => {
+        if (!logEntry) return;
+        setLiveAuditLogs((prev) => [logEntry, ...prev].slice(0, 100));
+      },
+      onPresence: (payload) => {
+        if (Array.isArray(payload?.activeSessions)) {
+          setLiveActiveSessions(payload.activeSessions);
+        }
+      },
+    });
+
+    return () => {
+      if (sock) disconnectQmsSocket();
+    };
+  }, [userId, pushToast]);
+
+  useEffect(() => {
     if (userId) {
       loadWorkspace(false, { minimumMs: DEFAULT_LOADER_MIN_MS });
     }
@@ -723,6 +767,15 @@ export default function App() {
           title: 'Signed in with Google',
           message: `Welcome, ${res.data.user.name}.`,
         });
+        if (res.data.concurrentSessionAlert?.active) {
+          setConcurrentAlert(res.data.concurrentSessionAlert);
+          pushToast({
+            type: 'warning',
+            title: 'Account Already Logged In',
+            message: res.data.concurrentSessionAlert.message,
+            duration: 10000,
+          });
+        }
       } catch (err) {
         setError(err.message);
         pushToast({ type: 'error', title: 'Google sign-in failed', message: err.message });
@@ -746,6 +799,15 @@ export default function App() {
           title: 'Logged in',
           message: `Welcome back, ${res.data.user.name}.`,
         });
+        if (res.data.concurrentSessionAlert?.active) {
+          setConcurrentAlert(res.data.concurrentSessionAlert);
+          pushToast({
+            type: 'warning',
+            title: 'Account Already Logged In',
+            message: res.data.concurrentSessionAlert.message,
+            duration: 10000,
+          });
+        }
       } catch (err) {
         setError(err.message);
         pushToast({ type: 'error', title: 'Login failed', message: err.message });
@@ -768,10 +830,17 @@ export default function App() {
   }
 
   function handleSignOut() {
+    if (getStoredToken()) {
+      qmsApi.logout().catch(() => {});
+    }
+    disconnectQmsSocket();
     workspaceLoadIdRef.current += 1;
     setLoading(false);
     setStoredToken('');
     setUser(null);
+    setConcurrentAlert(null);
+    setLiveAuditLogs([]);
+    setLiveActiveSessions(null);
     setTasks([]);
     setNcrs([]);
     setDirs([]);
@@ -1247,6 +1316,34 @@ export default function App() {
         />
 
         <main className="workspace-main">
+          {concurrentAlert?.active && (
+            <div
+              className="alert"
+              role="alert"
+              style={{
+                background: '#fff7ed',
+                border: '1px solid #fb923c',
+                color: '#9a3412',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                marginBottom: 14,
+              }}
+            >
+              <span>
+                <strong>Concurrent Login Alert:</strong> {concurrentAlert.message}
+              </span>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ height: '30px', padding: '0 10px' }}
+                onClick={() => setConcurrentAlert(null)}
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           {error && (
             <div className="alert" role="alert">
               {error}
@@ -2334,6 +2431,16 @@ export default function App() {
               />
             </div>
           )}
+
+          {currentSection === 'audit-logs' &&
+            ['Administration', 'QC Manager'].includes(user?.role) && (
+              <div key="audit-logs" className="section-transition">
+                <AuditLogsPanel
+                  liveLogs={liveAuditLogs}
+                  liveActiveSessions={liveActiveSessions}
+                />
+              </div>
+            )}
 
           {currentSection === 'support' && (
             <div key="support" className="section-transition">

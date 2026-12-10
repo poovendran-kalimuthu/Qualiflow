@@ -101,6 +101,7 @@ export default function Sidebar({
     const items = [
       { id: 'users', label: 'User Management', icon: Users },
       { id: 'rbac', label: 'Role Permissions', icon: Shield },
+      { id: 'audit-logs', label: 'User Audit Logs', icon: ClipboardList },
     ];
     if (isAdministration) {
       items.push({ id: 'db-flush', label: 'Database Flush', icon: Database });
@@ -570,6 +571,7 @@ export default function Sidebar({
                     className={`sidebar-item ${
                       activeSection === 'users' ||
                       activeSection === 'rbac' ||
+                      activeSection === 'audit-logs' ||
                       activeSection === 'db-flush'
                         ? 'active'
                         : ''

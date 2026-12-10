@@ -294,6 +294,18 @@ export default function Navbar({
       description: 'Configure your Email & Password alongside Google OAuth',
       action: () => onOpenPassword(),
     },
+    ...(canManageRbac
+      ? [
+          {
+            id: 'audit-logs',
+            icon: 'shield',
+            tone: 'indigo',
+            title: 'User Audit Logs',
+            description: 'Live Socket.IO sessions, JWT login/logout history & concurrent alerts',
+            action: () => onSelectSection('audit-logs'),
+          },
+        ]
+      : []),
     ...(isAdministration
       ? [
           {
@@ -311,6 +323,7 @@ export default function Navbar({
   const isWorkspaceSection = [
     'users',
     'rbac',
+    'audit-logs',
     'db-flush',
     'profile',
     'announcements',
@@ -734,15 +747,26 @@ export default function Navbar({
                 </button>
               )}
               {canManageRbac && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu('');
-                    onSelectSection('rbac');
-                  }}
-                >
-                  Access Control (RBAC)
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu('');
+                      onSelectSection('rbac');
+                    }}
+                  >
+                    Access Control (RBAC)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu('');
+                      onSelectSection('audit-logs');
+                    }}
+                  >
+                    User Audit Logs
+                  </button>
+                </>
               )}
               {isAdministration && (
                 <button

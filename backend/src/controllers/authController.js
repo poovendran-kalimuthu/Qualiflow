@@ -9,6 +9,16 @@ import {
 import { User } from '../models/User.js';
 import { signAuthToken } from '../middleware/auth.js';
 import { ensureRbacConfigLoaded } from './rbacController.js';
+import {
+  parseDeviceInfo,
+  recordAuditLog,
+  resolveClientIp,
+} from '../utils/auditLogger.js';
+import {
+  emitConcurrentLoginAlert,
+  emitPresenceUpdate,
+  getActiveSessionsForEmail,
+} from '../utils/socketServer.js';
 
 function getGoogleClientId() {
   const clientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
@@ -90,27 +100,126 @@ export async function loginWithPassword(req, res, next) {
     }
 
     const userDoc = await User.findOne({ email }).select('+passwordHash');
+    const ipAddress = resolveClientIp(req);
+    const userAgent = req.headers?.['user-agent'] || '';
+    const device = parseDeviceInfo(userAgent);
+
     if (!userDoc) {
+      await recordAuditLog({
+        email,
+        eventType: 'LOGIN_FAILED',
+        authMethod: 'password',
+        ipAddress,
+        userAgent,
+        device,
+        status: 'Failed',
+        details: 'Failed password login attempt (unknown email).',
+      });
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
     if (!userDoc.passwordHash) {
+      await recordAuditLog({
+        userId: userDoc._id?.toString(),
+        email: userDoc.email,
+        name: userDoc.name,
+        role: userDoc.role,
+        eventType: 'LOGIN_FAILED',
+        authMethod: 'password',
+        ipAddress,
+        userAgent,
+        device,
+        status: 'Failed',
+        details: 'Login failed: no password configured for this account.',
+      });
       return res.status(401).json({
         error:
           'No password set for this account yet. Sign in with Google and set a password in the topbar.',
       });
     }
     if (!verifyPassword(password, userDoc.passwordHash)) {
+      await recordAuditLog({
+        userId: userDoc._id?.toString(),
+        email: userDoc.email,
+        name: userDoc.name,
+        role: userDoc.role,
+        eventType: 'LOGIN_FAILED',
+        authMethod: 'password',
+        ipAddress,
+        userAgent,
+        device,
+        status: 'Failed',
+        details: 'Failed password login attempt (incorrect password).',
+      });
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
+
+    const sessionId = crypto.randomUUID();
+    const existingActiveSockets = getActiveSessionsForEmail(userDoc.email);
+    const hasExistingSession =
+      existingActiveSockets.length > 0 || Boolean(userDoc.activeSessionId);
+    const previousDevice =
+      existingActiveSockets[0]?.device || userDoc.activeSessionDevice || '';
+    const previousIp = existingActiveSockets[0]?.ipAddress || userDoc.activeSessionIp || '';
 
     userDoc.role = resolveUserRole(userDoc.email, userDoc.role);
     userDoc.authMethods = { emailPassword: true, googleOAuth: true };
     userDoc.lastLoginAt = new Date();
+    userDoc.activeSessionId = sessionId;
+    userDoc.activeSessionIp = ipAddress;
+    userDoc.activeSessionDevice = device;
     await userDoc.save();
 
     const user = serializeUser(userDoc, 'password', true);
-    const token = signAuthToken(user);
-    return res.json({ data: { token, user } });
+    const token = signAuthToken(user, sessionId);
+
+    await recordAuditLog({
+      userId: user.id,
+      email: user.email,
+      name: user.name,
+      role: user.role,
+      eventType: 'LOGIN',
+      authMethod: 'password',
+      sessionId,
+      ipAddress,
+      userAgent,
+      device,
+      status: 'Success',
+      details: `Signed in via Email & Password (${device}).`,
+    });
+
+    let concurrentSessionAlert = null;
+    if (hasExistingSession) {
+      emitConcurrentLoginAlert({
+        email: user.email,
+        newSessionId: sessionId,
+        newIp: ipAddress,
+        newDevice: device,
+        actorName: user.name,
+      });
+      await recordAuditLog({
+        userId: user.id,
+        email: user.email,
+        name: user.name,
+        role: user.role,
+        eventType: 'CONCURRENT_LOGIN_ALERT',
+        authMethod: 'password',
+        sessionId,
+        ipAddress,
+        userAgent,
+        device,
+        status: 'Warning',
+        details: `Concurrent login detected: account was already active on ${previousDevice || 'another session'} (${previousIp || 'unknown IP'}).`,
+        metadata: { previousDevice, previousIp },
+      });
+      concurrentSessionAlert = {
+        active: true,
+        previousDevice: previousDevice || 'Another device/browser',
+        previousIp: previousIp || 'Unknown IP',
+        message: `Notice: This account (${user.email}) is already logged in on ${previousDevice || 'another session'}${previousIp ? ` (${previousIp})` : ''}.`,
+      };
+    }
+
+    return res.json({ data: { token, user, concurrentSessionAlert } });
   } catch (error) {
     return next(error);
   }
@@ -160,18 +269,33 @@ export async function loginWithGoogle(req, res, next) {
 
     const email = normalizeEmail(payload.email);
     const defaultName = payload.name || email.split('@')[0];
+    const ipAddress = resolveClientIp(req);
+    const userAgent = req.headers?.['user-agent'] || '';
+    const device = parseDeviceInfo(userAgent);
+    const sessionId = crypto.randomUUID();
     let userPayload;
+    let hasExistingSession = getActiveSessionsForEmail(email).length > 0;
+    let previousDevice = getActiveSessionsForEmail(email)[0]?.device || '';
+    let previousIp = getActiveSessionsForEmail(email)[0]?.ipAddress || '';
 
     if (await ensureDBConnected()) {
       await ensureRbacConfigLoaded();
       const existing = await User.findOne({ email }).select('+passwordHash');
       if (existing) {
+        if (!hasExistingSession && existing.activeSessionId) {
+          hasExistingSession = true;
+          previousDevice = existing.activeSessionDevice || '';
+          previousIp = existing.activeSessionIp || '';
+        }
         existing.googleId = payload.sub;
         existing.name = payload.name || existing.name;
         existing.picture = payload.picture || existing.picture;
         existing.role = resolveUserRole(email, existing.role);
         existing.authMethods = { emailPassword: true, googleOAuth: true };
         existing.lastLoginAt = new Date();
+        existing.activeSessionId = sessionId;
+        existing.activeSessionIp = ipAddress;
+        existing.activeSessionDevice = device;
         const saved = await existing.save();
         userPayload = serializeUser(saved, 'google', Boolean(saved.passwordHash));
       } else {
@@ -183,6 +307,9 @@ export async function loginWithGoogle(req, res, next) {
           role: resolveUserRole(email),
           authMethods: { emailPassword: true, googleOAuth: true },
           lastLoginAt: new Date(),
+          activeSessionId: sessionId,
+          activeSessionIp: ipAddress,
+          activeSessionDevice: device,
         });
         userPayload = serializeUser(created, 'google', false);
       }
@@ -201,8 +328,55 @@ export async function loginWithGoogle(req, res, next) {
       };
     }
 
-    const token = signAuthToken(userPayload);
-    return res.json({ data: { token, user: userPayload } });
+    const token = signAuthToken(userPayload, sessionId);
+    await recordAuditLog({
+      userId: userPayload.id,
+      email: userPayload.email,
+      name: userPayload.name,
+      role: userPayload.role,
+      eventType: 'LOGIN',
+      authMethod: 'google',
+      sessionId,
+      ipAddress,
+      userAgent,
+      device,
+      status: 'Success',
+      details: `Signed in via Google OAuth (${device}).`,
+    });
+
+    let concurrentSessionAlert = null;
+    if (hasExistingSession) {
+      emitConcurrentLoginAlert({
+        email: userPayload.email,
+        newSessionId: sessionId,
+        newIp: ipAddress,
+        newDevice: device,
+        actorName: userPayload.name,
+      });
+      await recordAuditLog({
+        userId: userPayload.id,
+        email: userPayload.email,
+        name: userPayload.name,
+        role: userPayload.role,
+        eventType: 'CONCURRENT_LOGIN_ALERT',
+        authMethod: 'google',
+        sessionId,
+        ipAddress,
+        userAgent,
+        device,
+        status: 'Warning',
+        details: `Concurrent login detected: account was already active on ${previousDevice || 'another session'} (${previousIp || 'unknown IP'}).`,
+        metadata: { previousDevice, previousIp },
+      });
+      concurrentSessionAlert = {
+        active: true,
+        previousDevice: previousDevice || 'Another device/browser',
+        previousIp: previousIp || 'Unknown IP',
+        message: `Notice: This account (${userPayload.email}) is already logged in on ${previousDevice || 'another session'}${previousIp ? ` (${previousIp})` : ''}.`,
+      };
+    }
+
+    return res.json({ data: { token, user: userPayload, concurrentSessionAlert } });
   } catch (error) {
     if (error.message?.toLowerCase().includes('token') || error.message?.toLowerCase().includes('invalid')) {
       return res.status(401).json({ error: 'Invalid or expired Google token.' });
@@ -239,11 +413,67 @@ export async function setMyPassword(req, res, next) {
     );
 
     const user = serializeUser(userDoc, req.user.provider, true);
-    const token = signAuthToken(user);
+    const token = signAuthToken(user, req.user.sessionId || crypto.randomUUID());
+    await recordAuditLog({
+      userId: user.id,
+      email: user.email,
+      name: user.name,
+      role: user.role,
+      eventType: 'PASSWORD_CHANGED',
+      authMethod: req.user.provider || 'jwt',
+      sessionId: req.user.sessionId || '',
+      ipAddress: resolveClientIp(req),
+      userAgent: req.headers?.['user-agent'] || '',
+      status: 'Success',
+      details: 'Account password updated.',
+    });
     return res.json({ data: { token, user }, message: 'Email & password login enabled.' });
   } catch (error) {
     return next(error);
   }
+}
+
+export async function logoutSession(req, res) {
+  const email = normalizeEmail(req.user?.email || '');
+  const sessionId = req.user?.sessionId || '';
+  const ipAddress = resolveClientIp(req);
+  const userAgent = req.headers?.['user-agent'] || '';
+  const device = parseDeviceInfo(userAgent);
+
+  if (email && (await ensureDBConnected())) {
+    try {
+      const userDoc = await User.findOne({ email });
+      if (userDoc) {
+        if (!sessionId || !userDoc.activeSessionId || userDoc.activeSessionId === sessionId) {
+          userDoc.activeSessionId = '';
+          userDoc.activeSessionIp = '';
+          userDoc.activeSessionDevice = '';
+        }
+        userDoc.lastLogoutAt = new Date();
+        await userDoc.save();
+      }
+    } catch {
+      // Non-fatal logout cleanup
+    }
+  }
+
+  await recordAuditLog({
+    userId: req.user?.id || '',
+    email,
+    name: req.user?.name || '',
+    role: req.user?.role || '',
+    eventType: 'LOGOUT',
+    authMethod: req.user?.provider || 'jwt',
+    sessionId,
+    ipAddress,
+    userAgent,
+    device,
+    status: 'Success',
+    details: `Signed out (${device}).`,
+  });
+
+  emitPresenceUpdate();
+  return res.json({ message: 'Signed out successfully.' });
 }
 
 export function getCurrentUser(req, res) {

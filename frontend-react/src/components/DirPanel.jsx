@@ -1140,7 +1140,7 @@ export default function DirPanel({
                 </div>
               )}
 
-              {/* Worked Hours Entry & Auto-Converted Minutes / Shortage Hub */}
+              {/* Unified Target Hours & Live Ledger Bar */}
               <div className="dir-hours-hub" aria-label="Worked Hours and Time Split Calculator">
                 <div className="dir-hours-input-row">
                   <div className="dir-hours-field">
@@ -1173,73 +1173,80 @@ export default function DirPanel({
                       )}
                     </div>
                   </div>
-
-                  <div className="dir-hours-metrics">
-                    <div className="dir-metric-pill">
-                      <span>Worked Duration</span>
-                      <strong>
-                        {plannedMinutes > 0 ? `${plannedMinutes} min` : 'Enter hrs & click Add'}
-                      </strong>
-                    </div>
-                    <div className="dir-metric-pill">
-                      <span>Actual Split Logged</span>
-                      <strong>
-                        {liveTotals.totalActualWorkedHours.toFixed(2)}h ({liveTotals.totalActualMinutes}m)
-                      </strong>
-                    </div>
-                    <div
-                      className={`dir-metric-pill ${
-                        plannedMinutes > 0
-                          ? liveTotals.shortageMinutes > 0
-                            ? 'is-shortage'
-                            : 'is-complete'
-                          : ''
-                      }`}
-                    >
-                      <span>Shortage Hours</span>
-                      <strong>
-                        {plannedMinutes > 0
-                          ? liveTotals.shortageMinutes > 0
-                            ? `${liveTotals.shortageHours.toFixed(2)}h (${liveTotals.shortageMinutes}m)`
-                            : '0.00h (Target Met)'
-                          : '—'}
-                      </strong>
-                    </div>
-                  </div>
                 </div>
 
-                <div className="dir-table-toolbar">
-                  <div className="dir-eligible-info">
-                    <strong>Completed &amp; Ongoing Tasks ({effectiveDate}):</strong>{' '}
-                    {eligibleLoading ? (
-                      <span>Checking IIR/FIR/VIR tasks worked on {effectiveDate}...</span>
-                    ) : eligibleTasks.length > 0 ? (
-                      <span>
-                        {eligibleTasks.length} completed/ongoing IIR·FIR·VIR task
-                        {eligibleTasks.length === 1 ? '' : 's'} ready for Start/End time split &amp;
-                        auto-filled Ref No / Qty (editable by owner only).
-                      </span>
-                    ) : (
-                      <span>
-                        No completed or ongoing IIR/FIR/VIR tasks on {effectiveDate} — enter split rows
-                        manually.
-                      </span>
-                    )}
+                <div className="dir-hours-metrics">
+                  <div className="dir-metric-pill">
+                    <span>Worked Duration</span>
+                    <strong>
+                      {plannedMinutes > 0 ? `${plannedMinutes} min` : 'Enter hrs & click Add'}
+                    </strong>
                   </div>
+                  <div className="dir-metric-pill">
+                    <span>Actual Split Logged</span>
+                    <strong>
+                      {liveTotals.totalActualWorkedHours.toFixed(2)}h ({liveTotals.totalActualMinutes}m)
+                    </strong>
+                  </div>
+                  <div
+                    className={`dir-metric-pill ${
+                      plannedMinutes > 0
+                        ? liveTotals.shortageMinutes > 0
+                          ? 'is-shortage'
+                          : 'is-complete'
+                        : ''
+                    }`}
+                  >
+                    <span>Shortage Hours</span>
+                    <strong>
+                      {plannedMinutes > 0
+                        ? liveTotals.shortageMinutes > 0
+                          ? `${liveTotals.shortageHours.toFixed(2)}h (${liveTotals.shortageMinutes}m)`
+                          : '0.00h (Target Met)'
+                        : '—'}
+                    </strong>
+                  </div>
+                  <div className="dir-metric-pill">
+                    <span>Pass / Insp / Fail</span>
+                    <strong>
+                      {liveTotals.totalQtyPassed} / {liveTotals.totalQtyInspected}
+                      {liveTotals.totalQtyFailed > 0 ? ` · ${liveTotals.totalQtyFailed} fail` : ''}
+                    </strong>
+                  </div>
+                </div>
+              </div>
 
-                  {canEditForm && (
-                    <div className="iir-banner-actions">
-                      <button
-                        type="button"
-                        className="btn btn-ghost tm-btn-icon"
-                        onClick={addEntryRow}
-                      >
-                        <Plus size={14} strokeWidth={2} aria-hidden="true" />
-                        <span>Add Split Row</span>
-                      </button>
-                    </div>
+              <div className="dir-table-toolbar">
+                <div className="dir-eligible-info">
+                  <strong>Completed &amp; Ongoing Tasks ({effectiveDate}):</strong>{' '}
+                  {eligibleLoading ? (
+                    <span>Checking IIR/FIR/VIR tasks worked on {effectiveDate}...</span>
+                  ) : eligibleTasks.length > 0 ? (
+                    <span>
+                      {eligibleTasks.length} completed/ongoing IIR·FIR·VIR task
+                      {eligibleTasks.length === 1 ? '' : 's'} ready for Start/End time split &amp;
+                      auto-filled Ref No / Qty (editable by owner only).
+                    </span>
+                  ) : (
+                    <span>
+                      No completed or ongoing IIR/FIR/VIR tasks on {effectiveDate} — enter split rows
+                      manually.
+                    </span>
                   )}
                 </div>
+
+                {canEditForm && (
+                  <div className="iir-banner-actions">
+                    <button
+                      type="button"
+                      className="btn btn-ghost tm-btn-icon"
+                      onClick={addEntryRow}
+                    >
+                      <Plus size={14} strokeWidth={2} aria-hidden="true" />
+                      <span>Add Split Row</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Animated Undo Bar for Removed DIR Row */}
@@ -1277,10 +1284,11 @@ export default function DirPanel({
 
               {/* Structured Work Log Rows (Unlocked once Add is clicked or entries exist) */}
               {!hoursSplitReady && canEditForm ? (
-                <div className="empty-state" style={{ padding: '22px 16px' }}>
+                <div className="dir-empty-guide">
                   <span>
-                    Enter <strong>Hours Worked Today</strong> above and click <strong>Add</strong> to
-                    convert hours to minutes and open completed / ongoing task split rows.
+                    Enter <strong>Hours Worked Today</strong> on the left and click{' '}
+                    <strong>Add</strong> to convert hours to minutes and open your daily task split
+                    rows.
                   </span>
                 </div>
               ) : (
@@ -1505,43 +1513,8 @@ export default function DirPanel({
               </div>
               )}
 
-              {/* Live Totals Summary Bar */}
-              <div className="iir-summary-strip dir-totals-strip" aria-label="Daily Work Log Totals">
-                <div className="iir-summary-card">
-                  <span className="iir-summary-label">Target Duration</span>
-                  <strong className="iir-summary-value">
-                    {liveTotals.plannedHours.toFixed(2)}h
-                    <small className="dir-summary-sub"> ({liveTotals.plannedMinutes}m)</small>
-                  </strong>
-                </div>
-                <div className="iir-summary-card">
-                  <span className="iir-summary-label">Actual Worked (Split)</span>
-                  <strong className="iir-summary-value">
-                    {liveTotals.totalActualWorkedHours.toFixed(2)}h
-                    <small className="dir-summary-sub"> ({liveTotals.totalActualMinutes}m)</small>
-                  </strong>
-                </div>
-                <div className={`iir-summary-card ${liveTotals.shortageMinutes > 0 ? 'is-fail' : 'is-pass'}`}>
-                  <span className="iir-summary-label">Shortage Hours</span>
-                  <strong className="iir-summary-value">
-                    {liveTotals.shortageHours.toFixed(2)}h
-                    <small className="dir-summary-sub"> ({liveTotals.shortageMinutes}m)</small>
-                  </strong>
-                </div>
-                <div className="iir-summary-card is-pass">
-                  <span className="iir-summary-label">Passed / Inspected</span>
-                  <strong className="iir-summary-value">
-                    {liveTotals.totalQtyPassed} / {liveTotals.totalQtyInspected}
-                  </strong>
-                </div>
-                <div className="iir-summary-card is-fail">
-                  <span className="iir-summary-label">Total Failed</span>
-                  <strong className="iir-summary-value">{liveTotals.totalQtyFailed}</strong>
-                </div>
-              </div>
-
               {/* Signatures & Remarks Block */}
-              <div className="dir-footer-grid">
+              <div className="dir-footer-grid" style={{ marginTop: 16 }}>
                 <div className="dir-sign-card">
                   <div>
                     <span>QC Inspector Signature:</span>

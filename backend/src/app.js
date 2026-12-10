@@ -14,6 +14,7 @@ import adminRoutes from './routes/adminRoutes.js';
 import supportRoutes from './routes/supportRoutes.js';
 import complaintRoutes from './routes/complaintRoutes.js';
 import announcementRoutes from './routes/announcementRoutes.js';
+import auditRoutes from './routes/auditRoutes.js';
 
 const app = express();
 
@@ -25,17 +26,19 @@ const allowedOrigins = (process.env.CORS_ORIGINS || 'http://localhost:5173')
 const DEV_LAN_ORIGIN_RE =
   /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/i;
 
+export function corsOriginChecker(origin, callback) {
+  const normalized = origin ? origin.replace(/\/+$/, '') : '';
+  const isDevLan =
+    process.env.NODE_ENV !== 'production' && DEV_LAN_ORIGIN_RE.test(normalized);
+  if (!origin || allowedOrigins.includes(normalized) || isDevLan) {
+    return callback(null, true);
+  }
+  return callback(new Error(`Origin ${origin} not allowed by CORS`));
+}
+
 app.use(
   cors({
-    origin(origin, callback) {
-      const normalized = origin ? origin.replace(/\/+$/, '') : '';
-      const isDevLan =
-        process.env.NODE_ENV !== 'production' && DEV_LAN_ORIGIN_RE.test(normalized);
-      if (!origin || allowedOrigins.includes(normalized) || isDevLan) {
-        return callback(null, true);
-      }
-      return callback(new Error(`Origin ${origin} not allowed by CORS`));
-    },
+    origin: corsOriginChecker,
   })
 );
 app.use(express.json());
@@ -60,6 +63,7 @@ app.use('/api/dirs', requireAuth, dirRoutes);
 app.use('/api/support', requireAuth, supportRoutes);
 app.use('/api/complaints', requireAuth, complaintRoutes);
 app.use('/api/announcements', requireAuth, announcementRoutes);
+app.use('/api/audit-logs', requireAuth, auditRoutes);
 app.use('/api/admin', requireAuth, adminRoutes);
 
 app.use((req, res) => {
