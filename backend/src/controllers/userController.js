@@ -26,6 +26,7 @@ const CREATABLE_ROLES = [
   'QC Engineer',
   'QC Engineer Vendor Line',
   'QC Inspector',
+  'Tester',
   'Customer Support Manager (CSM)',
   'Current Product Support Manager (CPSM)',
 ];

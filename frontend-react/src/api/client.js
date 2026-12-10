@@ -129,6 +129,7 @@ export const qmsApi = {
     const qs = new URLSearchParams(params).toString();
     return request(`/tasks${qs ? `?${qs}` : ''}`);
   },
+  listMasterReferences: () => request('/tasks/master-references'),
   listAssignees: () => request('/tasks/assignees'),
   createTask: (body) =>
     request('/tasks', { method: 'POST', body: JSON.stringify(body) }),

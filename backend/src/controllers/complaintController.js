@@ -523,12 +523,9 @@ export async function deleteComplaint(req, res, next) {
 
     const actorEmail = normalizeEmail(req.user?.email || '');
     const actorRole = resolveUserRole(actorEmail, req.user?.role);
-    const isAdmin = actorRole === 'Administration';
-    const isCreator = normalizeEmail(existing.registeredByEmail) === actorEmail;
-
-    if (!isAdmin && !(isCreator && existing.status === 'Registered')) {
+    if (actorRole !== 'Administration') {
       return res.status(403).json({
-        error: 'Access denied: only Administration or the registrant (while Registered) can delete this complaint.',
+        error: 'Access denied: only Administration can delete Field Complaints.',
       });
     }
 

@@ -1,11 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
   ArrowUpRight,
   Plus,
   Search,
+  Trash2,
 } from 'lucide-react';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
+import { useFlipListAnimation } from '../utils/animations.js';
 
 const RECORD_TYPES = [
   'Customer Complaint',
@@ -78,13 +80,17 @@ function getDotTone(status = 'Registered') {
  */
 export default function ComplaintsPanel({
   complaints = [],
+  currentUser,
   loading = false,
   onOpenRegisterPage,
   onOpenComplaint,
+  onDeleteComplaint,
 }) {
+  const isAdmin = currentUser?.role === 'Administration';
   const [statusFilter, setStatusFilter] = useState('All');
   const [typeFilter, setTypeFilter] = useState('All');
   const [search, setSearch] = useState('');
+  const cardsGridRef = useRef(null);
 
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase();
@@ -119,6 +125,8 @@ export default function ComplaintsPanel({
     () => complaints.filter((c) => c.status !== 'Resolved' && c.status !== 'Closed').length,
     [complaints]
   );
+  const flipOrderKey = filtered.map((c) => c._id).join('|');
+  useFlipListAnimation(cardsGridRef, flipOrderKey);
   const criticalHighCount = useMemo(
     () =>
       complaints.filter(
@@ -186,11 +194,12 @@ export default function ComplaintsPanel({
 
           <button
             type="button"
-            className="btn btn-primary cmp-register-btn"
+            className="btn btn-primary cmp-register-btn qms-expand-btn"
             onClick={() => onOpenRegisterPage?.()}
           >
             <Plus size={15} strokeWidth={2.2} aria-hidden="true" />
             <span>Register Complaint</span>
+            <span className="qms-expand-btn-extra">· New Case</span>
           </button>
         </div>
       </div>
@@ -270,7 +279,7 @@ export default function ComplaintsPanel({
           </span>
         </div>
       ) : (
-        <div className="kb-cards-grid section-transition">
+        <div ref={cardsGridRef} className="kb-cards-grid section-transition">
           {filtered.map((item) => {
             const progressStep = LIFECYCLE_PROGRESS[item.status] || 1;
             const isClosedOrResolved = item.status === 'Resolved' || item.status === 'Closed';
@@ -280,7 +289,11 @@ export default function ComplaintsPanel({
               item.issueTitle || `${item.deviceModel} — ${item.customerName}`;
 
             return (
-              <article key={item._id} className="kb-card">
+              <article
+                key={item._id}
+                data-flip-id={item._id}
+                className="kb-card qms-expand-card"
+              >
                 <div className="kb-card-top">
                   <div className="kb-card-tags">
                     <span className="cmp-type-pill">{item.recordType}</span>
@@ -366,6 +379,20 @@ export default function ComplaintsPanel({
                     </div>
 
                     <div className="kb-footer-right">
+                      {isAdmin && onDeleteComplaint && (
+                        <button
+                          type="button"
+                          className="kb-advance-btn is-reject"
+                          title={`Delete complaint ${item.complaintNumber}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteComplaint(item._id, item.complaintNumber);
+                          }}
+                        >
+                          <Trash2 size={12} strokeWidth={1.9} aria-hidden="true" />
+                          <span>Delete</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="kb-advance-btn is-view-iir"

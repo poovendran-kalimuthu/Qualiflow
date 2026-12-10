@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getEventsStreamUrl, getStoredToken, qmsApi, setStoredToken } from './api/client.js';
 import { buildAppUrl, getPageTitle, parseAppRoute } from './utils/router.js';
-import { canApproveSubmittedIir } from './utils/taskAccess.js';
+import { canApproveSubmittedIir, isTaskAssignee } from './utils/taskAccess.js';
 import {
   getTaskReleaseMeta,
   isOrderOrGrnRegisterTask,
@@ -10,6 +10,7 @@ import { subscribeToast } from './utils/toastBus.js';
 import LoginScreen from './components/LoginScreen.jsx';
 import PasswordModal from './components/PasswordModal.jsx';
 import ConfirmModal from './components/ConfirmModal.jsx';
+import ConfirmDialog from './components/ConfirmDialog.jsx';
 import ToastStack from './components/ToastStack.jsx';
 import PdfPreviewModal from './components/PdfPreviewModal.jsx';
 import Navbar from './components/Navbar.jsx';
@@ -986,6 +987,16 @@ export default function App() {
     return sum + parts.filter((part) => part?.approvedForDispatch).length;
   }, 0);
   const pendingTasksCount = tasks.filter((item) => item.status !== 'Complete').length;
+  const isInspectorRole = ['QC Inspector', 'Tester'].includes(user?.role);
+  const pendingAssignedForInspectorCount = isInspectorRole
+    ? tasks.filter(
+        (item) =>
+          ['To Do', 'In Progress'].includes(item.status) && isTaskAssignee(item, user)
+      ).length
+    : 0;
+  const sidebarTasksCount = isInspectorRole
+    ? pendingAssignedForInspectorCount
+    : pendingTasksCount;
   const taskApprovalsPendingCount = tasks.filter(
     (item) =>
       Boolean(item.requiresTaskApproval) ||
@@ -1102,7 +1113,9 @@ export default function App() {
             ? 'Saved CAPA details on NCR.'
             : body.action === 'update_details'
               ? 'Updated Part Name, Part Number, and Vendor Name.'
-              : body.action === 'return_to_engineer'
+              : body.action === 'update_drn'
+                ? `Updated ${res?.data?.drnNumber || 'DRN'} details.`
+                : body.action === 'return_to_engineer'
                 ? 'Returned NCR to QC Engineer for CAPA revision.'
                 : res?.data?.status === 'Pending Approval'
                   ? `Submitted ${res?.data?.ncrNumber || 'NCR'} (${res?.data?.proposedDisposition || 'NCR'}) for QC Manager approval.`
@@ -1214,7 +1227,8 @@ export default function App() {
           onOpenPassword={() => setShowPasswordModal(true)}
           onSignOut={handleSignOut}
           usersCount={users.length}
-          tasksCount={pendingTasksCount}
+          tasksCount={sidebarTasksCount}
+          highlightPendingTasks={isInspectorRole && pendingAssignedForInspectorCount > 0}
           ncrReviewCount={ncrReviewCount}
           drnCount={drnPendingCount}
           iirCount={iirPendingCount}
@@ -1459,6 +1473,12 @@ export default function App() {
                       const isFirDoc = res?.data?.category === 'Device Inspection';
                       const isVirDoc = res?.data?.category === 'Vendor-line Inspection';
                       const docLabel = isFirDoc ? 'FIR' : isVirDoc ? 'VIR' : 'IIR';
+                      if (body?.action === 'update_master_data') {
+                        return {
+                          title: `${docLabel} Master Data Updated`,
+                          message: `Saved updated ${docLabel} master data.`,
+                        };
+                      }
                       const splitSynced = Number(res?.splitBatchSyncedCount || 0);
                       const syncedGrn = res?.data?.details?.grnNumber || res?.data?.details?.poOrGrnNumber || '';
                       if (res?.data?.status === 'Complete') {
@@ -2108,6 +2128,7 @@ export default function App() {
             <div key="complaints" className="section-transition">
               <ComplaintsPanel
                 complaints={complaints}
+                currentUser={user}
                 loading={loading}
                 onOpenRegisterPage={() => syncRouteState({ section: 'complaint-register' })}
                 onOpenComplaint={(item) =>
@@ -2116,6 +2137,20 @@ export default function App() {
                     complaintId: item._id,
                   })
                 }
+                onDeleteComplaint={(id, code) => {
+                  setConfirmState({
+                    title: 'Delete Complaint Record',
+                    message: `Delete complaint ${code}? This action cannot be undone.`,
+                    confirmLabel: 'Delete Complaint',
+                    danger: true,
+                    onConfirm: async () => {
+                      await runMutation(() => qmsApi.deleteComplaint(id), {
+                        title: 'Complaint Deleted',
+                        message: `Removed complaint record ${code}.`,
+                      });
+                    },
+                  });
+                }}
               />
             </div>
           )}
@@ -2416,6 +2451,7 @@ export default function App() {
           onCancel={() => setConfirmState(null)}
         />
       )}
+      <ConfirmDialog />
       </div>
     </>
   );

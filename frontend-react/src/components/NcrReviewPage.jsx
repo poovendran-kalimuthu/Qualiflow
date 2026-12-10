@@ -26,6 +26,7 @@ import {
 } from '../utils/capaHelpers.js';
 import { downloadDrnPdfReport, downloadNcrPdfReport } from '../utils/iirPdfReport.js';
 import { reportAlert } from '../utils/toastBus.js';
+import { confirmAction } from '../utils/confirmBus.js';
 import ConditionalApprovalSection from './ConditionalApprovalSection.jsx';
 import { getConditionalApprovalSummary } from '../utils/conditionalApprovalHelpers.js';
 
@@ -54,10 +55,25 @@ export default function NcrReviewPage({
   });
   const [detailError, setDetailError] = useState('');
   const [savingDetails, setSavingDetails] = useState(false);
+  const [editingDrn, setEditingDrn] = useState(false);
+  const [drnEditDraft, setDrnEditDraft] = useState({
+    partName: '',
+    partNumber: '',
+    vendorName: '',
+    grnNumber: '',
+    invoiceNumber: '',
+    poNumber: '',
+    rejectionReason: '',
+    managerNotes: '',
+  });
+  const [drnEditError, setDrnEditError] = useState('');
+  const [savingDrn, setSavingDrn] = useState(false);
   const [drnConfirmDraft, setDrnConfirmDraft] = useState({
     partName: '',
     partNumber: '',
     vendorName: '',
+    invoiceNumber: '',
+    poNumber: '',
     rejectionReason: '',
     detailsConfirmed: false,
   });
@@ -65,6 +81,8 @@ export default function NcrReviewPage({
   useEffect(() => {
     setEditingDetails(false);
     setDetailError('');
+    setEditingDrn(false);
+    setDrnEditError('');
     setError('');
     setDetailDraft({
       partName: record?.partName || '',
@@ -77,15 +95,32 @@ export default function NcrReviewPage({
           .filter(Boolean)
           .join('; ')
       : '';
+    const resolvedRejectionReason =
+      record?.drnApprovalConfirmation?.rejectionReason ||
+      joinedRejectionReasons ||
+      record?.remarks ||
+      '';
+    const resolvedInvoiceNumber =
+      record?.drnApprovalConfirmation?.invoiceNumber || record?.invoiceNumber || '';
+    const resolvedPoNumber =
+      record?.drnApprovalConfirmation?.poNumber || record?.poNumber || '';
+    setDrnEditDraft({
+      partName: record?.drnApprovalConfirmation?.partName || record?.partName || '',
+      partNumber: record?.drnApprovalConfirmation?.partNumber || record?.partNumber || '',
+      vendorName: record?.drnApprovalConfirmation?.vendorName || record?.vendorName || '',
+      grnNumber: record?.grnNumber || '',
+      invoiceNumber: resolvedInvoiceNumber,
+      poNumber: resolvedPoNumber,
+      rejectionReason: resolvedRejectionReason,
+      managerNotes: record?.managerNotes || '',
+    });
     setDrnConfirmDraft({
       partName: record?.drnApprovalConfirmation?.partName || record?.partName || '',
       partNumber: record?.drnApprovalConfirmation?.partNumber || record?.partNumber || '',
       vendorName: record?.drnApprovalConfirmation?.vendorName || record?.vendorName || '',
-      rejectionReason:
-        record?.drnApprovalConfirmation?.rejectionReason ||
-        joinedRejectionReasons ||
-        record?.remarks ||
-        '',
+      invoiceNumber: resolvedInvoiceNumber,
+      poNumber: resolvedPoNumber,
+      rejectionReason: resolvedRejectionReason,
       detailsConfirmed: Boolean(record?.drnApprovalConfirmation?.confirmedAt),
     });
     if (record?._id) {
@@ -150,6 +185,12 @@ export default function NcrReviewPage({
   const canEditCapa =
     !isDrnMode && canWorkNcr && !record.grnClosed && !hasIssuedDrn && hasRemainingRejected;
   const canEditPartVendor = !isDrnMode && canWorkNcr && Boolean(onReviewNcr);
+  const canEditDrn =
+    isDrnMode &&
+    isManagerOrAdmin &&
+    hasIssuedDrn &&
+    isNcrEligibleCategory &&
+    Boolean(onReviewNcr);
   const awaitingNcrApproval = !record.grnClosed && record.status === 'Pending Approval';
   const awaitingGrnApproval =
     !record.grnClosed &&
@@ -209,6 +250,60 @@ export default function NcrReviewPage({
     }
   }
 
+  async function handleSaveDrnSubmit(e) {
+    e.preventDefault();
+    setDrnEditError('');
+    const partName = String(drnEditDraft.partName || '').trim();
+    const partNumber = String(drnEditDraft.partNumber || '').trim();
+    const vendorName = String(drnEditDraft.vendorName || '').trim();
+    const grnNumber = String(drnEditDraft.grnNumber || '').trim();
+    const invoiceNumber = String(drnEditDraft.invoiceNumber || '').trim();
+    const poNumber = String(drnEditDraft.poNumber || '').trim();
+    const rejectionReason = String(drnEditDraft.rejectionReason || '').trim();
+    const nextManagerNotes = String(drnEditDraft.managerNotes || '').trim();
+
+    if (!partName) {
+      reportAlert(setDrnEditError, 'Part Name is required.', 'Edit DRN');
+      document.getElementById(`drn-edit-part-name-${record._id}`)?.focus();
+      return;
+    }
+    if (!partNumber) {
+      reportAlert(setDrnEditError, 'Part No is required.', 'Edit DRN');
+      document.getElementById(`drn-edit-part-no-${record._id}`)?.focus();
+      return;
+    }
+    if (!vendorName) {
+      reportAlert(setDrnEditError, 'Vendor Name is required.', 'Edit DRN');
+      document.getElementById(`drn-edit-vendor-${record._id}`)?.focus();
+      return;
+    }
+    if (!rejectionReason) {
+      reportAlert(setDrnEditError, 'Rejection Reason is required.', 'Edit DRN');
+      document.getElementById(`drn-edit-reason-${record._id}`)?.focus();
+      return;
+    }
+
+    setSavingDrn(true);
+    try {
+      await onReviewNcr?.(record._id, {
+        action: 'update_drn',
+        partName,
+        partNumber,
+        vendorName,
+        grnNumber,
+        invoiceNumber,
+        poNumber,
+        rejectionReason,
+        managerNotes: nextManagerNotes,
+      });
+      setEditingDrn(false);
+    } catch (err) {
+      reportAlert(setDrnEditError, err.message || 'Failed to save DRN updates.', 'Edit DRN');
+    } finally {
+      setSavingDrn(false);
+    }
+  }
+
   async function handleNcrAction(action) {
     if (!onReviewNcr || busy) return;
     const capaActivities = serializeCapaPayload(capaRows);
@@ -233,6 +328,61 @@ export default function NcrReviewPage({
         return;
       }
       conditionalQtyPayload = check.qty;
+    }
+
+    if (action !== 'save_capa') {
+      const actionLabels = {
+        move_to_drn: {
+          title: 'Reject & Move to DRN',
+          message: 'Reject remaining quantity and move this NCR to DRN Approvals?',
+          confirmLabel: 'Move to DRN',
+          tone: 'danger',
+        },
+        approve_to_iir: {
+          title: 'Approve & Move to IIR',
+          message: 'Approve and move this NCR back to IIR (pending GRN closure)?',
+          confirmLabel: 'Move to IIR',
+          tone: 'primary',
+        },
+        conditionally_approved: {
+          title: 'Conditionally Approve Quantity',
+          message: `Conditionally approve ${conditionalQtyPayload} pcs on this NCR?`,
+          confirmLabel: 'Conditionally Approve',
+          tone: 'primary',
+        },
+        accept_with_deviation: {
+          title: 'Accept with Deviation',
+          message: 'Accept this NCR lot with deviation?',
+          confirmLabel: 'Accept with Deviation',
+          tone: 'warn',
+        },
+        return_to_engineer: {
+          title: 'Return NCR to Engineer',
+          message: 'Return this NCR to the QC Engineer for CAPA revision?',
+          confirmLabel: 'Return to Engineer',
+          tone: 'warn',
+        },
+        close_grn: {
+          title: 'Approve & Close GRN',
+          message: 'Approve this disposition and close the linked GRN / Work Order?',
+          confirmLabel: 'Approve & Close',
+          tone: 'primary',
+        },
+        approve_ncr: {
+          title: 'Approve NCR',
+          message: 'Approve this Engineer-submitted NCR disposition?',
+          confirmLabel: 'Approve NCR',
+          tone: 'primary',
+        },
+      };
+      const cfg = actionLabels[action] || {
+        title: 'Confirm NCR Action',
+        message: 'Proceed with this NCR action?',
+        confirmLabel: 'Confirm',
+        tone: 'primary',
+      };
+      const confirmed = await confirmAction(cfg);
+      if (!confirmed) return;
     }
 
     setError('');
@@ -265,6 +415,8 @@ export default function NcrReviewPage({
     const partName = String(drnConfirmDraft.partName || '').trim();
     const partNumber = String(drnConfirmDraft.partNumber || '').trim();
     const vendorName = String(drnConfirmDraft.vendorName || '').trim();
+    const invoiceNumber = String(drnConfirmDraft.invoiceNumber || '').trim();
+    const poNumber = String(drnConfirmDraft.poNumber || '').trim();
     const rejectionReason = String(drnConfirmDraft.rejectionReason || '').trim();
 
     if (!partName) {
@@ -282,6 +434,16 @@ export default function NcrReviewPage({
       document.getElementById(`drn-confirm-vendor-${record._id}`)?.focus();
       return;
     }
+    if (!invoiceNumber) {
+      reportAlert(setError, 'Enter the Invoice Number before approving DRN.', 'DRN Verification');
+      document.getElementById(`drn-confirm-invoice-${record._id}`)?.focus();
+      return;
+    }
+    if (!poNumber) {
+      reportAlert(setError, 'Enter the PO Number before approving DRN.', 'DRN Verification');
+      document.getElementById(`drn-confirm-po-${record._id}`)?.focus();
+      return;
+    }
     if (!rejectionReason) {
       reportAlert(setError, 'Confirm / enter the Rejection Reason before approving DRN.', 'DRN Verification');
       document.getElementById(`drn-confirm-reason-${record._id}`)?.focus();
@@ -290,12 +452,20 @@ export default function NcrReviewPage({
     if (!drnConfirmDraft.detailsConfirmed) {
       reportAlert(
         setError,
-        'Tick the confirmation checkbox verifying Part Name, Part No, Vendor Name, and Rejection Reason.',
+        'Tick the confirmation checkbox verifying Part Name, Part No, Vendor Name, Invoice No, PO No, and Rejection Reason.',
         'DRN Verification'
       );
       document.getElementById(`drn-confirm-checkbox-${record._id}`)?.focus();
       return;
     }
+
+    const confirmed = await confirmAction({
+      title: 'Approve DRN',
+      message: `Confirm and approve DRN (${record.drnNumber || 'DRN'}) for ${partName} (${partNumber})?`,
+      confirmLabel: 'Approve DRN',
+      tone: 'primary',
+    });
+    if (!confirmed) return;
 
     setError('');
     setBusy(true);
@@ -305,6 +475,8 @@ export default function NcrReviewPage({
         partName,
         partNumber,
         vendorName,
+        invoiceNumber,
+        poNumber,
         rejectionReason,
         detailsConfirmed: true,
         managerNotes,
@@ -428,6 +600,21 @@ export default function NcrReviewPage({
                 <span>Edit Part / Vendor</span>
               </button>
             )}
+            {canEditDrn && !editingDrn && (
+              <button
+                id={`drn-edit-btn-${record._id}`}
+                type="button"
+                className="btn btn-ghost tm-btn-icon"
+                style={{ height: '36px', alignSelf: 'center' }}
+                onClick={() => {
+                  setDrnEditError('');
+                  setEditingDrn(true);
+                }}
+              >
+                <Pencil size={13} strokeWidth={1.85} aria-hidden="true" />
+                <span>Edit DRN</span>
+              </button>
+            )}
           </div>
         </header>
 
@@ -465,6 +652,206 @@ export default function NcrReviewPage({
             </strong>
           </div>
         </div>
+
+        {editingDrn && (
+          <section className="iir-band" aria-label="Edit DRN Details">
+            <form
+              className="ncr-edit-details-card"
+              noValidate
+              style={{ padding: '16px 18px' }}
+              data-enter-skip-optional="false"
+              onSubmit={handleSaveDrnSubmit}
+              onKeyDown={(e) => handleFormEnterAdvance(e, { skipOptional: false })}
+            >
+              <div className="ncr-capa-head">
+                <div className="iir-manager-review-head">
+                  <Pencil size={15} strokeWidth={1.85} aria-hidden="true" />
+                  <h3>Edit DRN Details ({record.drnNumber || 'DRN'})</h3>
+                </div>
+              </div>
+
+              {drnEditError && (
+                <div className="auth-error" role="alert" style={{ marginBottom: 10 }}>
+                  {drnEditError}
+                </div>
+              )}
+
+              <div
+                className="ncr-edit-details-grid"
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                  gap: 12,
+                  marginBottom: 12,
+                }}
+              >
+                <div className="iir-cell-field">
+                  <label htmlFor={`drn-edit-part-name-${record._id}`}>Part Name *</label>
+                  <input
+                    id={`drn-edit-part-name-${record._id}`}
+                    type="text"
+                    autoComplete="off"
+                    disabled={savingDrn}
+                    value={drnEditDraft.partName}
+                    onChange={(e) =>
+                      setDrnEditDraft((prev) => ({ ...prev, partName: e.target.value }))
+                    }
+                    placeholder="Part Name"
+                    required
+                  />
+                </div>
+                <div className="iir-cell-field">
+                  <label htmlFor={`drn-edit-part-no-${record._id}`}>Part No *</label>
+                  <input
+                    id={`drn-edit-part-no-${record._id}`}
+                    type="text"
+                    autoComplete="off"
+                    disabled={savingDrn}
+                    value={drnEditDraft.partNumber}
+                    onChange={(e) =>
+                      setDrnEditDraft((prev) => ({ ...prev, partNumber: e.target.value }))
+                    }
+                    placeholder="Part No"
+                    required
+                  />
+                </div>
+                <div className="iir-cell-field">
+                  <label htmlFor={`drn-edit-vendor-${record._id}`}>Vendor Name *</label>
+                  <input
+                    id={`drn-edit-vendor-${record._id}`}
+                    type="text"
+                    autoComplete="off"
+                    disabled={savingDrn}
+                    value={drnEditDraft.vendorName}
+                    onChange={(e) =>
+                      setDrnEditDraft((prev) => ({ ...prev, vendorName: e.target.value }))
+                    }
+                    placeholder="Vendor Name"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div
+                className="ncr-edit-details-grid"
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                  gap: 12,
+                  marginBottom: 14,
+                }}
+              >
+                <div className="iir-cell-field">
+                  <label htmlFor={`drn-edit-grn-${record._id}`}>
+                    {record.subCategory === 'Sub - Assembly QC' ? 'Prod / Work Order #' : 'GRN / Lot #'}
+                  </label>
+                  <input
+                    id={`drn-edit-grn-${record._id}`}
+                    type="text"
+                    autoComplete="off"
+                    disabled={savingDrn}
+                    value={drnEditDraft.grnNumber}
+                    onChange={(e) =>
+                      setDrnEditDraft((prev) => ({ ...prev, grnNumber: e.target.value }))
+                    }
+                    placeholder="GRN / Lot #"
+                  />
+                </div>
+                <div className="iir-cell-field">
+                  <label htmlFor={`drn-edit-reason-${record._id}`}>Rejection Reason *</label>
+                  <input
+                    id={`drn-edit-reason-${record._id}`}
+                    type="text"
+                    autoComplete="off"
+                    disabled={savingDrn}
+                    value={drnEditDraft.rejectionReason}
+                    onChange={(e) =>
+                      setDrnEditDraft((prev) => ({ ...prev, rejectionReason: e.target.value }))
+                    }
+                    placeholder="Rejection Reason"
+                    required
+                  />
+                </div>
+                <div className="iir-cell-field">
+                  <label htmlFor={`drn-edit-notes-${record._id}`}>QC Manager Notes</label>
+                  <input
+                    id={`drn-edit-notes-${record._id}`}
+                    type="text"
+                    autoComplete="off"
+                    disabled={savingDrn}
+                    value={drnEditDraft.managerNotes}
+                    onChange={(e) =>
+                      setDrnEditDraft((prev) => ({ ...prev, managerNotes: e.target.value }))
+                    }
+                    placeholder="Optional manager notes"
+                  />
+                </div>
+              </div>
+
+              <div
+                className="ncr-edit-details-grid"
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                  gap: 12,
+                  marginBottom: 14,
+                }}
+              >
+                <div className="iir-cell-field">
+                  <label htmlFor={`drn-edit-invoice-${record._id}`}>Invoice Number</label>
+                  <input
+                    id={`drn-edit-invoice-${record._id}`}
+                    type="text"
+                    autoComplete="off"
+                    disabled={savingDrn}
+                    value={drnEditDraft.invoiceNumber}
+                    onChange={(e) =>
+                      setDrnEditDraft((prev) => ({ ...prev, invoiceNumber: e.target.value }))
+                    }
+                    placeholder="Invoice Number"
+                  />
+                </div>
+                <div className="iir-cell-field">
+                  <label htmlFor={`drn-edit-po-${record._id}`}>PO Number</label>
+                  <input
+                    id={`drn-edit-po-${record._id}`}
+                    type="text"
+                    autoComplete="off"
+                    disabled={savingDrn}
+                    value={drnEditDraft.poNumber}
+                    onChange={(e) =>
+                      setDrnEditDraft((prev) => ({ ...prev, poNumber: e.target.value }))
+                    }
+                    placeholder="PO Number"
+                  />
+                </div>
+              </div>
+
+              <div className="ncr-review-bar" style={{ justifyContent: 'flex-end', gap: 10 }}>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={savingDrn}
+                  onClick={() => {
+                    setEditingDrn(false);
+                    setDrnEditError('');
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  id={`drn-save-edit-btn-${record._id}`}
+                  type="submit"
+                  className="btn btn-primary tm-btn-icon"
+                  disabled={savingDrn}
+                >
+                  <Save size={14} strokeWidth={1.85} aria-hidden="true" />
+                  <span>{savingDrn ? 'Saving DRN...' : 'Save DRN'}</span>
+                </button>
+              </div>
+            </form>
+          </section>
+        )}
 
         {editingDetails && (
           <section className="iir-band" aria-label="Edit Part and Vendor Details">
@@ -1005,12 +1392,28 @@ export default function NcrReviewPage({
         {record.drnApprovalConfirmation?.confirmedAt && (
           <section className="iir-band" aria-label="DRN Approval Confirmation">
             <div className="iir-manager-review-panel" style={{ borderColor: '#bbf7d0', background: '#f0fdf4' }}>
-              <div className="iir-manager-review-head">
-                <CheckCircle2 size={16} strokeWidth={1.9} aria-hidden="true" style={{ color: '#15803d' }} />
-                <h3>DRN Confirmed &amp; Approved by QC Manager</h3>
-                <span className="iir-balance-pill is-valid">
-                  Confirmed by {record.drnApprovalConfirmation.confirmedByName || record.drnApprovedByName || 'QC Manager'}
-                </span>
+              <div className="iir-manager-review-head" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <CheckCircle2 size={16} strokeWidth={1.9} aria-hidden="true" style={{ color: '#15803d' }} />
+                  <h3>DRN Confirmed &amp; Approved by QC Manager</h3>
+                  <span className="iir-balance-pill is-valid">
+                    Confirmed by {record.drnApprovalConfirmation.confirmedByName || record.drnApprovedByName || 'QC Manager'}
+                  </span>
+                </div>
+                {canEditDrn && !editingDrn && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost tm-btn-icon"
+                    style={{ height: '32px' }}
+                    onClick={() => {
+                      setDrnEditError('');
+                      setEditingDrn(true);
+                    }}
+                  >
+                    <Pencil size={13} strokeWidth={1.85} aria-hidden="true" />
+                    <span>Edit DRN</span>
+                  </button>
+                )}
               </div>
               <div className="iir-ledger" style={{ marginTop: 8 }}>
                 <div className="iir-ledger-cell is-ref">
@@ -1029,6 +1432,22 @@ export default function NcrReviewPage({
                   <span className="iir-ledger-label">Confirmed Rejection Reason</span>
                   <strong className="iir-ledger-value">{record.drnApprovalConfirmation.rejectionReason}</strong>
                 </div>
+                {(record.drnApprovalConfirmation.invoiceNumber || record.invoiceNumber) && (
+                  <div className="iir-ledger-cell is-ref">
+                    <span className="iir-ledger-label">Confirmed Invoice No</span>
+                    <strong className="iir-ledger-value">
+                      {record.drnApprovalConfirmation.invoiceNumber || record.invoiceNumber}
+                    </strong>
+                  </div>
+                )}
+                {(record.drnApprovalConfirmation.poNumber || record.poNumber) && (
+                  <div className="iir-ledger-cell is-ref">
+                    <span className="iir-ledger-label">Confirmed PO No</span>
+                    <strong className="iir-ledger-value">
+                      {record.drnApprovalConfirmation.poNumber || record.poNumber}
+                    </strong>
+                  </div>
+                )}
               </div>
             </div>
           </section>
@@ -1175,6 +1594,56 @@ export default function NcrReviewPage({
                       display: 'grid',
                       gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
                       gap: 12,
+                      marginBottom: 12,
+                    }}
+                  >
+                    <div className="iir-cell-field">
+                      <label htmlFor={`drn-confirm-invoice-${record._id}`}>
+                        Invoice Number *
+                      </label>
+                      <input
+                        id={`drn-confirm-invoice-${record._id}`}
+                        type="text"
+                        autoComplete="off"
+                        disabled={busy}
+                        value={drnConfirmDraft.invoiceNumber}
+                        onChange={(e) =>
+                          setDrnConfirmDraft((prev) => ({
+                            ...prev,
+                            invoiceNumber: e.target.value,
+                          }))
+                        }
+                        placeholder="Enter Invoice Number"
+                        required
+                      />
+                    </div>
+                    <div className="iir-cell-field">
+                      <label htmlFor={`drn-confirm-po-${record._id}`}>
+                        PO Number *
+                      </label>
+                      <input
+                        id={`drn-confirm-po-${record._id}`}
+                        type="text"
+                        autoComplete="off"
+                        disabled={busy}
+                        value={drnConfirmDraft.poNumber}
+                        onChange={(e) =>
+                          setDrnConfirmDraft((prev) => ({
+                            ...prev,
+                            poNumber: e.target.value,
+                          }))
+                        }
+                        placeholder="Enter PO Number"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                      gap: 12,
                       marginBottom: 14,
                     }}
                   >
@@ -1268,8 +1737,8 @@ export default function NcrReviewPage({
                         }
                       />
                       <span>
-                        Confirmed by QC Manager: Correct Part Name, Part No, Vendor Name, and
-                        Rejection Reason are verified.
+                        Confirmed by QC Manager: Correct Part Name, Part No, Vendor Name, Invoice
+                        Number, PO Number, and Rejection Reason are verified.
                       </span>
                     </label>
 

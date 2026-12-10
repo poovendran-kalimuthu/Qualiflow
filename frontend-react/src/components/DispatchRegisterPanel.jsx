@@ -1,8 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { ClipboardCheck, Clock, FileDown, Search, Truck } from 'lucide-react';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
 import { TaskTimelineModal } from './TaskTimelineOverview.jsx';
 import { downloadIirPdfReport } from '../utils/iirPdfReport.js';
+import {
+  AnimatedNumber,
+  useFlipListAnimation,
+  useSlidingTabIndicator,
+} from '../utils/animations.js';
 
 const DISPATCH_FILTERS = ['All', 'Closed VIR', 'Pending VIR Approval'];
 
@@ -40,6 +45,8 @@ export default function DispatchRegisterPanel({
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [timelineTaskId, setTimelineTaskId] = useState('');
+  const filterTabsRef = useRef(null);
+  const cardsGridRef = useRef(null);
 
   const dispatchEntries = useMemo(() => {
     const rows = [];
@@ -116,6 +123,9 @@ export default function DispatchRegisterPanel({
     () => tasks.find((item) => item._id === timelineTaskId) || null,
     [tasks, timelineTaskId]
   );
+  const tabIndicator = useSlidingTabIndicator(filterTabsRef, statusFilter);
+  const flipOrderKey = filteredEntries.map((item) => item.id).join('|');
+  useFlipListAnimation(cardsGridRef, flipOrderKey);
 
   return (
     <section className="panel" aria-label="Dispatch Register">
@@ -154,15 +164,24 @@ export default function DispatchRegisterPanel({
       <div className="iir-summary-strip" aria-label="Dispatch summary">
         <div className="iir-summary-card">
           <span>Dispatched Parts</span>
-          <strong>{stats.totalParts}</strong>
+          <strong>
+            <AnimatedNumber value={stats.totalParts} />
+          </strong>
         </div>
         <div className="iir-summary-card">
           <span>Closed VIR</span>
-          <strong>{stats.closedVirCount}</strong>
+          <strong>
+            <AnimatedNumber value={stats.closedVirCount} />
+          </strong>
         </div>
       </div>
 
-      <div className="ncr-filter-row" role="tablist" aria-label="Filter dispatch records by status">
+      <div
+        ref={filterTabsRef}
+        className="ncr-filter-row qms-sliding-tablist"
+        role="tablist"
+        aria-label="Filter dispatch records by status"
+      >
         {DISPATCH_FILTERS.map((st) => {
           const active = statusFilter === st;
           const count =
@@ -183,6 +202,16 @@ export default function DispatchRegisterPanel({
             </button>
           );
         })}
+        {tabIndicator.ready && (
+          <span
+            className="qms-tab-indicator"
+            aria-hidden="true"
+            style={{
+              width: `${tabIndicator.width}px`,
+              transform: `translate3d(${tabIndicator.left}px, ${tabIndicator.top}px, 0)`,
+            }}
+          />
+        )}
       </div>
 
       {loading ? (
@@ -196,7 +225,7 @@ export default function DispatchRegisterPanel({
           </span>
         </div>
       ) : (
-        <div className="kb-cards-grid section-transition">
+        <div ref={cardsGridRef} className="kb-cards-grid qms-slide-forward">
           {filteredEntries.map((entry) => {
             const { task } = entry;
             const bucket = getDispatchBucket(entry);
@@ -205,7 +234,8 @@ export default function DispatchRegisterPanel({
             return (
               <article
                 key={entry.id}
-                className="kb-card stage-complete"
+                data-flip-id={entry.id}
+                className="kb-card stage-complete qms-expand-card"
                 aria-label={`${entry.partName} ${entry.virNumber}`}
               >
                 <div className="kb-card-top">

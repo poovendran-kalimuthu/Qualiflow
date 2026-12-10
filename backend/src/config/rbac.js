@@ -4,6 +4,7 @@ export const ROLES = [
   'QC Engineer',
   'QC Engineer Vendor Line',
   'QC Inspector',
+  'Tester',
   'Customer Support Manager (CSM)',
   'Current Product Support Manager (CPSM)',
 ];
@@ -13,6 +14,7 @@ export const EDITABLE_ROLES = [
   'QC Engineer',
   'QC Engineer Vendor Line',
   'QC Inspector',
+  'Tester',
   'Customer Support Manager (CSM)',
   'Current Product Support Manager (CPSM)',
 ];
@@ -168,6 +170,21 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     rbac: { view: false, manage: false },
   },
   'QC Inspector': {
+    users: { view: false, manage: false },
+    tasks: {
+      view: true,
+      create: false,
+      update: true,
+      allowedStatuses: TASK_FULL_STATUSES,
+      delete: false,
+    },
+    ncrs: { work: false },
+    approvals: { view: false, approve: false },
+    traceability: { view: false },
+    complaints: { access: true },
+    rbac: { view: false, manage: false },
+  },
+  Tester: {
     users: { view: false, manage: false },
     tasks: {
       view: true,

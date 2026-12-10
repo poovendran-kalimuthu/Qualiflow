@@ -9,6 +9,7 @@ const ROLE_META = [
   { role: 'QC Engineer', pill: 'um-role-engineer', locked: false },
   { role: 'QC Engineer Vendor Line', pill: 'um-role-vendor-engineer', locked: false },
   { role: 'QC Inspector', pill: 'um-role-inspector', locked: false },
+  { role: 'Tester', pill: 'um-role-inspector', locked: false },
   { role: 'Customer Support Manager (CSM)', pill: 'um-role-manager', locked: false },
   { role: 'Current Product Support Manager (CPSM)', pill: 'um-role-engineer', locked: false },
 ];

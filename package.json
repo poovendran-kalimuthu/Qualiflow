@@ -16,6 +16,8 @@
     "build": "npm run build:react"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^26.6.11",
     "concurrently": "^9.1.2"
   }
 }

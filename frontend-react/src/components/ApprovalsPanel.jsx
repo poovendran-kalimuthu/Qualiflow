@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
 import { TaskTimelineModal } from './TaskTimelineOverview.jsx';
+import { confirmAction } from '../utils/confirmBus.js';
 import {
   downloadDrnPdfReport,
   downloadIirPdfReport,
@@ -33,6 +34,7 @@ import {
 } from '../utils/capaHelpers.js';
 import { canApproveSubmittedIir, isTaskAssigner } from '../utils/taskAccess.js';
 import { getApprovalsReleaseTabMeta, getTaskReleaseMeta } from '../utils/releaseLabelHelpers.js';
+import { useSlidingTabIndicator } from '../utils/animations.js';
 import { notifyError } from '../utils/toastBus.js';
 
 function isInwardNcrEligible(ncr) {
@@ -78,7 +80,16 @@ export default function ApprovalsPanel({
     currentUser?.permissions?.approvals?.approve ??
       ['QC Manager', 'Administration'].includes(currentUser?.role)
   );
-  const [activeTab, setActiveTab] = useState(() => (isManagerOrAdmin ? 'task' : 'iir')); // 'task' | 'grn' | 'iir' | 'ncr' | 'drn' | 'dir' | 'dispatch'
+  const [activeTab, setActiveTabState] = useState(() => (isManagerOrAdmin ? 'task' : 'iir')); // 'task' | 'grn' | 'iir' | 'ncr' | 'drn' | 'dir' | 'dispatch'
+  const [slideDirClass, setSlideDirClass] = useState('qms-slide-forward');
+  const tabsListRef = useRef(null);
+  const TAB_ORDER = ['task', 'grn', 'iir', 'ncr', 'drn', 'dir', 'dispatch'];
+  function setActiveTab(nextTab) {
+    const prevIdx = TAB_ORDER.indexOf(activeTab);
+    const nextIdx = TAB_ORDER.indexOf(nextTab);
+    setSlideDirClass(nextIdx >= prevIdx ? 'qms-slide-forward' : 'qms-slide-backward');
+    setActiveTabState(nextTab);
+  }
   const [viewFilter, setViewFilter] = useState('pending'); // 'pending' | 'completed'
   const [search, setSearch] = useState('');
   const [taskNotesById, setTaskNotesById] = useState({});
@@ -108,6 +119,7 @@ export default function ApprovalsPanel({
       ? 'dispatch'
       : 'iir';
   const term = search.trim().toLowerCase();
+  const approvalsTabIndicator = useSlidingTabIndicator(tabsListRef, effectiveTab);
 
   // Map open/linked NCRs by taskId
   const ncrByTaskId = useMemo(() => {
@@ -499,6 +511,29 @@ export default function ApprovalsPanel({
 
   async function handleTaskDecision(task, decision) {
     if (!task || busyTaskId) return;
+    const confirmed = await confirmAction({
+      title:
+        decision === 'approve'
+          ? 'Approve Task'
+          : decision === 'close_grn'
+            ? 'Approve & Close GRN / Order'
+            : 'Return / Reject',
+      message:
+        decision === 'approve'
+          ? `Approve task ${task.taskCode || task.title}?`
+          : decision === 'close_grn'
+            ? `Approve and close GRN / Work Order for ${task.iirNumber || task.taskCode}?`
+            : `Return ${task.iirNumber || task.taskCode} for revision?`,
+      confirmLabel:
+        decision === 'approve'
+          ? 'Approve'
+          : decision === 'close_grn'
+            ? 'Approve & Close'
+            : 'Return',
+      tone: decision === 'return' ? 'warn' : 'primary',
+    });
+    if (!confirmed) return;
+
     setBusyTaskId(task._id);
     try {
       const notes =
@@ -813,7 +848,12 @@ export default function ApprovalsPanel({
       </div>
 
       <div className="approvals-toolbar">
-        <div className="approvals-tabs" role="tablist" aria-label="Approval queues">
+        <div
+          ref={tabsListRef}
+          className="approvals-tabs qms-sliding-tablist"
+          role="tablist"
+          aria-label="Approval queues"
+        >
           {isManagerOrAdmin && (
             <>
               <button
@@ -898,6 +938,16 @@ export default function ApprovalsPanel({
             <span>{isManagerOrAdmin ? '7. Dispatch Approvals' : 'Dispatch Approvals'}</span>
             <span className="ncr-filter-count">{pendingDispatchCount}</span>
           </button>
+          {approvalsTabIndicator.ready && (
+            <span
+              className="qms-tab-indicator"
+              aria-hidden="true"
+              style={{
+                width: `${approvalsTabIndicator.width}px`,
+                transform: `translate3d(${approvalsTabIndicator.left}px, ${approvalsTabIndicator.top}px, 0)`,
+              }}
+            />
+          )}
         </div>
 
         <div className="ncr-filter-row" style={{ marginBottom: 0 }}>
@@ -963,7 +1013,7 @@ export default function ApprovalsPanel({
           }
 
           return (
-            <div className="kb-cards-grid section-transition">
+            <div className={`kb-cards-grid ${slideDirClass}`}>
               {list.map((task) => {
                 const rpt = task.iirReport || {};
                 const d = task.details || {};

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Area,
   AreaChart,
@@ -25,6 +26,7 @@ import {
   ShieldCheck,
   Sparkles,
   Users,
+  X,
 } from 'lucide-react';
 import {
   ChartContainer,
@@ -34,6 +36,7 @@ import {
   ChartTooltipContent,
 } from './ui/chart.jsx';
 import { buildDashboardData } from '../utils/dashboardMetrics.js';
+import { AnimatedNumber } from '../utils/animations.js';
 import { DashboardSkeletonView, SyncStatusBadge } from './SkeletonLoaders.jsx';
 
 const KPI_ICONS = {
@@ -127,7 +130,7 @@ function SegmentedRadialGauge({ ratePct = 0, accentColor = '#059669' }) {
   );
 }
 
-function InteractiveCalendarWidget({ eventsMap, onOpenTarget }) {
+function InteractiveCalendarWidget({ eventsMap, onOpenTarget, isInspector = false }) {
   const [cursorDate, setCursorDate] = useState(() => {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), 1);
@@ -138,6 +141,7 @@ function InteractiveCalendarWidget({ eventsMap, onOpenTarget }) {
       now.getDate()
     ).padStart(2, '0')}`;
   });
+  const [showAllModal, setShowAllModal] = useState(false);
 
   const year = cursorDate.getFullYear();
   const month = cursorDate.getMonth();
@@ -244,7 +248,19 @@ function InteractiveCalendarWidget({ eventsMap, onOpenTarget }) {
       <div className="dash-cal-events">
         <div className="dash-cal-events-head">
           <span>{selectedDayKey}</span>
-          <span>{selectedEvents.length} item{selectedEvents.length === 1 ? '' : 's'}</span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <span>{selectedEvents.length} item{selectedEvents.length === 1 ? '' : 's'}</span>
+            {selectedEvents.length > 0 && (
+              <button
+                type="button"
+                className="dash-text-link"
+                style={{ fontSize: '11px' }}
+                onClick={() => setShowAllModal(true)}
+              >
+                View all
+              </button>
+            )}
+          </span>
         </div>
         {selectedEvents.length === 0 ? (
           <div className="dash-cal-empty">No inspections, due dates, or DIR logs on this date.</div>
@@ -265,6 +281,67 @@ function InteractiveCalendarWidget({ eventsMap, onOpenTarget }) {
           </div>
         )}
       </div>
+
+      {showAllModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`QC Calendar items for ${selectedDayKey}`}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setShowAllModal(false);
+            }}
+          >
+            <div className="modal-card modal-card-wide">
+              <div className="modal-header">
+                <div>
+                  <div className="modal-title-with-icon">
+                    <CalendarIcon size={17} strokeWidth={1.9} aria-hidden="true" />
+                    <h3>QC Calendar · {selectedDayKey}</h3>
+                    <span className="iir-count-tag">{selectedEvents.length}</span>
+                  </div>
+                  <p className="panel-subtitle" style={{ marginTop: 4, marginBottom: 0 }}>
+                    {isInspector
+                      ? 'Showing only tasks and daily logs assigned to you on this date.'
+                      : 'All scheduled, in-progress, and completed QMS items on this date.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="modal-close-icon-btn"
+                  aria-label="Close calendar modal"
+                  onClick={() => setShowAllModal(false)}
+                >
+                  <X size={16} aria-hidden="true" />
+                </button>
+              </div>
+              <div
+                className="dash-cal-event-list"
+                style={{ maxHeight: '55vh', overflowY: 'auto', padding: '2px', gap: 8 }}
+              >
+                {selectedEvents.map((ev) => (
+                  <button
+                    key={ev.id}
+                    type="button"
+                    className="dash-cal-event-item"
+                    style={{ padding: '10px 12px', fontSize: '13px' }}
+                    onClick={() => {
+                      setShowAllModal(false);
+                      onOpenTarget?.(ev.section, ev.entityId);
+                    }}
+                  >
+                    <span className={`dash-cal-tag is-${ev.kind}`}>{ev.code}</span>
+                    <span className="dash-cal-event-label">{ev.label}</span>
+                    <ArrowUpRight size={14} aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
@@ -370,11 +447,14 @@ export default function DashboardPanel({
       <div className="dash-kpi-grid" aria-label="Key role metrics">
         {data.kpis.map((kpi) => {
           const IconComp = KPI_ICONS[kpi.iconName] || ClipboardList;
+          const isNumericVal =
+            typeof kpi.value === 'number' ||
+            (typeof kpi.value === 'string' && /^\d+(\.\d+)?$/.test(kpi.value.trim()));
           return (
             <button
               key={kpi.id}
               type="button"
-              className={`dash-kpi-card is-${kpi.tone}`}
+              className={`dash-kpi-card qms-expand-card is-${kpi.tone}`}
               onClick={() => handleOpenEntity(kpi.targetSection)}
             >
               <div className="dash-kpi-icon-row">
@@ -383,7 +463,9 @@ export default function DashboardPanel({
                 </span>
                 <ArrowUpRight size={14} className="dash-kpi-arrow" aria-hidden="true" />
               </div>
-              <div className="dash-kpi-value">{kpi.value}</div>
+              <div className="dash-kpi-value">
+                {isNumericVal ? <AnimatedNumber value={Number(kpi.value)} /> : kpi.value}
+              </div>
               <div className="dash-kpi-label">{kpi.label}</div>
               <div className="dash-kpi-sub">{kpi.sub}</div>
             </button>
@@ -743,6 +825,7 @@ export default function DashboardPanel({
         <InteractiveCalendarWidget
           eventsMap={data.calendarEvents}
           onOpenTarget={handleOpenEntity}
+          isInspector={data.profileKey === 'inspector'}
         />
       </div>
 

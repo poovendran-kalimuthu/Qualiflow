@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import ikinLogo from '../assets/ikin-navbar-logo.png';
 import { handleFormEnterAdvance } from './CustomSelect.jsx';
+import { useMagneticButton } from '../utils/animations.js';
 import { notifyError, reportAlert } from '../utils/toastBus.js';
 
 const GSI_SCRIPT_SRC = 'https://accounts.google.com/gsi/client';
@@ -86,6 +87,7 @@ export default function LoginScreen({
   const [showPassword, setShowPassword] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const magneticSubmit = useMagneticButton();
 
   useEffect(() => {
     if (!authConfig?.oauthConfigured || !authConfig?.googleClientId) {
@@ -313,12 +315,19 @@ export default function LoginScreen({
                 onClick={() => setShowPassword((prev) => !prev)}
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
               >
-                {showPassword ? 'Hide' : 'Show'}
+                <span className={`qms-morph-icon ${showPassword ? 'is-morphed' : ''}`}>
+                  {showPassword ? 'Hide' : 'Show'}
+                </span>
               </button>
             </div>
           </div>
 
-          <button type="submit" className="btn-auth-submit" disabled={submitting}>
+          <button
+            type="submit"
+            className="btn-auth-submit qms-magnetic-btn"
+            disabled={submitting}
+            {...magneticSubmit}
+          >
             {submitting ? 'Please wait...' : 'Log in'}
           </button>
         </form>

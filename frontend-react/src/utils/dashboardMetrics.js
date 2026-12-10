@@ -234,7 +234,9 @@ function buildCalendarEvents(tasks, ncrs, dirs, profileKey, user) {
   };
 
   for (const t of tasks) {
-    if (profileKey === 'inspector' && !isUserRelevantTask(t, user)) continue;
+    if (profileKey === 'inspector' && !isTaskAssignee(t, user) && normEmail(t.acceptedBy) !== normEmail(user?.email)) {
+      continue;
+    }
     if (t.dueDate) {
       push(t.dueDate, {
         id: `due-${t._id}`,
@@ -256,6 +258,15 @@ function buildCalendarEvents(tasks, ncrs, dirs, profileKey, user) {
             ? `Completed ${t.iirNumber || t.taskCode}`
             : `Inspection ${t.iirNumber || t.taskCode}`,
         section: 'task-iir',
+        entityId: t._id,
+      });
+    } else if (!t.dueDate && t.createdAt) {
+      push(t.createdAt, {
+        id: `assigned-${t._id}`,
+        kind: t.status === 'Complete' ? 'completed' : 'due',
+        code: t.taskCode || 'Task',
+        label: `${t.status === 'To Do' ? 'Assigned' : t.status || 'Assigned'}: ${t.title || t.subCategory || t.taskCode}`,
+        section: t.iirNumber || t.status === 'In Progress' ? 'task-iir' : 'tasks',
         entityId: t._id,
       });
     }

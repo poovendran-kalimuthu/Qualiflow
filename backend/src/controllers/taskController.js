@@ -8,6 +8,7 @@ import {
   TASK_SUBCATEGORIES_BY_CATEGORY,
 } from '../models/Task.js';
 import { Ncr } from '../models/Ncr.js';
+import { MasterReference } from '../models/MasterReference.js';
 import { User } from '../models/User.js';
 import { normalizeEmail, resolveUserRole } from '../config/rbac.js';
 import { createOrUpdateNcrForTask } from './ncrController.js';
@@ -164,7 +165,7 @@ function canApproveSubmittedIir(task, user) {
   if (!canApproveRole) return false;
 
   const assignerEmail = normalizeEmail(task.assignedBy || task.createdBy || '');
-  const assignerIsInspector = task.assignedByRole === 'QC Inspector';
+  const assignerIsInspector = ['QC Inspector', 'Tester'].includes(task.assignedByRole);
   const designatedApproverEmail = assignerIsInspector
     ? normalizeEmail(task.taskApprovedBy || '')
     : assignerEmail;
@@ -182,7 +183,7 @@ function buildTaskAccessDeniedError(task, actionLabel = 'work on this task') {
       return `Access denied: Device Inspection FIR review and approval is restricted to QC Manager only.`;
     }
     const approverLabel =
-      (task.assignedByRole === 'QC Inspector'
+      (['QC Inspector', 'Tester'].includes(task.assignedByRole)
         ? task.taskApprovedByName || task.taskApprovedBy
         : task.assignedByName || task.assignedBy) || 'the assigned Manager/Engineer';
     return `Access denied: only ${approverLabel} or Administration can ${actionLabel}.`;
@@ -215,7 +216,7 @@ function shouldRequireTaskApproval({
 }) {
   const cleanCreatorRole = resolveUserRole(actorEmail, creatorRole);
   if (
-    ['QC Inspector', 'QC Engineer', 'QC Engineer Vendor Line'].includes(cleanCreatorRole)
+    ['QC Inspector', 'Tester', 'QC Engineer', 'QC Engineer Vendor Line'].includes(cleanCreatorRole)
   ) {
     return true;
   }
@@ -469,6 +470,140 @@ export async function listAssignees(req, res, next) {
   }
 }
 
+async function recordMasterReferencesFromDetails({ details = {}, virParts = [], actorEmail = '' } = {}) {
+  if (typeof MasterReference?.bulkWrite !== 'function') return;
+  const ops = [];
+  const pushRef = (type, rawVal) => {
+    const clean = String(rawVal || '').trim();
+    if (!clean) return;
+    ops.push({
+      updateOne: {
+        filter: { type, normalizedValue: clean.toLowerCase() },
+        update: {
+          $setOnInsert: {
+            type,
+            value: clean,
+            normalizedValue: clean.toLowerCase(),
+            createdBy: normalizeEmail(actorEmail || ''),
+          },
+        },
+        upsert: true,
+      },
+    });
+  };
+
+  pushRef('vendor', details?.vendorName);
+  pushRef('vendor', details?.supplierName);
+  pushRef('part', details?.partName);
+  pushRef('part', details?.assemblyName);
+  pushRef('device', details?.deviceModel);
+  pushRef('device', details?.deviceName);
+
+  if (Array.isArray(virParts)) {
+    for (const part of virParts) {
+      pushRef('part', part?.partName);
+      pushRef('device', part?.deviceName);
+    }
+  }
+
+  if (ops.length === 0) return;
+  try {
+    await MasterReference.bulkWrite(ops, { ordered: false });
+  } catch (err) {
+    if (err?.code !== 11000) {
+      // Ignore duplicate key races; log unexpected persistence errors silently without blocking task flow
+    }
+  }
+}
+
+export async function listMasterReferences(req, res, next) {
+  try {
+    const [savedRefs, taskRows] = await Promise.all([
+      MasterReference.find().sort({ value: 1 }).lean(),
+      Task.find().select('details iirReport.virParts').lean(),
+    ]);
+
+    const maps = {
+      vendor: new Map(),
+      part: new Map(),
+      device: new Map(),
+    };
+    const addVal = (type, rawVal) => {
+      const clean = String(rawVal || '').trim();
+      if (!clean) return false;
+      const lower = clean.toLowerCase();
+      if (!maps[type].has(lower)) {
+        maps[type].set(lower, clean);
+        return true;
+      }
+      return false;
+    };
+
+    const existingKeys = new Set();
+    for (const ref of savedRefs) {
+      if (maps[ref.type]) {
+        addVal(ref.type, ref.value);
+        existingKeys.add(`${ref.type}:${String(ref.normalizedValue || ref.value || '').toLowerCase()}`);
+      }
+    }
+
+    const backfillOps = [];
+    const queueIfMissing = (type, rawVal) => {
+      const clean = String(rawVal || '').trim();
+      if (!clean) return;
+      const lower = clean.toLowerCase();
+      addVal(type, clean);
+      const key = `${type}:${lower}`;
+      if (!existingKeys.has(key)) {
+        existingKeys.add(key);
+        backfillOps.push({
+          updateOne: {
+            filter: { type, normalizedValue: lower },
+            update: {
+              $setOnInsert: {
+                type,
+                value: clean,
+                normalizedValue: lower,
+              },
+            },
+            upsert: true,
+          },
+        });
+      }
+    };
+
+    for (const t of taskRows) {
+      queueIfMissing('vendor', t.details?.vendorName);
+      queueIfMissing('vendor', t.details?.supplierName);
+      queueIfMissing('part', t.details?.partName);
+      queueIfMissing('part', t.details?.assemblyName);
+      queueIfMissing('device', t.details?.deviceModel);
+      queueIfMissing('device', t.details?.deviceName);
+      if (Array.isArray(t.iirReport?.virParts)) {
+        for (const p of t.iirReport.virParts) {
+          queueIfMissing('part', p?.partName);
+          queueIfMissing('device', p?.deviceName);
+        }
+      }
+    }
+
+    if (backfillOps.length > 0 && typeof MasterReference?.bulkWrite === 'function') {
+      MasterReference.bulkWrite(backfillOps, { ordered: false }).catch(() => {});
+    }
+
+    const sortAlpha = (arr) => arr.sort((a, b) => a.localeCompare(b));
+    return res.json({
+      data: {
+        vendors: sortAlpha(Array.from(maps.vendor.values())),
+        parts: sortAlpha(Array.from(maps.part.values())),
+        devices: sortAlpha(Array.from(maps.device.values())),
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
 export async function listTasks(req, res, next) {
   try {
     const query = {};
@@ -687,6 +822,7 @@ export async function createTask(req, res, next) {
         createdTasks.push(created);
       }
 
+      await recordMasterReferencesFromDetails({ details, actorEmail });
       publishQmsEvent({ scope: 'tasks', action: 'create_split', actorEmail });
       return res.status(201).json({
         data: createdTasks,
@@ -741,6 +877,7 @@ export async function createTask(req, res, next) {
       }),
     });
 
+    await recordMasterReferencesFromDetails({ details, actorEmail });
     publishQmsEvent({ scope: 'tasks', action: 'create', entityId: created._id, actorEmail });
     res.status(201).json({ data: created });
   } catch (error) {
@@ -1219,6 +1356,7 @@ export async function submitTaskIir(req, res, next) {
         updatedAt: now,
       };
       await existing.save();
+      await recordMasterReferencesFromDetails({ details: existing.details, actorEmail });
       if (batchGrnForClose) {
         await syncSplitBatchGrn({ task: existing, grnNumber: batchGrnForClose });
       }
@@ -1231,6 +1369,165 @@ export async function submitTaskIir(req, res, next) {
       });
       publishQmsEvent({ scope: 'tasks', action: 'close_grn', entityId: existing._id, actorEmail });
       publishQmsEvent({ scope: 'ncrs', action: 'close_grn', entityId: existing._id, actorEmail });
+      return res.json({ data: existing });
+    }
+
+    if (req.body?.action === 'update_master_data') {
+      const canEditMaster =
+        userHasApprovalAccess(req.user) ||
+        ['QC Engineer', 'QC Engineer Vendor Line'].includes(req.user?.role);
+      if (!canEditMaster) {
+        return res.status(403).json({
+          error:
+            'Access denied: only QC Manager, Administration, or QC Engineer can edit IIR/FIR/VIR master data.',
+        });
+      }
+
+      const actorEmail = normalizeEmail(req.user?.email || '');
+      const prevDetails =
+        existing.details && typeof existing.details === 'object' ? { ...existing.details } : {};
+
+      const hasPartName = req.body?.partName !== undefined;
+      const hasPartNumber = req.body?.partNumber !== undefined;
+      const hasVendorName = req.body?.vendorName !== undefined;
+      const hasGrnNumber = req.body?.grnNumber !== undefined;
+      const hasWorkOrder = req.body?.workOrderNumber !== undefined;
+      const hasProdOrder = req.body?.productionOrderNumber !== undefined;
+      const hasQty = req.body?.receivedQty !== undefined;
+      const hasDeviceCategory = req.body?.deviceCategory !== undefined;
+      const hasLineContact = req.body?.lineContact !== undefined;
+
+      const nextPartName = hasPartName ? String(req.body.partName ?? '').trim() : '';
+      const nextPartNumber = hasPartNumber ? String(req.body.partNumber ?? '').trim() : '';
+      const nextVendorName = hasVendorName ? String(req.body.vendorName ?? '').trim() : '';
+      const nextGrnNumber = hasGrnNumber ? String(req.body.grnNumber ?? '').trim() : '';
+      const nextWorkOrder = hasWorkOrder ? String(req.body.workOrderNumber ?? '').trim() : '';
+      const nextProdOrder = hasProdOrder ? String(req.body.productionOrderNumber ?? '').trim() : '';
+      const nextLineContact = hasLineContact ? String(req.body.lineContact ?? '').trim() : '';
+      const nextDeviceCategory =
+        hasDeviceCategory && ['New', 'Refurbished'].includes(String(req.body.deviceCategory).trim())
+          ? String(req.body.deviceCategory).trim()
+          : '';
+
+      let parsedQty = null;
+      if (hasQty && String(req.body.receivedQty ?? '').trim() !== '') {
+        const num = Number(req.body.receivedQty);
+        if (!Number.isFinite(num) || num < 0) {
+          return res.status(400).json({ error: 'Quantity must be a valid non-negative number.' });
+        }
+        parsedQty = num;
+      }
+
+      const nextDetails = { ...prevDetails };
+      if (hasPartName) {
+        if (existing.category === 'Device Inspection') {
+          nextDetails.deviceModel = nextPartName;
+          if (prevDetails.partName !== undefined) nextDetails.partName = nextPartName;
+        } else if (prevDetails.assemblyName && !prevDetails.partName) {
+          nextDetails.assemblyName = nextPartName;
+        } else {
+          nextDetails.partName = nextPartName;
+        }
+      }
+      if (hasPartNumber) {
+        if (existing.category === 'Device Inspection') {
+          nextDetails.serialNumber = nextPartNumber;
+          if (prevDetails.partNumber !== undefined) nextDetails.partNumber = nextPartNumber;
+        } else {
+          nextDetails.partNumber = nextPartNumber;
+        }
+      }
+      if (hasVendorName) {
+        if (prevDetails.supplierName && !prevDetails.vendorName) {
+          nextDetails.supplierName = nextVendorName;
+        } else {
+          nextDetails.vendorName = nextVendorName;
+        }
+      }
+      if (hasGrnNumber) {
+        nextDetails.grnNumber = nextGrnNumber;
+        if (
+          existing.subCategory === 'Bought - out (Consumables)' ||
+          prevDetails.poOrGrnNumber !== undefined
+        ) {
+          nextDetails.poOrGrnNumber = nextGrnNumber;
+        }
+      }
+      if (hasWorkOrder) {
+        nextDetails.workOrderNumber = nextWorkOrder;
+      }
+      if (hasProdOrder) {
+        nextDetails.productionOrderNumber = nextProdOrder;
+      }
+      if (hasDeviceCategory && nextDeviceCategory) {
+        nextDetails.deviceCategory = nextDeviceCategory;
+      }
+      if (hasLineContact) {
+        nextDetails.lineContact = nextLineContact;
+      }
+      if (parsedQty !== null) {
+        nextDetails.receivedQty = parsedQty;
+        if (prevDetails.sampleQty !== undefined) {
+          nextDetails.sampleQty = parsedQty;
+        }
+      }
+
+      existing.details = nextDetails;
+      if (typeof existing.markModified === 'function') {
+        existing.markModified('details');
+      }
+
+      if (existing.category === 'Inward Inspection') {
+        const finalName = nextPartName || nextDetails.partName || nextDetails.assemblyName || '';
+        const finalNum = hasPartNumber ? nextPartNumber : nextDetails.partNumber || '';
+        if (finalName) {
+          existing.title = finalNum ? `${finalName} (${finalNum})` : finalName;
+        }
+      } else if (existing.category === 'Device Inspection' && nextPartName) {
+        existing.title = nextPartName;
+      }
+
+      if (parsedQty !== null && existing.iirReport && typeof existing.iirReport === 'object') {
+        existing.iirReport.receivedQty = parsedQty;
+        existing.iirReport.updatedAt = new Date();
+      }
+
+      await existing.save();
+      await recordMasterReferencesFromDetails({ details: existing.details, actorEmail });
+
+      if (hasGrnNumber && nextGrnNumber) {
+        await syncSplitBatchGrn({ task: existing, grnNumber: nextGrnNumber });
+      }
+
+      const ncrUpdate = {};
+      if (hasPartName) ncrUpdate.partName = nextPartName;
+      if (hasPartNumber) ncrUpdate.partNumber = nextPartNumber;
+      if (hasVendorName) ncrUpdate.vendorName = nextVendorName;
+      if (hasGrnNumber) ncrUpdate.grnNumber = nextGrnNumber;
+      if (hasWorkOrder && existing.subCategory === 'Sub - Assembly QC') {
+        ncrUpdate.grnNumber = nextWorkOrder;
+      }
+      if (parsedQty !== null) ncrUpdate.receivedQty = parsedQty;
+      if (hasPartName || hasPartNumber) {
+        const finalNcrName = nextPartName || nextDetails.partName || nextDetails.assemblyName || '';
+        const finalNcrNum = hasPartNumber ? nextPartNumber : nextDetails.partNumber || '';
+        if (finalNcrName) {
+          ncrUpdate.title = finalNcrNum
+            ? `NCR — ${finalNcrName} (${finalNcrNum})`
+            : `NCR — ${finalNcrName}`;
+        }
+      }
+      if (Object.keys(ncrUpdate).length > 0) {
+        await Ncr.updateMany({ taskId: existing._id }, { $set: ncrUpdate });
+      }
+
+      publishQmsEvent({
+        scope: 'tasks',
+        action: 'update_master_data',
+        entityId: existing._id,
+        actorEmail,
+      });
+      publishQmsEvent({ scope: 'ncrs', action: 'update_details', entityId: existing._id, actorEmail });
       return res.json({ data: existing });
     }
 

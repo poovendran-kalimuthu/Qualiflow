@@ -24,6 +24,8 @@ import {
   downloadDirPdfReport,
 } from '../utils/dirPdfReport.js';
 import { reportAlert } from '../utils/toastBus.js';
+import { confirmAction } from '../utils/confirmBus.js';
+import { buildDraftKey, clearDraft, readDraft, writeDraft } from '../utils/draftStorage.js';
 
 const QC_CATEGORY_OPTIONS = [
   'Inward Inspection',
@@ -46,6 +48,118 @@ function parseTimeToMins(val = '') {
   const m = String(val || '').trim().match(/^([01]\d|2[0-3]):([0-5]\d)$/);
   if (!m) return null;
   return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function parseTimeParts12h(val = '') {
+  const m = String(val || '').trim().match(/^([01]\d|2[0-3]):([0-5]\d)$/);
+  if (!m) return { hour12: '', minute: '', period: 'AM' };
+  const h24 = Number(m[1]);
+  const minute = m[2];
+  const period = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return {
+    hour12: String(h12).padStart(2, '0'),
+    minute,
+    period,
+  };
+}
+
+function formatTimePartsTo24h(hour12, minute, period) {
+  if (!hour12) return '';
+  const h12 = Number(hour12);
+  if (!Number.isFinite(h12) || h12 < 1 || h12 > 12) return '';
+  let h24 = h12 % 12;
+  if (period === 'PM') h24 += 12;
+  const min = minute || '00';
+  return `${String(h24).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}
+
+function formatTime12h(val = '') {
+  const { hour12, minute, period } = parseTimeParts12h(val);
+  if (!hour12 || !minute) return val || '';
+  return `${hour12}:${minute} ${period}`;
+}
+
+const HOURS_12 = ['12', '01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11'];
+const MINUTES_60 = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'));
+
+function TimePicker12h({ id, value = '', disabled = false, label = 'Time', onChange }) {
+  const { hour12, minute, period } = parseTimeParts12h(value);
+
+  const handleHourChange = (nextHour) => {
+    if (!nextHour) {
+      onChange?.('');
+      return;
+    }
+    onChange?.(formatTimePartsTo24h(nextHour, minute || '00', period || 'AM'));
+  };
+
+  const handleMinuteChange = (nextMin) => {
+    if (!nextMin) {
+      onChange?.('');
+      return;
+    }
+    onChange?.(formatTimePartsTo24h(hour12 || '09', nextMin, period || 'AM'));
+  };
+
+  const handlePeriodChange = (nextPeriod) => {
+    if (!hour12) {
+      onChange?.(formatTimePartsTo24h('09', '00', nextPeriod));
+      return;
+    }
+    onChange?.(formatTimePartsTo24h(hour12, minute || '00', nextPeriod));
+  };
+
+  return (
+    <div
+      id={id}
+      className={`dir-time-12h ${disabled ? 'is-disabled' : ''}`}
+      data-time-value={value || ''}
+      role="group"
+      aria-label={label}
+    >
+      <select
+        id={`${id}-hour`}
+        aria-label={`${label} Hour`}
+        disabled={disabled}
+        value={hour12}
+        onChange={(e) => handleHourChange(e.target.value)}
+      >
+        <option value="">HH</option>
+        {HOURS_12.map((h) => (
+          <option key={h} value={h}>
+            {h}
+          </option>
+        ))}
+      </select>
+      <span className="dir-time-12h-sep" aria-hidden="true">:</span>
+      <select
+        id={`${id}-minute`}
+        aria-label={`${label} Minute`}
+        disabled={disabled}
+        value={minute}
+        onChange={(e) => handleMinuteChange(e.target.value)}
+      >
+        <option value="">MM</option>
+        {MINUTES_60.map((m) => (
+          <option key={m} value={m}>
+            {m}
+          </option>
+        ))}
+      </select>
+      <select
+        id={`${id}-period`}
+        className="dir-time-period"
+        aria-label={`${label} AM or PM`}
+        disabled={disabled}
+        value={period}
+        onChange={(e) => handlePeriodChange(e.target.value)}
+      >
+        <option value="AM">AM</option>
+        <option value="PM">PM</option>
+      </select>
+    </div>
+  );
 }
 
 function calcActualDuration(startTime = '', endTime = '') {
@@ -137,6 +251,7 @@ export default function DirPanel({
   const [eligibleLoading, setEligibleLoading] = useState(false);
   const [busyAction, setBusyAction] = useState('');
   const [formError, setFormError] = useState('');
+  const [undoEntryState, setUndoEntryState] = useState(null);
 
   const [editRequestOpen, setEditRequestOpen] = useState(false);
   const [editRequestScope, setEditRequestScope] = useState('both');
@@ -177,20 +292,34 @@ export default function DirPanel({
   );
   const currentUserEmail = String(currentUser?.email || '').trim().toLowerCase();
 
+  const visibleDirs = useMemo(
+    () =>
+      isApprover
+        ? dirs
+        : dirs.filter((d) => String(d.staffEmail || '').toLowerCase() === currentUserEmail),
+    [dirs, isApprover, currentUserEmail]
+  );
+
+  useEffect(() => {
+    if (!isApprover && activeView !== 'entry') {
+      setActiveView('entry');
+    }
+  }, [isApprover, activeView]);
+
   const selectedDir = useMemo(
-    () => dirs.find((d) => d._id === selectedDirId) || null,
-    [dirs, selectedDirId]
+    () => visibleDirs.find((d) => d._id === selectedDirId) || null,
+    [visibleDirs, selectedDirId]
   );
 
   // Sync automatically if user already has a DIR for the picked reportDate when creating new
   const ownDirForSelectedDate = useMemo(
     () =>
-      dirs.find(
+      visibleDirs.find(
         (d) =>
           String(d.staffEmail || '').toLowerCase() === currentUserEmail &&
           d.reportDate === reportDate
       ) || null,
-    [dirs, currentUserEmail, reportDate]
+    [visibleDirs, currentUserEmail, reportDate]
   );
 
   const activeDoc = selectedDir || ownDirForSelectedDate;
@@ -222,7 +351,26 @@ export default function DirPanel({
     setFormError('');
     setEditRequestOpen(false);
     setEditRequestReason('');
-  }, [activeDoc?._id, activeDoc?.updatedAt, reportDate]);
+
+    const serverUpdatedMs = activeDoc?.updatedAt ? new Date(activeDoc.updatedAt).getTime() : 0;
+    const isEditableDoc =
+      !activeDoc ||
+      activeDoc.editUnlocked ||
+      ['Draft', 'Returned'].includes(activeDoc.status);
+    const dirDraftKey = buildDraftKey(
+      'dir',
+      `${currentUserEmail || 'user'}_${activeDoc?.reportDate || reportDate}`
+    );
+    const localDraft = isEditableDoc ? readDraft(dirDraftKey) : null;
+    if (localDraft?.data && (!serverUpdatedMs || localDraft.savedAt >= serverUpdatedMs)) {
+      const d = localDraft.data;
+      if (Array.isArray(d.entries) && d.entries.length > 0) setEntries(d.entries);
+      if (d.plannedHoursInput !== undefined) setPlannedHoursInput(d.plannedHoursInput);
+      if (d.plannedMinutes !== undefined) setPlannedMinutes(d.plannedMinutes);
+      if (d.hoursSplitReady !== undefined) setHoursSplitReady(d.hoursSplitReady);
+      if (d.overallRemarks !== undefined) setOverallRemarks(d.overallRemarks);
+    }
+  }, [activeDoc?._id, activeDoc?.updatedAt, reportDate, currentUserEmail]);
 
   const effectiveDate = activeDoc ? activeDoc.reportDate : reportDate;
   const effectiveStaffEmail = activeDoc ? activeDoc.staffEmail : currentUserEmail;
@@ -250,6 +398,7 @@ export default function DirPanel({
   }, [activeView, loadEligibleTasks]);
 
   const loadConsolidated = useCallback(async () => {
+    if (!isApprover) return;
     setConsolidatedLoading(true);
     try {
       const res = await qmsApi.getConsolidatedDirs({
@@ -264,13 +413,13 @@ export default function DirPanel({
     } finally {
       setConsolidatedLoading(false);
     }
-  }, [fromDate, toDate, filterStaffEmail, filterStatus]);
+  }, [isApprover, fromDate, toDate, filterStaffEmail, filterStatus]);
 
   useEffect(() => {
-    if (activeView === 'consolidated') {
+    if (isApprover && activeView === 'consolidated') {
       loadConsolidated();
     }
-  }, [activeView, loadConsolidated, dirs.length]);
+  }, [isApprover, activeView, loadConsolidated, visibleDirs.length]);
 
   const isOwner = !activeDoc || String(activeDoc.staffEmail || '').toLowerCase() === currentUserEmail;
   const isDocLockedByStatus =
@@ -279,6 +428,34 @@ export default function DirPanel({
     !activeDoc.editUnlocked;
   const canEditForm = Boolean(isApprover ? !activeDoc || isOwner || activeDoc.editUnlocked || activeDoc.status === 'Draft' || activeDoc.status === 'Returned' : !isDocLockedByStatus && isOwner);
   const canEditLinkedValues = Boolean(isApprover || activeDoc?.allowLinkedFieldEdit);
+
+  useEffect(() => {
+    if (!canEditForm) return;
+    const key = buildDraftKey(
+      'dir',
+      `${currentUserEmail || 'user'}_${effectiveDate || reportDate}`
+    );
+    const timer = window.setTimeout(() => {
+      writeDraft(key, {
+        entries,
+        plannedHoursInput,
+        plannedMinutes,
+        hoursSplitReady,
+        overallRemarks,
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    canEditForm,
+    currentUserEmail,
+    effectiveDate,
+    reportDate,
+    entries,
+    plannedHoursInput,
+    plannedMinutes,
+    hoursSplitReady,
+    overallRemarks,
+  ]);
 
   const liveTotals = useMemo(() => {
     let manualHours = 0;
@@ -445,12 +622,45 @@ export default function DirPanel({
 
   function removeEntryRow(rowIdx) {
     if (!canEditForm) return;
+    const removedRow = entries[rowIdx];
+    const hasContent =
+      removedRow &&
+      (removedRow.taskId ||
+        String(removedRow.partName || '').trim() ||
+        String(removedRow.startTime || '').trim() ||
+        String(removedRow.endTime || '').trim());
+    if (hasContent) {
+      setUndoEntryState({ row: removedRow, index: rowIdx, key: Date.now() });
+    }
     setEntries((prev) => {
       const next = prev.filter((_, i) => i !== rowIdx);
       return next.length > 0
         ? next.map((r, i) => ({ ...r, slNo: i + 1 }))
         : [createEmptyEntry(1)];
     });
+  }
+
+  async function handleUndoRemoveEntry() {
+    if (!undoEntryState) return;
+    const confirmed = await confirmAction({
+      title: 'Confirm Undo',
+      message: `Restore the removed work log row (${undoEntryState.row?.partName || undoEntryState.row?.taskCode || 'Entry'})?`,
+      confirmLabel: 'Undo & Restore',
+      tone: 'primary',
+    });
+    if (!confirmed) return;
+    const { row, index } = undoEntryState;
+    setEntries((prev) => {
+      const hasOnlyBlank =
+        prev.length === 1 &&
+        !prev[0].taskId &&
+        !String(prev[0].partName || '').trim() &&
+        !String(prev[0].startTime || '').trim();
+      const base = hasOnlyBlank ? [] : [...prev];
+      base.splice(Math.min(index, base.length), 0, row);
+      return base.map((r, i) => ({ ...r, slNo: i + 1 }));
+    });
+    setUndoEntryState(null);
   }
 
   async function handleSaveOrSubmit(action) {
@@ -523,6 +733,16 @@ export default function DirPanel({
       };
     });
 
+    if (action === 'submit') {
+      const confirmed = await confirmAction({
+        title: 'Submit Daily Work Log',
+        message: `Complete and submit this Daily QC Work Log (${effectiveDate}) for QC Manager approval?`,
+        confirmLabel: 'Submit for Approval',
+        tone: 'primary',
+      });
+      if (!confirmed) return;
+    }
+
     setBusyAction(action);
     try {
       const saved = await onSaveDir(activeDoc?._id || null, {
@@ -535,6 +755,9 @@ export default function DirPanel({
       if (saved?.data?._id) {
         setSelectedDirId(saved.data._id);
       }
+      clearDraft(
+        buildDraftKey('dir', `${currentUserEmail || 'user'}_${effectiveDate || reportDate}`)
+      );
     } catch (err) {
       reportAlert(setFormError, err.message, 'Daily Work Log');
     } finally {
@@ -568,6 +791,16 @@ export default function DirPanel({
   async function handleManagerReview(action) {
     if (!activeDoc || !onReviewDir || busyAction) return;
     setFormError('');
+    if (action === 'submit') {
+      const confirmed = await confirmAction({
+        title: 'Submit Daily Work Log',
+        message: `Complete and submit this Daily QC Work Log (${effectiveDate}) for QC Manager approval?`,
+        confirmLabel: 'Submit for Approval',
+        tone: 'primary',
+      });
+      if (!confirmed) return;
+    }
+
     setBusyAction(action);
     try {
       await onReviewDir(activeDoc._id, {
@@ -597,7 +830,7 @@ export default function DirPanel({
         <div className="dir-header-title-col">
           <div className="iir-band-title">
             <h2>Daily Inspection Report (DIR) — QC Work Log</h2>
-            <span className="iir-count-tag">{dirs.length}</span>
+            <span className="iir-count-tag">{visibleDirs.length}</span>
             {isApprover && pendingApprovalsCount > 0 && (
               <span className="iir-balance-pill is-warn">
                 {pendingApprovalsCount} pending review / edit req
@@ -605,8 +838,9 @@ export default function DirPanel({
             )}
           </div>
           <p className="panel-subtitle">
-            Manual daily work log with same-date Completed/Partial IIR·FIR·VIR task selection,
-            auto-calculated Start–End duration, approval workflow, and consolidated staff reporting.
+            {isApprover
+              ? 'Manual daily work log with same-date Completed/Partial IIR·FIR·VIR task selection, auto-calculated Start–End duration, approval workflow, and consolidated staff reporting.'
+              : 'Your personal daily work log with same-date Completed/Partial IIR·FIR·VIR task selection, auto-calculated Start–End duration, and approval workflow.'}
           </p>
         </div>
 
@@ -641,16 +875,18 @@ export default function DirPanel({
             >
               Daily QC Work Log
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeView === 'consolidated'}
-              className={`ncr-filter-tab ${activeView === 'consolidated' ? 'is-active' : ''}`}
-              onClick={() => setActiveView('consolidated')}
-            >
-              <Users size={13} strokeWidth={1.85} aria-hidden="true" />
-              <span>Consolidated All-Staff Report</span>
-            </button>
+            {isApprover && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeView === 'consolidated'}
+                className={`ncr-filter-tab ${activeView === 'consolidated' ? 'is-active' : ''}`}
+                onClick={() => setActiveView('consolidated')}
+              >
+                <Users size={13} strokeWidth={1.85} aria-hidden="true" />
+                <span>Consolidated All-Staff Report</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -675,7 +911,7 @@ export default function DirPanel({
 
               <div className="dir-selector-summary">
                 <span>
-                  <strong>{dirs.length}</strong> saved report{dirs.length === 1 ? '' : 's'}
+                  <strong>{visibleDirs.length}</strong> saved report{visibleDirs.length === 1 ? '' : 's'}
                 </span>
                 {!ownDirForSelectedDate && (
                   <button
@@ -748,9 +984,9 @@ export default function DirPanel({
               );
             })()}
 
-            {dirs.length > 0 && (
+            {visibleDirs.length > 0 && (
               <div className="dir-chips-grid" aria-label="Saved Daily Inspection Reports">
-                {dirs.map((d) => {
+                {visibleDirs.map((d) => {
                   const isSelected = activeDoc?._id === d._id;
                   const isCheckedForDelete =
                     isAdmin && bulkDeleteMode && selectedDirIdsForDelete.includes(d._id);
@@ -1006,6 +1242,39 @@ export default function DirPanel({
                 </div>
               </div>
 
+              {/* Animated Undo Bar for Removed DIR Row */}
+              {undoEntryState && canEditForm && (
+                <div key={undoEntryState.key} className="qms-undo-banner" role="status">
+                  <span>
+                    Removed work log entry{' '}
+                    <strong>{undoEntryState.row.partName || `#${undoEntryState.index + 1}`}</strong>.
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      style={{ padding: '4px 10px', fontSize: 12 }}
+                      onClick={handleUndoRemoveEntry}
+                    >
+                      Undo
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ padding: '4px 8px', fontSize: 12, color: '#cbd5e1' }}
+                      onClick={() => setUndoEntryState(null)}
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                  <span
+                    className="qms-undo-progress"
+                    aria-hidden="true"
+                    onAnimationEnd={() => setUndoEntryState(null)}
+                  />
+                </div>
+              )}
+
               {/* Structured Work Log Rows (Unlocked once Add is clicked or entries exist) */}
               {!hoursSplitReady && canEditForm ? (
                 <div className="empty-state" style={{ padding: '22px 16px' }}>
@@ -1118,28 +1387,28 @@ export default function DirPanel({
 
                       <div className="dir-entry-secondary">
                         <div className="dir-field">
-                          <label htmlFor={`dir-start-${idx}`}>
+                          <label htmlFor={`dir-start-${idx}-hour`}>
                             Start Time <span className="dir-req">*</span>
                           </label>
-                          <input
+                          <TimePicker12h
                             id={`dir-start-${idx}`}
-                            type="time"
+                            label={`Row ${idx + 1} Start Time`}
                             disabled={!canEditForm}
                             value={row.startTime}
-                            onChange={(e) => updateEntryField(idx, 'startTime', e.target.value)}
+                            onChange={(val) => updateEntryField(idx, 'startTime', val)}
                           />
                         </div>
 
                         <div className="dir-field">
-                          <label htmlFor={`dir-end-${idx}`}>
+                          <label htmlFor={`dir-end-${idx}-hour`}>
                             End Time <span className="dir-req">*</span>
                           </label>
-                          <input
+                          <TimePicker12h
                             id={`dir-end-${idx}`}
-                            type="time"
+                            label={`Row ${idx + 1} End Time`}
                             disabled={!canEditForm}
                             value={row.endTime}
-                            onChange={(e) => updateEntryField(idx, 'endTime', e.target.value)}
+                            onChange={(val) => updateEntryField(idx, 'endTime', val)}
                           />
                         </div>
 
@@ -1422,9 +1691,41 @@ export default function DirPanel({
                     )}
                 </div>
 
-                <div className="iir-banner-actions">
+                <div className="iir-banner-actions" style={{ width: '100%', justifyContent: 'flex-end' }}>
                   {canEditForm && (
                     <>
+                      <button
+                        id="dir-reset-draft-btn"
+                        type="button"
+                        className="btn btn-ghost tm-btn-icon"
+                        style={{ marginRight: 'auto' }}
+                        disabled={Boolean(busyAction)}
+                        title="Clear local draft and reset work log fields to empty"
+                        onClick={async () => {
+                          const confirmed = await confirmAction({
+                            title: 'Reset & Empty Work Log',
+                            message: 'Clear all unsaved entries and reset this Daily QC Work Log to empty?',
+                            confirmLabel: 'Reset / Empty',
+                            tone: 'danger',
+                          });
+                          if (!confirmed) return;
+                          clearDraft(
+                            buildDraftKey(
+                              'dir',
+                              `${currentUserEmail || 'user'}_${effectiveDate || reportDate}`
+                            )
+                          );
+                          setEntries([createEmptyEntry(1)]);
+                          setPlannedHoursInput('');
+                          setPlannedMinutes(0);
+                          setHoursSplitReady(false);
+                          setOverallRemarks('');
+                          setFormError('');
+                        }}
+                      >
+                        <RotateCcw size={14} strokeWidth={1.85} />
+                        <span>Reset / Empty</span>
+                      </button>
                       <button
                         type="button"
                         className="btn btn-ghost tm-btn-icon"
@@ -1501,8 +1802,8 @@ export default function DirPanel({
         </div>
       )}
 
-      {/* CONSOLIDATED REPORT (ALL STAFFS) */}
-      {activeView === 'consolidated' && (
+      {/* CONSOLIDATED REPORT (ALL STAFFS - MANAGER / ADMIN ONLY) */}
+      {isApprover && activeView === 'consolidated' && (
         <div className="dir-consolidated-wrap">
           <div className="dir-consolidated-filters">
             <div className="iir-cell-field">
@@ -1713,7 +2014,7 @@ export default function DirPanel({
                             <td>{e.qcCategory}</td>
                             <td>{e.partName}</td>
                             <td>
-                              {e.startTime || '-'} – {e.endTime || '-'}
+                              {formatTime12h(e.startTime) || '-'} – {formatTime12h(e.endTime) || '-'}
                             </td>
                             <td>{Number(e.actualWorkedHours || 0).toFixed(2)}h</td>
                             <td>{Number(e.manualWorkedHours || 0).toFixed(2)}h</td>

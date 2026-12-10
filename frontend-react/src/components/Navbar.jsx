@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import ikinNavbarLogo from '../assets/ikin-navbar-logo.png';
+import { useMagneticButton } from '../utils/animations.js';
 
 function ChevronIcon({ open }) {
   return (
@@ -184,6 +185,7 @@ export default function Navbar({
     user?.permissions?.traceability?.view ?? canApprove
   );
   const dbConnected = health?.database === 'connected';
+  const magneticSignOut = useMagneticButton();
 
   useEffect(() => {
     function handleOutsideClick(e) {
@@ -231,22 +233,58 @@ export default function Navbar({
     },
   ];
 
-  const adminCards = [
+  const workspaceCards = [
+    ...(canViewUsers
+      ? [
+          {
+            id: 'users',
+            icon: 'users',
+            tone: 'indigo',
+            title: 'User Management',
+            description: 'Add, edit, assign roles, and manage user accounts',
+            action: () => onSelectSection('users'),
+          },
+        ]
+      : []),
+    ...(canManageRbac
+      ? [
+          {
+            id: 'rbac',
+            icon: 'shield',
+            tone: 'cyan',
+            title: 'Access Control (RBAC)',
+            description: 'Configure role permissions for QMS modules',
+            action: () => onSelectSection('rbac'),
+          },
+        ]
+      : []),
     {
-      id: 'users',
-      icon: 'users',
-      tone: 'indigo',
-      title: 'User Management',
-      description: 'Add, edit, assign roles, and manage dual-login accounts',
-      action: () => onSelectSection('users'),
+      id: 'announcements',
+      icon: 'alert',
+      tone: 'amber',
+      title: 'Announcements',
+      count: announcementsCount,
+      badgeAlert: announcementsCount > 0,
+      description: 'Important QMS notices, SOP updates & acknowledgements',
+      action: () => onSelectSection('announcements'),
     },
     {
-      id: 'rbac',
-      icon: 'shield',
+      id: 'support',
+      icon: 'clipboard',
       tone: 'cyan',
-      title: 'Access Control (RBAC)',
-      description: 'Configure role permissions for QC Manager, Engineer & Inspector',
-      action: () => onSelectSection('rbac'),
+      title: 'Support',
+      count: supportCount,
+      badgeAlert: supportCount > 0,
+      description: 'Submit helpdesk tickets & view team support responses',
+      action: () => onSelectSection('support'),
+    },
+    {
+      id: 'profile',
+      icon: 'users',
+      tone: 'emerald',
+      title: 'My Account',
+      description: 'View profile details, role & workspace account status',
+      action: () => onSelectSection('profile'),
     },
     {
       id: 'password',
@@ -269,6 +307,16 @@ export default function Navbar({
         ]
       : []),
   ];
+
+  const isWorkspaceSection = [
+    'users',
+    'rbac',
+    'db-flush',
+    'profile',
+    'announcements',
+    'support',
+  ].includes(activeSection);
+  const workspaceAlertCount = announcementsCount + supportCount;
 
   const registerCards = [
     {
@@ -375,7 +423,7 @@ export default function Navbar({
       ? taskCards
       : openMenu === 'registers'
         ? registerCards
-        : adminCards;
+        : workspaceCards;
 
   return (
     <header
@@ -507,72 +555,20 @@ export default function Navbar({
               <span>Reports</span>
             </button>
 
-            {canViewUsers && (
-              <button
-                type="button"
-                className={`top-nav-link ${activeSection === 'users' && !openMenu ? 'is-active' : ''}`}
-                onClick={() => {
-                  setOpenMenu('');
-                  onSelectSection('users');
-                }}
-              >
-                <span>User Management</span>
-              </button>
-            )}
-
-            {canManageRbac && (
-              <button
-                type="button"
-                className={`top-nav-link ${
-                  openMenu === 'admin' ||
-                  ((activeSection === 'rbac' || activeSection === 'db-flush') && !openMenu)
-                    ? 'is-open'
-                    : ''
-                }`}
-                onMouseEnter={() => setOpenMenu('admin')}
-                onClick={() => setOpenMenu((prev) => (prev === 'admin' ? '' : 'admin'))}
-                aria-expanded={openMenu === 'admin'}
-              >
-                <span>Administration</span>
-                <ChevronIcon open={openMenu === 'admin'} />
-              </button>
-            )}
-
             <button
               type="button"
-              className={`top-nav-link ${activeSection === 'profile' && !openMenu ? 'is-active' : ''}`}
-              onClick={() => {
-                setOpenMenu('');
-                onSelectSection('profile');
-              }}
+              className={`top-nav-link ${
+                openMenu === 'workspace' || (isWorkspaceSection && !openMenu) ? 'is-open' : ''
+              }`}
+              onMouseEnter={() => setOpenMenu('workspace')}
+              onClick={() => setOpenMenu((prev) => (prev === 'workspace' ? '' : 'workspace'))}
+              aria-expanded={openMenu === 'workspace'}
             >
-              <span>My Account</span>
-            </button>
-
-            <button
-              type="button"
-              className={`top-nav-link ${activeSection === 'announcements' && !openMenu ? 'is-active' : ''}`}
-              onClick={() => {
-                setOpenMenu('');
-                onSelectSection('announcements');
-              }}
-            >
-              <span>Announcements</span>
-              {announcementsCount > 0 && (
-                <span className="nav-badge-count">{announcementsCount}</span>
+              <span>More</span>
+              {workspaceAlertCount > 0 && (
+                <span className="nav-badge-count">{workspaceAlertCount}</span>
               )}
-            </button>
-
-            <button
-              type="button"
-              className={`top-nav-link ${activeSection === 'support' && !openMenu ? 'is-active' : ''}`}
-              onClick={() => {
-                setOpenMenu('');
-                onSelectSection('support');
-              }}
-            >
-              <span>Support</span>
-              {supportCount > 0 && <span className="nav-badge-count">{supportCount}</span>}
+              <ChevronIcon open={openMenu === 'workspace'} />
             </button>
               </>
             )}
@@ -618,8 +614,9 @@ export default function Navbar({
 
           <button
             type="button"
-            className="btn-nav-primary"
+            className="btn-nav-primary qms-magnetic-btn"
             onClick={onSignOut}
+            {...magneticSignOut}
           >
             Sign Out
           </button>
@@ -628,7 +625,7 @@ export default function Navbar({
 
       {(openMenu === 'tasks' ||
         openMenu === 'registers' ||
-        (openMenu === 'admin' && canManageRbac)) && (
+        openMenu === 'workspace') && (
         <div className="mega-menu" role="region" aria-label="Navigation submenu">
           <div className="mega-menu-body">
             <div className="mega-menu-grid">

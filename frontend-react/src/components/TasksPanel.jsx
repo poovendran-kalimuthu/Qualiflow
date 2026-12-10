@@ -22,6 +22,7 @@ import {
   PackageCheck,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   ShieldAlert,
   SlidersHorizontal,
@@ -33,6 +34,9 @@ import Modal from './Modal.jsx';
 import CustomSelect, { handleFormEnterAdvance } from './CustomSelect.jsx';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
 import { TaskTimelineModal } from './TaskTimelineOverview.jsx';
+import { qmsApi } from '../api/client.js';
+import { confirmAction } from '../utils/confirmBus.js';
+import { buildDraftKey, clearDraft, readDraft, writeDraft } from '../utils/draftStorage.js';
 import { reportAlert } from '../utils/toastBus.js';
 import { downloadIirPdfReport } from '../utils/iirPdfReport.js';
 import { getTaskOverview } from '../utils/taskTimeline.js';
@@ -461,7 +465,7 @@ function formatDetailsSummary(task) {
       .join(' · ');
   }
   if (task.category === 'Vendor-line Inspection') {
-    return [d.vendorName, d.productionLine, d.batchOrWorkOrder].filter(Boolean).join(' · ');
+    return [d.vendorName || d.supplierName, d.lineContact || d.contactPerson].filter(Boolean).join(' · ');
   }
   return '';
 }
@@ -533,10 +537,8 @@ function getCardDetailPairs(task) {
   }
   if (task.category === 'Vendor-line Inspection') {
     return [
-      { label: 'Vendor', value: d.vendorName || '—' },
-      { label: 'Line / Plant', value: d.productionLine || '—' },
-      { label: 'Batch / WO', value: d.batchOrWorkOrder || '—' },
-      { label: 'Audit Type', value: d.auditType || '—' },
+      { label: 'Vendor Name', value: d.vendorName || d.supplierName || '—' },
+      { label: 'Contact Person', value: d.lineContact || d.contactPerson || '—' },
     ];
   }
   return [];
@@ -577,6 +579,34 @@ function distributeQuantityEvenly(total, count) {
     running += each;
     return String(each);
   });
+}
+
+const SUGGESTION_FIELD_KEYS = new Set([
+  'vendorName',
+  'supplierName',
+  'partName',
+  'assemblyName',
+  'deviceModel',
+  'deviceName',
+]);
+
+function collectUniqueSuggestions(items = [], extractors = []) {
+  const seen = new Map();
+  for (const item of items) {
+    for (const extract of extractors) {
+      const vals = extract(item);
+      const list = Array.isArray(vals) ? vals : [vals];
+      for (const raw of list) {
+        const clean = String(raw || '').trim();
+        if (!clean) continue;
+        const lower = clean.toLowerCase();
+        if (!seen.has(lower)) {
+          seen.set(lower, clean);
+        }
+      }
+    }
+  }
+  return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
 }
 
 export default function TasksPanel({
@@ -685,10 +715,92 @@ export default function TasksPanel({
     modalStep === 'form' ? form.subCategory : activeSubCategory
   );
 
+  const isQcInspectorOnly = currentUser?.role === 'QC Inspector';
+  const [dbMasterRefs, setDbMasterRefs] = useState({
+    vendors: [],
+    parts: [],
+    devices: [],
+  });
+
+  useEffect(() => {
+    let active = true;
+    qmsApi
+      .listMasterReferences()
+      .then((res) => {
+        if (!active || !res?.data) return;
+        setDbMasterRefs({
+          vendors: Array.isArray(res.data.vendors) ? res.data.vendors : [],
+          parts: Array.isArray(res.data.parts) ? res.data.parts : [],
+          devices: Array.isArray(res.data.devices) ? res.data.devices : [],
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [items.length]);
+
+  const fieldSuggestionsByKey = useMemo(() => {
+    const mergeUnique = (baseList = [], extraList = []) => {
+      const seen = new Map();
+      for (const raw of [...baseList, ...extraList]) {
+        const clean = String(raw || '').trim();
+        if (!clean) continue;
+        const lower = clean.toLowerCase();
+        if (!seen.has(lower)) seen.set(lower, clean);
+      }
+      return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
+    };
+
+    const vendors = mergeUnique(
+      dbMasterRefs.vendors,
+      collectUniqueSuggestions(items, [
+        (t) => t.details?.vendorName,
+        (t) => t.details?.supplierName,
+      ])
+    );
+    const parts = mergeUnique(
+      dbMasterRefs.parts,
+      collectUniqueSuggestions(items, [
+        (t) => t.details?.partName,
+        (t) => t.details?.assemblyName,
+        (t) =>
+          Array.isArray(t.iirReport?.virParts) ? t.iirReport.virParts.map((p) => p?.partName) : [],
+      ])
+    );
+    const devices = mergeUnique(
+      dbMasterRefs.devices,
+      collectUniqueSuggestions(items, [
+        (t) => t.details?.deviceModel,
+        (t) => t.details?.deviceName,
+        (t) =>
+          Array.isArray(t.iirReport?.virParts)
+            ? t.iirReport.virParts.map((p) => p?.deviceName)
+            : [],
+      ])
+    );
+    return {
+      vendorName: vendors,
+      supplierName: vendors,
+      partName: parts,
+      assemblyName: parts,
+      deviceModel: devices,
+      deviceName: devices,
+    };
+  }, [items, dbMasterRefs]);
+
+  const visibleItems = useMemo(
+    () =>
+      isQcInspectorOnly
+        ? items.filter((task) => isTaskAssignee(task, currentUser))
+        : items,
+    [items, isQcInspectorOnly, currentUser]
+  );
+
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase();
-    if (!term) return items;
-    return items.filter((task) => {
+    if (!term) return visibleItems;
+    return visibleItems.filter((task) => {
       const detailSummary = formatDetailsSummary(task).toLowerCase();
       const catLabel = getCategoryDisplayLabel(task.category).toLowerCase();
       return (
@@ -707,7 +819,7 @@ export default function TasksPanel({
         detailSummary.includes(term)
       );
     });
-  }, [items, search]);
+  }, [visibleItems, search]);
 
   const teamAvatars = useMemo(() => {
     if (users.length > 0) {
@@ -824,6 +936,57 @@ export default function TasksPanel({
     (f) => f.key === 'receivedQty' || f.key === 'sampleQty'
   );
   const canSplitQty = !editingTask && Boolean(qtyField);
+
+  useEffect(() => {
+    const key = buildDraftKey('create_task', currentUser?.email || 'anon');
+    const saved = readDraft(key);
+    if (saved?.data?.modalOpen && saved.data.modalStep === 'form' && saved.data.form) {
+      if (saved.data.selectedCategory) setSelectedCategory(saved.data.selectedCategory);
+      if (saved.data.selectedSubCategory !== undefined) {
+        setSelectedSubCategory(saved.data.selectedSubCategory);
+      }
+      setForm(saved.data.form);
+      setSplitEnabled(Boolean(saved.data.splitEnabled));
+      if (Array.isArray(saved.data.splitRows) && saved.data.splitRows.length > 0) {
+        setSplitRows(saved.data.splitRows);
+      }
+      setModalStep('form');
+      setModalOpen(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (editingTask) return;
+    const key = buildDraftKey('create_task', currentUser?.email || 'anon');
+    if (!modalOpen) {
+      clearDraft(key);
+      return;
+    }
+    if (modalStep !== 'form') return;
+    const timer = window.setTimeout(() => {
+      writeDraft(key, {
+        modalOpen: true,
+        modalStep,
+        selectedCategory,
+        selectedSubCategory,
+        form,
+        splitEnabled,
+        splitRows,
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    editingTask,
+    modalOpen,
+    modalStep,
+    selectedCategory,
+    selectedSubCategory,
+    form,
+    splitEnabled,
+    splitRows,
+    currentUser?.email,
+  ]);
   const totalLotQtyNum = qtyField ? Number(form.details?.[qtyField.key] || 0) : 0;
   const hasValidTotalQty = Number.isFinite(totalLotQtyNum) && totalLotQtyNum > 0;
   const allocatedSplitQty = splitRows.reduce((sum, row) => {
@@ -1095,6 +1258,9 @@ export default function TasksPanel({
       }
       setEditingTask(null);
       setModalOpen(false);
+      if (!editingTask) {
+        clearDraft(buildDraftKey('create_task', currentUser?.email || 'anon'));
+      }
     } catch (err) {
       setModalError(err.message);
     } finally {
@@ -1130,11 +1296,17 @@ export default function TasksPanel({
     const assignerLabel = task.assignedByName || task.assignedBy || task.createdBy || '';
     const isSelectedForDelete =
       isAdmin && bulkDeleteMode && selectedTaskIds.includes(task._id);
+    const isPendingAssignedToInspector =
+      ['QC Inspector', 'Tester'].includes(currentUser?.role) &&
+      ['To Do', 'In Progress'].includes(task.status) &&
+      isTaskAssignee(task, currentUser);
 
     return (
       <article
         key={task._id}
-        className={`kb-card ${isSelectedForDelete ? 'is-selected-for-delete' : ''}`.trim()}
+        className={`kb-card ${isPendingAssignedToInspector ? 'is-inspector-pending' : ''} ${
+          isSelectedForDelete ? 'is-selected-for-delete' : ''
+        }`.trim()}
       >
         <div className="kb-card-top">
           <div className="kb-card-tags">
@@ -1168,6 +1340,9 @@ export default function TasksPanel({
               <span className={`kb-col-dot ${colMeta.dotClass}`} />
               <span>{task.status}</span>
             </span>
+            {isPendingAssignedToInspector && (
+              <span className="tm-inspector-pending-pill">Assigned · Pending</span>
+            )}
           </div>
 
           {hasMenuActions && (
@@ -2051,6 +2226,20 @@ export default function TasksPanel({
                         required={field.required}
                         onChange={(nextVal) => updateDetailField(field.key, nextVal)}
                       />
+                    ) : SUGGESTION_FIELD_KEYS.has(field.key) ? (
+                      <CustomSelect
+                        id={`detail-${field.key}`}
+                        ariaLabel={field.label}
+                        placeholder={field.placeholder}
+                        value={form.details?.[field.key] ?? ''}
+                        options={fieldSuggestionsByKey[field.key] || []}
+                        allowCustom
+                        inlineSearch
+                        searchable
+                        advanceOnEnter
+                        required={field.required}
+                        onChange={(nextVal) => updateDetailField(field.key, nextVal)}
+                      />
                     ) : (
                       <input
                         id={`detail-${field.key}`}
@@ -2493,6 +2682,33 @@ export default function TasksPanel({
                     >
                       <ArrowLeft size={15} strokeWidth={1.85} aria-hidden="true" />
                       <span>Back</span>
+                    </button>
+                  )}
+                  {!editingTask && (
+                    <button
+                      id="tm-reset-draft-btn"
+                      type="button"
+                      className="btn btn-ghost tm-btn-icon"
+                      style={{ marginRight: 'auto' }}
+                      disabled={submitting}
+                      title="Clear draft and reset form fields to empty"
+                      onClick={async () => {
+                        const confirmed = await confirmAction({
+                          title: 'Reset & Empty Task Form',
+                          message: 'Clear all entered task fields and reset the form to empty?',
+                          confirmLabel: 'Reset / Empty',
+                          tone: 'danger',
+                        });
+                        if (!confirmed) return;
+                        clearDraft(buildDraftKey('create_task', currentUser?.email || 'anon'));
+                        setModalError('');
+                        setForm(createEmptyForm(activeCategoryConfig.id, form.subCategory));
+                        setSplitEnabled(false);
+                        setSplitRows(createEmptySplitRows());
+                      }}
+                    >
+                      <RotateCcw size={14} strokeWidth={1.85} aria-hidden="true" />
+                      <span>Reset / Empty</span>
                     </button>
                   )}
                   <button type="submit" className="btn btn-primary tm-btn-icon" disabled={submitting}>

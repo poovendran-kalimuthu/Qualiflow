@@ -1345,6 +1345,8 @@ export function downloadDrnPdfReport(drn, options = {}) {
       drn.grnNumber || '-',
     ],
     ['Linked Inspection', drn.iirNumber || '-'],
+    ['Invoice Number', drn.drnApprovalConfirmation?.invoiceNumber || drn.invoiceNumber || '-'],
+    ['PO Number', drn.drnApprovalConfirmation?.poNumber || drn.poNumber || '-'],
     ['GRN Status', drn.grnClosed ? 'Closed' : 'Open'],
   ]);
 
@@ -1363,7 +1365,7 @@ export function downloadDrnPdfReport(drn, options = {}) {
   y = drawCapaTable(doc, y, drn);
 
   const drnConfirmationSummary = drn.drnApprovalConfirmation?.confirmedAt
-    ? `Confirmed by ${drn.drnApprovalConfirmation.confirmedByName || drn.drnApprovedByName || 'QC Manager'}: Part=${drn.drnApprovalConfirmation.partName}, Part No=${drn.drnApprovalConfirmation.partNumber}, Vendor=${drn.drnApprovalConfirmation.vendorName}, Reason=${drn.drnApprovalConfirmation.rejectionReason}`
+    ? `Confirmed by ${drn.drnApprovalConfirmation.confirmedByName || drn.drnApprovedByName || 'QC Manager'}: Part=${drn.drnApprovalConfirmation.partName}, Part No=${drn.drnApprovalConfirmation.partNumber}, Vendor=${drn.drnApprovalConfirmation.vendorName}, Invoice=${drn.drnApprovalConfirmation.invoiceNumber || drn.invoiceNumber || '-'}, PO=${drn.drnApprovalConfirmation.poNumber || drn.poNumber || '-'}, Reason=${drn.drnApprovalConfirmation.rejectionReason}`
     : '';
   y = drawSectionBanner(doc, y, '05.', 'Remarks, Authorization & Sign-Off');
   y = drawTwoColumnNotesTable(

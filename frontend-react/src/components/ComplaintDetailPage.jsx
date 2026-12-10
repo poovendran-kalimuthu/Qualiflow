@@ -160,10 +160,7 @@ export default function ComplaintDetailPage({
   const userEmail = String(currentUser?.email || '').trim().toLowerCase();
   const isAdmin = currentUser?.role === 'Administration';
   const isQcManagerOrAdmin = ['QC Manager', 'Administration'].includes(currentUser?.role);
-  const canDelete =
-    isAdmin ||
-    (String(complaint.registeredByEmail || '').toLowerCase() === userEmail &&
-      complaint.status === 'Registered');
+  const canDelete = isAdmin;
   const departmentRoutes = Array.isArray(complaint?.departmentRoutes)
     ? complaint.departmentRoutes
     : [];

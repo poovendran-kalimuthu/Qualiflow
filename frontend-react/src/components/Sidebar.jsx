@@ -43,6 +43,7 @@ export default function Sidebar({
   onOpenPassword,
   onSignOut,
   tasksCount = 0,
+  highlightPendingTasks = false,
   ncrReviewCount = 0,
   drnCount = 0,
   iirCount = 0,
@@ -219,9 +220,13 @@ export default function Sidebar({
           title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         >
           {collapsed ? (
-            <PanelLeftOpen size={15} strokeWidth={1.8} />
+            <span className="qms-morph-icon is-morphed">
+              <PanelLeftOpen size={15} strokeWidth={1.8} />
+            </span>
           ) : (
-            <PanelLeftClose size={15} strokeWidth={1.8} />
+            <span className="qms-morph-icon">
+              <PanelLeftClose size={15} strokeWidth={1.8} />
+            </span>
           )}
         </button>
       </div>
@@ -288,12 +293,14 @@ export default function Sidebar({
           {matchesTerm('Task Manager') && (
             <button
               type="button"
-              className={`sidebar-item ${activeSection === 'tasks' ? 'active' : ''}`}
+              className={`sidebar-item ${activeSection === 'tasks' ? 'active' : ''} ${
+                highlightPendingTasks ? 'is-pending-highlight' : ''
+              }`.trim()}
               onClick={() => handleNavClick('tasks')}
               data-tooltip={
                 collapsed
                   ? tasksCount > 0
-                    ? `Task Manager (${tasksCount})`
+                    ? `Task Manager (${tasksCount} pending assigned)`
                     : 'Task Manager'
                   : undefined
               }
@@ -307,7 +314,13 @@ export default function Sidebar({
                   {loading && tasksCount === 0 ? (
                     <span className="skeleton-block skeleton-count" aria-hidden="true" />
                   ) : (
-                    tasksCount > 0 && <span className="sidebar-item-count">{tasksCount}</span>
+                    tasksCount > 0 && (
+                      <span
+                        className={`sidebar-item-count ${highlightPendingTasks ? 'is-alert' : ''}`}
+                      >
+                        {tasksCount}
+                      </span>
+                    )
                   )}
                 </>
               )}

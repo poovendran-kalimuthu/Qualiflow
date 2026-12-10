@@ -517,6 +517,12 @@ export async function listDirs(req, res, next) {
 
 export async function getConsolidatedDirReport(req, res, next) {
   try {
+    if (!userHasApprovalAccess(req.user)) {
+      return res.status(403).json({
+        error:
+          'Access denied: only QC Manager or Administration can view the consolidated DIR report.',
+      });
+    }
     const defaultDate = getLocalDateKey(new Date());
     const fromDate = getLocalDateKey(req.query?.fromDate || req.query?.date || defaultDate);
     const toDate = getLocalDateKey(req.query?.toDate || req.query?.date || defaultDate);

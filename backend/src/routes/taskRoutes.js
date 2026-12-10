@@ -5,6 +5,7 @@ import {
   deleteTask,
   forceDeleteTasks,
   listAssignees,
+  listMasterReferences,
   listTasks,
   submitTaskIir,
   updateTask,
@@ -24,6 +25,7 @@ function requireAdministration(req, res, next) {
 }
 
 router.get('/', requirePermission('tasks', 'view'), requireDatabase, listTasks);
+router.get('/master-references', requirePermission('tasks', 'view'), requireDatabase, listMasterReferences);
 router.get('/assignees', requirePermission('tasks', 'create'), requireDatabase, listAssignees);
 router.post('/', requirePermission('tasks', 'create'), requireDatabase, createTask);
 router.post('/force-delete', requireAdministration, requireDatabase, forceDeleteTasks);

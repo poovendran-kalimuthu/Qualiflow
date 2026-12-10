@@ -10,6 +10,7 @@ import {
   Lock,
   Pencil,
   Plus,
+  RotateCcw,
   Save,
   ScanBarcode,
   Send,
@@ -26,6 +27,8 @@ import ConditionalApprovalSection from './ConditionalApprovalSection.jsx';
 import { getConditionalApprovalSummary } from '../utils/conditionalApprovalHelpers.js';
 import { downloadIirPdfReport } from '../utils/iirPdfReport.js';
 import { reportAlert } from '../utils/toastBus.js';
+import { confirmAction } from '../utils/confirmBus.js';
+import { buildDraftKey, clearDraft, readDraft, writeDraft } from '../utils/draftStorage.js';
 import {
   canApproveSubmittedIir,
   canUserWorkOnTask,
@@ -740,10 +743,29 @@ export default function TaskIirPage({
   const [editingParamIdx, setEditingParamIdx] = useState(null);
   const [dismissedFillKey, setDismissedFillKey] = useState('');
   const [barcodeScanTarget, setBarcodeScanTarget] = useState(null); // null | { mode: 'row' | 'continuous', index: number }
+  const [editingMasterData, setEditingMasterData] = useState(false);
+  const [masterDataDraft, setMasterDataDraft] = useState({
+    vendorName: '',
+    partName: '',
+    partNumber: '',
+    grnNumber: '',
+    workOrderNumber: '',
+    productionOrderNumber: '',
+    receivedQty: '',
+    deviceCategory: 'New',
+    lineContact: '',
+  });
+  const [masterDataError, setMasterDataError] = useState('');
+  const [savingMasterData, setSavingMasterData] = useState(false);
+  const [localDraftSavedAt, setLocalDraftSavedAt] = useState(0);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
   const shortcutActionsRef = useRef(null);
   const sampleResizeTimerRef = useRef(null);
   const loadedTaskVersionRef = useRef('');
   const preserveLocalStateRef = useRef('');
+  const skipNextAutoSaveRef = useRef(false);
 
   function clearSampleResizeTimer() {
     if (sampleResizeTimerRef.current) {
@@ -756,8 +778,14 @@ export default function TaskIirPage({
     function onWindowKeyDown(e) {
       shortcutActionsRef.current?.(e);
     }
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
     window.addEventListener('keydown', onWindowKeyDown, { capture: true });
     return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
       window.removeEventListener('keydown', onWindowKeyDown, { capture: true });
       clearSampleResizeTimer();
     };
@@ -834,6 +862,21 @@ export default function TaskIirPage({
     setGrnNumber(inheritedSplitGrn);
     setWorkOrderNumber(String(task.details?.workOrderNumber || '').trim());
     setProductionOrderNumber(String(task.details?.productionOrderNumber || '').trim());
+    setEditingMasterData(false);
+    setMasterDataError('');
+    setMasterDataDraft({
+      vendorName: String(task.details?.vendorName || task.details?.supplierName || '').trim(),
+      partName: String(
+        task.details?.deviceModel || task.details?.partName || task.details?.assemblyName || ''
+      ).trim(),
+      partNumber: String(task.details?.serialNumber || task.details?.partNumber || '').trim(),
+      grnNumber: inheritedSplitGrn,
+      workOrderNumber: String(task.details?.workOrderNumber || '').trim(),
+      productionOrderNumber: String(task.details?.productionOrderNumber || '').trim(),
+      receivedQty: String(task.details?.receivedQty ?? task.details?.sampleQty ?? '').trim(),
+      deviceCategory: String(task.details?.deviceCategory || 'New').trim() || 'New',
+      lineContact: String(task.details?.lineContact || '').trim(),
+    });
     setRejections(
       Array.isArray(report.rejections)
         ? report.rejections.map((r) => ({
@@ -881,6 +924,32 @@ export default function TaskIirPage({
     setEditingParamIdx(null);
     setDismissedFillKey('');
     setBarcodeScanTarget(null);
+
+    skipNextAutoSaveRef.current = true;
+    const serverUpdatedMs = task.updatedAt ? new Date(task.updatedAt).getTime() : 0;
+    const isEditableStatus = task.status !== 'Complete' && task.status !== 'Review';
+    const localDraft = isEditableStatus ? readDraft(buildDraftKey('iir', task._id)) : null;
+    if (localDraft?.data && (!serverUpdatedMs || localDraft.savedAt >= serverUpdatedMs)) {
+      const d = localDraft.data;
+      if (d.inspectionDate !== undefined) setInspectionDate(d.inspectionDate);
+      if (d.sampleCount !== undefined) setSampleCount(d.sampleCount);
+      if (d.sampledQty !== undefined) setSampledQty(d.sampledQty);
+      if (d.acceptedQty !== undefined) setAcceptedQty(d.acceptedQty);
+      if (d.rejectedQty !== undefined) setRejectedQty(d.rejectedQty);
+      if (d.disposition !== undefined) setDisposition(d.disposition);
+      if (d.ncrNumber !== undefined) setNcrNumber(d.ncrNumber);
+      if (d.grnNumber !== undefined) setGrnNumber(d.grnNumber);
+      if (d.workOrderNumber !== undefined) setWorkOrderNumber(d.workOrderNumber);
+      if (d.productionOrderNumber !== undefined) setProductionOrderNumber(d.productionOrderNumber);
+      if (d.deviceCountInput !== undefined) setDeviceCountInput(d.deviceCountInput);
+      if (Array.isArray(d.rejections)) setRejections(d.rejections);
+      if (Array.isArray(d.virParts)) setVirParts(d.virParts);
+      if (Array.isArray(d.checks)) setChecks(d.checks);
+      if (d.remarks !== undefined) setRemarks(d.remarks);
+      setLocalDraftSavedAt(localDraft.savedAt || Date.now());
+    } else {
+      setLocalDraftSavedAt(0);
+    }
   }, [task]);
 
   const specEntries = useMemo(() => getTaskSpecEntries(task), [task]);
@@ -946,6 +1015,132 @@ export default function TaskIirPage({
     canUserWorkOnTask(task, currentUser);
   const canEditInspection = canWork && !isInReview;
   const canReviewSubmission = canWork && isInReview && canApproveThisIir;
+
+  async function handleResetLocalDraft() {
+    if (!task?._id || !canEditInspection) return;
+    const confirmed = await confirmAction({
+      title: 'Reset & Empty Inspection Draft',
+      message: `Clear all unsaved entries and reset this ${reportDocCode} form to empty?`,
+      confirmLabel: 'Reset / Empty',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+    skipNextAutoSaveRef.current = true;
+    clearDraft(buildDraftKey('iir', task._id));
+    setLocalDraftSavedAt(0);
+    setInspectionDate(new Date().toISOString().slice(0, 10));
+    setSampleCount(3);
+    setSampledQty('');
+    setAcceptedQty('');
+    setRejectedQty('0');
+    setDisposition(isDeviceFir ? 'Accepted' : '');
+    setNcrNumber('');
+    setRejections([]);
+    setVirParts([]);
+    setChecks([]);
+    setDeviceCountInput('');
+    setDevicePage(1);
+    setRemarks('');
+    setFormError('');
+  }
+
+  useEffect(() => {
+    if (!task?._id || !canEditInspection) return;
+    if (skipNextAutoSaveRef.current) {
+      skipNextAutoSaveRef.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const ok = writeDraft(buildDraftKey('iir', task._id), {
+        inspectionDate,
+        sampleCount,
+        sampledQty,
+        acceptedQty,
+        rejectedQty,
+        disposition,
+        ncrNumber,
+        grnNumber,
+        workOrderNumber,
+        productionOrderNumber,
+        deviceCountInput,
+        rejections,
+        virParts,
+        checks,
+        remarks,
+      });
+      if (ok) setLocalDraftSavedAt(Date.now());
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    task?._id,
+    canEditInspection,
+    inspectionDate,
+    sampleCount,
+    sampledQty,
+    acceptedQty,
+    rejectedQty,
+    disposition,
+    ncrNumber,
+    grnNumber,
+    workOrderNumber,
+    productionOrderNumber,
+    deviceCountInput,
+    rejections,
+    virParts,
+    checks,
+    remarks,
+  ]);
+  const canEditMasterData = Boolean(
+    onSaveIir &&
+      (canApproveThisIir ||
+        ['QC Manager', 'Administration', 'QC Engineer', 'QC Engineer Vendor Line'].includes(
+          currentUser?.role
+        ))
+  );
+
+  async function handleSaveMasterData(e) {
+    e.preventDefault();
+    if (!onSaveIir || savingMasterData) return;
+    setMasterDataError('');
+
+    const payload = {
+      action: 'update_master_data',
+      vendorName: String(masterDataDraft.vendorName || '').trim(),
+      partName: String(masterDataDraft.partName || '').trim(),
+      partNumber: String(masterDataDraft.partNumber || '').trim(),
+      grnNumber: String(masterDataDraft.grnNumber || '').trim(),
+      workOrderNumber: String(masterDataDraft.workOrderNumber || '').trim(),
+      productionOrderNumber: String(masterDataDraft.productionOrderNumber || '').trim(),
+      receivedQty: String(masterDataDraft.receivedQty || '').trim(),
+      ...(isDeviceFir ? { deviceCategory: masterDataDraft.deviceCategory || 'New' } : {}),
+      ...(isVendorVir ? { lineContact: String(masterDataDraft.lineContact || '').trim() } : {}),
+    };
+
+    if (payload.receivedQty !== '') {
+      const q = Number(payload.receivedQty);
+      if (!Number.isFinite(q) || q < 0) {
+        reportAlert(setMasterDataError, 'Quantity must be a valid non-negative number.', 'Master Data');
+        return;
+      }
+    }
+
+    setSavingMasterData(true);
+    try {
+      await onSaveIir(task._id, payload);
+      setGrnNumber(payload.grnNumber);
+      setWorkOrderNumber(payload.workOrderNumber);
+      setProductionOrderNumber(payload.productionOrderNumber);
+      setEditingMasterData(false);
+    } catch (err) {
+      reportAlert(
+        setMasterDataError,
+        err.message || 'Failed to update master data.',
+        'Master Data'
+      );
+    } finally {
+      setSavingMasterData(false);
+    }
+  }
   const isLocked =
     Boolean(task) &&
     (isTaskAssigned(task) || accepted) &&
@@ -2419,6 +2614,32 @@ export default function TaskIirPage({
       return;
     }
 
+    if (action === 'complete' || action === 'return' || action === 'review') {
+      const confirmCfg =
+        action === 'return'
+          ? {
+              title: `Return ${reportDocCode} to Inspector`,
+              message: `Return this ${reportDocCode} to the Inspector for corrections?`,
+              confirmLabel: 'Return to Inspector',
+              tone: 'warn',
+            }
+          : action === 'review'
+            ? {
+                title: isVendorVir ? 'Send for Dispatch Approval' : `Send ${reportDocCode} to Review`,
+                message: `Submit this ${reportDocCode} for QC Manager review and approval?`,
+                confirmLabel: isVendorVir ? 'Send for Dispatch' : 'Send to Review',
+                tone: 'primary',
+              }
+            : {
+                title: `Approve & Complete ${reportDocCode}`,
+                message: `Approve and complete this ${reportDocCode}?`,
+                confirmLabel: `Approve ${reportDocCode}`,
+                tone: 'primary',
+              };
+      const confirmed = await confirmAction(confirmCfg);
+      if (!confirmed) return;
+    }
+
     setBusyAction(action);
     if (action === 'draft') {
       preserveLocalStateRef.current = task._id;
@@ -2462,6 +2683,8 @@ export default function TaskIirPage({
       if (action === 'draft' && saveRes?.data?._id) {
         loadedTaskVersionRef.current = getTaskVersionKey(saveRes.data);
       }
+      clearDraft(buildDraftKey('iir', task._id));
+      setLocalDraftSavedAt(0);
     } catch (err) {
       preserveLocalStateRef.current = '';
       setFormError(err.message);
@@ -2589,6 +2812,21 @@ export default function TaskIirPage({
         </button>
 
         <div className="iir-topbar-badges">
+          {canEditInspection && (localDraftSavedAt > 0 || !isOnline) && (
+            <span
+              className={`kb-status-pill ${!isOnline ? 'kb-count-review' : 'kb-count-complete'}`}
+              title="Your inspection entries are automatically saved locally so no data is lost on reload or disconnect."
+            >
+              <span>
+                {!isOnline
+                  ? 'Offline · Draft saved locally'
+                  : `Draft auto-saved ${new Date(localDraftSavedAt).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}`}
+              </span>
+            </span>
+          )}
           {(accepted || isInReview || isCompleted || configuredChecks.length > 0) && (
             <button
               id="iir-download-pdf-btn"
@@ -2747,6 +2985,21 @@ export default function TaskIirPage({
                 <span className="iir-owner-label">Due Date</span>
                 <strong>{task.dueDate}</strong>
               </div>
+            )}
+            {canEditMasterData && !editingMasterData && (
+              <button
+                id="iir-edit-master-btn"
+                type="button"
+                className="btn btn-ghost tm-btn-icon"
+                style={{ height: '36px', alignSelf: 'center' }}
+                onClick={() => {
+                  setMasterDataError('');
+                  setEditingMasterData(true);
+                }}
+              >
+                <Pencil size={13} strokeWidth={1.85} aria-hidden="true" />
+                <span>Edit Master Data</span>
+              </button>
             )}
           </div>
         </header>
@@ -2934,6 +3187,216 @@ export default function TaskIirPage({
             </div>
           ))}
         </div>
+
+        {editingMasterData && (
+          <section className="iir-band" aria-label="Edit Master Data">
+            <form
+              className="ncr-edit-details-card"
+              noValidate
+              style={{ padding: '16px 18px' }}
+              onSubmit={handleSaveMasterData}
+            >
+              <div className="ncr-capa-head" style={{ marginBottom: 10 }}>
+                <div className="iir-manager-review-head">
+                  <Pencil size={15} strokeWidth={1.85} aria-hidden="true" />
+                  <h3>Edit {reportDocCode} Master Data</h3>
+                </div>
+                <span className="panel-subtitle" style={{ margin: 0, fontSize: '0.8rem' }}>
+                  Parameters &amp; specifications can only be edited after clicking Return to Inspector.
+                </span>
+              </div>
+
+              {masterDataError && (
+                <div className="auth-error" role="alert" style={{ marginBottom: 10 }}>
+                  {masterDataError}
+                </div>
+              )}
+
+              <div
+                className="ncr-edit-details-grid"
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                  gap: 12,
+                  marginBottom: 12,
+                }}
+              >
+                {!isDeviceFir && (
+                  <div className="iir-cell-field">
+                    <label htmlFor="master-vendor-name">Vendor Name</label>
+                    <input
+                      id="master-vendor-name"
+                      type="text"
+                      autoComplete="off"
+                      disabled={savingMasterData}
+                      value={masterDataDraft.vendorName}
+                      onChange={(e) =>
+                        setMasterDataDraft((prev) => ({ ...prev, vendorName: e.target.value }))
+                      }
+                      placeholder="Vendor Name"
+                    />
+                  </div>
+                )}
+
+                <div className="iir-cell-field">
+                  <label htmlFor="master-part-name">
+                    {isDeviceFir ? 'Device Model / Part Name' : 'Part Name'}
+                  </label>
+                  <input
+                    id="master-part-name"
+                    type="text"
+                    autoComplete="off"
+                    disabled={savingMasterData}
+                    value={masterDataDraft.partName}
+                    onChange={(e) =>
+                      setMasterDataDraft((prev) => ({ ...prev, partName: e.target.value }))
+                    }
+                    placeholder={isDeviceFir ? 'Device Model' : 'Part Name'}
+                  />
+                </div>
+
+                <div className="iir-cell-field">
+                  <label htmlFor="master-part-number">
+                    {isDeviceFir ? 'Serial / Part Number' : 'Part Number'}
+                  </label>
+                  <input
+                    id="master-part-number"
+                    type="text"
+                    autoComplete="off"
+                    disabled={savingMasterData}
+                    value={masterDataDraft.partNumber}
+                    onChange={(e) =>
+                      setMasterDataDraft((prev) => ({ ...prev, partNumber: e.target.value }))
+                    }
+                    placeholder={isDeviceFir ? 'Serial / Part No' : 'Part Number'}
+                  />
+                </div>
+
+                {isDeviceFir ? (
+                  <>
+                    <div className="iir-cell-field">
+                      <label htmlFor="master-prod-order">Production Order / Work Order No</label>
+                      <input
+                        id="master-prod-order"
+                        type="text"
+                        autoComplete="off"
+                        disabled={savingMasterData}
+                        value={masterDataDraft.productionOrderNumber}
+                        onChange={(e) =>
+                          setMasterDataDraft((prev) => ({
+                            ...prev,
+                            productionOrderNumber: e.target.value,
+                          }))
+                        }
+                        placeholder="PO / WO Number"
+                      />
+                    </div>
+                    <div className="iir-cell-field">
+                      <label htmlFor="master-device-category">Device Category</label>
+                      <CustomSelect
+                        id="master-device-category"
+                        disabled={savingMasterData}
+                        value={masterDataDraft.deviceCategory}
+                        options={[
+                          { value: 'New', label: 'New' },
+                          { value: 'Refurbished', label: 'Refurbished' },
+                        ]}
+                        onChange={(val) =>
+                          setMasterDataDraft((prev) => ({ ...prev, deviceCategory: val }))
+                        }
+                      />
+                    </div>
+                  </>
+                ) : isSubAssemblyIir ? (
+                  <div className="iir-cell-field">
+                    <label htmlFor="master-work-order">Production Order / Work Order No</label>
+                    <input
+                      id="master-work-order"
+                      type="text"
+                      autoComplete="off"
+                      disabled={savingMasterData}
+                      value={masterDataDraft.workOrderNumber}
+                      onChange={(e) =>
+                        setMasterDataDraft((prev) => ({ ...prev, workOrderNumber: e.target.value }))
+                      }
+                      placeholder="Work Order No"
+                    />
+                  </div>
+                ) : (
+                  <div className="iir-cell-field">
+                    <label htmlFor="master-grn-number">GRN No</label>
+                    <input
+                      id="master-grn-number"
+                      type="text"
+                      autoComplete="off"
+                      disabled={savingMasterData}
+                      value={masterDataDraft.grnNumber}
+                      onChange={(e) =>
+                        setMasterDataDraft((prev) => ({ ...prev, grnNumber: e.target.value }))
+                      }
+                      placeholder="GRN Number"
+                    />
+                  </div>
+                )}
+
+                {isVendorVir && (
+                  <div className="iir-cell-field">
+                    <label htmlFor="master-line-contact">Contact Person</label>
+                    <input
+                      id="master-line-contact"
+                      type="text"
+                      autoComplete="off"
+                      disabled={savingMasterData}
+                      value={masterDataDraft.lineContact}
+                      onChange={(e) =>
+                        setMasterDataDraft((prev) => ({ ...prev, lineContact: e.target.value }))
+                      }
+                      placeholder="Contact Person"
+                    />
+                  </div>
+                )}
+
+                <div className="iir-cell-field">
+                  <label htmlFor="master-received-qty">QTY</label>
+                  <input
+                    id="master-received-qty"
+                    type="number"
+                    min="0"
+                    disabled={savingMasterData}
+                    value={masterDataDraft.receivedQty}
+                    onChange={(e) =>
+                      setMasterDataDraft((prev) => ({ ...prev, receivedQty: e.target.value }))
+                    }
+                    placeholder="Quantity"
+                  />
+                </div>
+              </div>
+
+              <div className="ncr-review-bar" style={{ justifyContent: 'flex-end', gap: 10 }}>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={savingMasterData}
+                  onClick={() => {
+                    setEditingMasterData(false);
+                    setMasterDataError('');
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  id="iir-save-master-btn"
+                  type="submit"
+                  className="btn btn-primary tm-btn-icon"
+                  disabled={savingMasterData}
+                >
+                  <Save size={14} strokeWidth={1.85} aria-hidden="true" />
+                  <span>{savingMasterData ? 'Saving...' : 'Save Master Data'}</span>
+                </button>
+              </div>
+            </form>
+          </section>
+        )}
 
         {/* Band 1: Devices Inspected (FIR) / Check Points / Parameters */}
         <section
@@ -4900,7 +5363,11 @@ export default function TaskIirPage({
           </section>
         )}
 
-        {(isInReview || isCompleted || managerReviewNotes || (canApproveThisIir && isInwardIir && !hasInitialGrn)) && (
+        {(isInReview ||
+          isCompleted ||
+          managerReviewNotes ||
+          (canApproveThisIir && isInwardIir && !hasInitialGrn) ||
+          (canApproveThisIir && isSubAssemblyIir && !workOrderNumber)) && (
           <section className="iir-band" aria-label="Approver Verification and Review">
             <div className="iir-manager-review-panel" style={{ marginTop: 0 }}>
               <div className="iir-manager-review-head">
@@ -4935,7 +5402,7 @@ export default function TaskIirPage({
                   />
                 </div>
               )}
-              {isSubAssemblyIir && (isInReview || isCompleted || workOrderNumber) && (
+              {isSubAssemblyIir && (isInReview || isCompleted || workOrderNumber || canApproveThisIir) && (
                 <div className="iir-cell-field" style={{ marginBottom: 12 }}>
                   <label htmlFor="iir-approver-work-order">
                     Production Order / Work Order No
@@ -5029,18 +5496,31 @@ export default function TaskIirPage({
           </div>
 
           {canWork && (
-            <div className="iir-footer-right">
+            <div className="iir-footer-right" style={{ flexWrap: 'wrap', gap: 10 }}>
               {canEditInspection && (
-                <button
-                  type="button"
-                  className="btn btn-ghost tm-btn-icon"
-                  disabled={Boolean(busyAction)}
-                  title="Save Draft (Ctrl+S)"
-                  onClick={() => handleAction('draft')}
-                >
-                  <Save size={15} strokeWidth={1.75} aria-hidden="true" />
-                  <span>{busyAction === 'draft' ? 'Saving...' : 'Save Draft'}</span>
-                </button>
+                <>
+                  <button
+                    id="iir-reset-draft-btn"
+                    type="button"
+                    className="btn btn-ghost tm-btn-icon"
+                    disabled={Boolean(busyAction)}
+                    title="Clear local draft and reset inspection form to empty"
+                    onClick={handleResetLocalDraft}
+                  >
+                    <RotateCcw size={15} strokeWidth={1.75} aria-hidden="true" />
+                    <span>Reset / Empty</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost tm-btn-icon"
+                    disabled={Boolean(busyAction)}
+                    title="Save Draft (Ctrl+S)"
+                    onClick={() => handleAction('draft')}
+                  >
+                    <Save size={15} strokeWidth={1.75} aria-hidden="true" />
+                    <span>{busyAction === 'draft' ? 'Saving...' : 'Save Draft'}</span>
+                  </button>
+                </>
               )}
 
               {canApproveThisIir ? (

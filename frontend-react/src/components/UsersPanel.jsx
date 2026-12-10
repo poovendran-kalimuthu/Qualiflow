@@ -11,6 +11,7 @@ const ALL_ROLES = [
   'QC Engineer',
   'QC Engineer Vendor Line',
   'QC Inspector',
+  'Tester',
   'Customer Support Manager (CSM)',
   'Current Product Support Manager (CPSM)',
 ];
@@ -19,6 +20,7 @@ const ASSIGNABLE_ROLES = [
   'QC Engineer',
   'QC Engineer Vendor Line',
   'QC Inspector',
+  'Tester',
   'Customer Support Manager (CSM)',
   'Current Product Support Manager (CPSM)',
 ];
@@ -30,6 +32,7 @@ const ROLE_PILL_CLASS = {
   'QC Engineer': 'um-role-engineer',
   'QC Engineer Vendor Line': 'um-role-vendor-engineer',
   'QC Inspector': 'um-role-inspector',
+  Tester: 'um-role-inspector',
   'Customer Support Manager (CSM)': 'um-role-manager',
   'Current Product Support Manager (CPSM)': 'um-role-engineer',
 };
