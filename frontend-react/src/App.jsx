@@ -2103,12 +2103,6 @@ export default function App() {
               </div>
             )}
 
-            {currentSection === 'masters' && (
-              <div key="masters" className="section-transition">
-                <MastersPanel currentUser={user} />
-              </div>
-            )}
-
             {currentSection === 'automation' && canManageAutomation && (
               <div key="automation" className="section-transition">
                 <AutomationCenterPanel currentUser={user} />
