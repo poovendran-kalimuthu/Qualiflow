@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   acceptTask,
+  approveVirPartDispatchStatus,
   createMasterReference,
   createTask,
   deleteMasterReference,
@@ -42,6 +43,7 @@ router.patch('/:id', requirePermission('tasks', 'update'), requireDatabase, upda
 router.put('/:id', requirePermission('tasks', 'update'), requireDatabase, updateTask);
 router.put('/:id/iir', requirePermission('tasks', 'update'), requireDatabase, submitTaskIir);
 router.patch('/:id/iir', requirePermission('tasks', 'update'), requireDatabase, submitTaskIir);
+router.patch('/:id/vir-parts/:partKey/dispatch-status', requirePermission('tasks', 'update'), requireDatabase, approveVirPartDispatchStatus);
 router.delete('/:id', requirePermission('tasks', 'delete'), requireDatabase, deleteTask);
 
 export default router;

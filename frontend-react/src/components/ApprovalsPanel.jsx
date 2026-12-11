@@ -927,7 +927,7 @@ export default function ApprovalsPanel({
             </>
           )}
 
-          {!isQcEngineerLimited && (
+          {isManagerOrAdmin && (
             <button
               type="button"
               role="tab"
@@ -935,7 +935,7 @@ export default function ApprovalsPanel({
               className={`approvals-tab ${effectiveTab === 'dispatch' ? 'is-active' : ''}`}
               onClick={() => setActiveTab('dispatch')}
             >
-              <span>{isManagerOrAdmin ? '6. Dispatch Approvals' : 'Dispatch Approvals'}</span>
+              <span>6. VIR Approvals</span>
               <span className="ncr-filter-count">{pendingDispatchCount}</span>
             </button>
           )}
@@ -1069,7 +1069,7 @@ export default function ApprovalsPanel({
                       ? isFirTask
                         ? `FIR Review · ${accepted} Acc / ${rejected} Rej`
                         : isVirTask
-                          ? `Pending Dispatch Approval · ${virDispatchedParts.length} Part(s)`
+                          ? `Pending VIR Approval · ${virDispatchedParts.length} Part(s)`
                           : `Accepted Qty: ${accepted} pcs`
                       : task.status || 'To Do';
 

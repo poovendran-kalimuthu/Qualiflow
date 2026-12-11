@@ -74,14 +74,8 @@ export function isTaskAcceptedByUser(task, currentUser) {
 
 export function canApproveSubmittedIir(task, currentUser) {
   if (!task || !currentUser) return false;
-  if (task.category === 'Device Inspection') {
+  if (task.category === 'Device Inspection' || task.category === 'Vendor-line Inspection') {
     return ['QC Manager', 'Administration'].includes(currentUser.role);
-  }
-  if (task.category === 'Vendor-line Inspection') {
-    return (
-      ['QC Manager', 'Administration'].includes(currentUser.role) ||
-      isTaskAssigner(task, currentUser)
-    );
   }
   if (currentUser.role === 'Administration') return true;
 

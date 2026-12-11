@@ -116,15 +116,15 @@ export default function App() {
   const appFrameRef = useRef(null);
 
   const userId = user?.id || '';
-  const canViewUsers = Boolean(user?.permissions?.users?.view);
-  const canManageUsers = Boolean(user?.permissions?.users?.manage);
   const isAdministration = user?.role === 'Administration';
+  const canViewUsers = Boolean(isAdministration || user?.permissions?.users?.view);
+  const canManageUsers = Boolean(isAdministration || user?.permissions?.users?.manage);
   const isInspectorLimited = user?.role === 'QC Inspector';
   const isQcEngineerLimited = user?.role === 'QC Engineer';
   const isVendorEngineerLimited = user?.role === 'QC Engineer Vendor Line';
   const canManageAutomation = ['Administration', 'QC Manager'].includes(user?.role);
   const canManageRbac = Boolean(
-    user?.permissions?.rbac?.manage || user?.permissions?.rbac?.view
+    isAdministration || user?.permissions?.rbac?.manage || user?.permissions?.rbac?.view
   );
   const canCreateTasks = Boolean(user?.permissions?.tasks?.create);
   const isComplaintsOnly =
@@ -165,9 +165,10 @@ export default function App() {
   useEffect(() => subscribeToast(pushToast), [pushToast]);
 
   const resolveLandingRoute = useCallback((authedUser) => {
-    const canViewUsersRole = Boolean(authedUser?.permissions?.users?.view);
+    const isAdminRole = authedUser?.role === 'Administration';
+    const canViewUsersRole = Boolean(isAdminRole || authedUser?.permissions?.users?.view);
     const canRbacRole = Boolean(
-      authedUser?.permissions?.rbac?.manage || authedUser?.permissions?.rbac?.view
+      isAdminRole || authedUser?.permissions?.rbac?.manage || authedUser?.permissions?.rbac?.view
     );
     const canApproveRole = Boolean(
       authedUser?.permissions?.approvals?.approve ??
@@ -606,7 +607,8 @@ export default function App() {
           (isVendorEngineerLimited &&
             !allowedVendorEngineerSections.includes(nextState.section) &&
             !['not-found', 'unauthorized'].includes(nextState.section)) ||
-          (!canManageUsers && (nextState.section === 'users' || nextState.section === 'rbac')) ||
+          (!canViewUsers && nextState.section === 'users') ||
+          (!canManageRbac && nextState.section === 'rbac') ||
           (!isAdministration &&
           (nextState.section === 'db-flush' || nextState.section === 'ai-integrations')) ||
           (!canManageAutomation && nextState.section === 'automation')
@@ -1059,59 +1061,6 @@ export default function App() {
       (user?.permissions?.traceability?.view ?? canApprove)
   );
   const currentUserEmail = String(user?.email || '').trim().toLowerCase();
-  const ncrReviewCount = ncrs.filter((item) =>
-    ['Review', 'Pending Approval'].includes(item.status)
-  ).length;
-  const drnCount = ncrs.filter(
-    (item) => Boolean(item.drnNumber) || item.status === 'DRN Issued'
-  ).length;
-  const drnPendingCount = ncrs.filter(
-    (item) => (Boolean(item.drnNumber) || item.status === 'DRN Issued') && !item.grnClosed
-  ).length;
-  const isInspectionRecord = (item) =>
-    Boolean(item.iirNumber) ||
-    Boolean(
-      item.iirReport &&
-      (item.iirReport.sampledQty > 0 || item.iirReport.checks?.length > 0)
-    );
-  const iirCount = tasks.filter(
-    (item) => item.category === 'Inward Inspection' && isInspectionRecord(item)
-  ).length;
-  const iirPendingCount = tasks.filter(
-    (item) =>
-      item.category === 'Inward Inspection' &&
-      isInspectionRecord(item) &&
-      item.status !== 'Complete'
-  ).length;
-  const firCount = tasks.filter(
-    (item) => item.category === 'Device Inspection' && isInspectionRecord(item)
-  ).length;
-  const firPendingCount = tasks.filter(
-    (item) =>
-      item.category === 'Device Inspection' &&
-      isInspectionRecord(item) &&
-      item.status !== 'Complete'
-  ).length;
-  const virCount = tasks.filter(
-    (item) => item.category === 'Vendor-line Inspection' && isInspectionRecord(item)
-  ).length;
-  const virPendingCount = tasks.filter(
-    (item) =>
-      item.category === 'Vendor-line Inspection' &&
-      isInspectionRecord(item) &&
-      item.status !== 'Complete'
-  ).length;
-  const totalInspectionCount = iirCount + firCount + virCount;
-  const grnCount = tasks.filter(isOrderOrGrnRegisterTask).length;
-  const grnPendingCount = tasks.filter(
-    (item) => isOrderOrGrnRegisterTask(item) && !item.iirReport?.grnClosed
-  ).length;
-  const dispatchCount = tasks.reduce((sum, item) => {
-    if (item?.category !== 'Vendor-line Inspection') return sum;
-    const parts = Array.isArray(item?.iirReport?.virParts) ? item.iirReport.virParts : [];
-    return sum + parts.filter((part) => part?.approvedForDispatch).length;
-  }, 0);
-  const pendingTasksCount = tasks.filter((item) => item.status !== 'Complete').length;
   const isInspectorRole = ['QC Inspector', 'Tester'].includes(user?.role);
   const inspectorScopedTasks = isInspectorLimited
     ? tasks.filter((t) => isTaskAssignee(t, user))
@@ -1126,26 +1075,62 @@ export default function App() {
       : isQcEngineerLimited
         ? ncrs.filter((n) => !n.category || ['Inward Inspection', 'Device Inspection'].includes(n.category))
         : ncrs;
-  const scopedIirCount = inspectorScopedTasks.filter(
+
+  const ncrReviewCount = roleScopedNcrs.filter((item) =>
+    ['Review', 'Pending Approval'].includes(item.status)
+  ).length;
+  const drnCount = roleScopedNcrs.filter(
+    (item) => Boolean(item.drnNumber) || item.status === 'DRN Issued'
+  ).length;
+  const drnPendingCount = roleScopedNcrs.filter(
+    (item) => (Boolean(item.drnNumber) || item.status === 'DRN Issued') && !item.grnClosed
+  ).length;
+  const isInspectionRecord = (item) =>
+    Boolean(item.iirNumber) ||
+    Boolean(
+      item.iirReport &&
+      (item.iirReport.sampledQty > 0 || item.iirReport.checks?.length > 0)
+    );
+  const iirCount = inspectorScopedTasks.filter(
     (item) => item.category === 'Inward Inspection' && isInspectionRecord(item)
   ).length;
-  const scopedIirPendingCount = inspectorScopedTasks.filter(
+  const iirPendingCount = inspectorScopedTasks.filter(
     (item) =>
       item.category === 'Inward Inspection' &&
       isInspectionRecord(item) &&
       item.status !== 'Complete'
   ).length;
-  const scopedFirCount = inspectorScopedTasks.filter(
+  const firCount = inspectorScopedTasks.filter(
     (item) => item.category === 'Device Inspection' && isInspectionRecord(item)
   ).length;
-  const scopedFirPendingCount = inspectorScopedTasks.filter(
+  const firPendingCount = inspectorScopedTasks.filter(
     (item) =>
       item.category === 'Device Inspection' &&
       isInspectionRecord(item) &&
       item.status !== 'Complete'
   ).length;
+  const virCount = inspectorScopedTasks.filter(
+    (item) => item.category === 'Vendor-line Inspection' && isInspectionRecord(item)
+  ).length;
+  const virPendingCount = inspectorScopedTasks.filter(
+    (item) =>
+      item.category === 'Vendor-line Inspection' &&
+      isInspectionRecord(item) &&
+      item.status !== 'Complete'
+  ).length;
+  const totalInspectionCount = iirCount + firCount + virCount;
+  const grnCount = inspectorScopedTasks.filter(isOrderOrGrnRegisterTask).length;
+  const grnPendingCount = inspectorScopedTasks.filter(
+    (item) => isOrderOrGrnRegisterTask(item) && !item.iirReport?.grnClosed
+  ).length;
+  const dispatchCount = inspectorScopedTasks.reduce((sum, item) => {
+    if (item?.category !== 'Vendor-line Inspection') return sum;
+    const parts = Array.isArray(item?.iirReport?.virParts) ? item.iirReport.virParts : [];
+    return sum + parts.filter((part) => part?.approvedForDispatch).length;
+  }, 0);
+  const pendingTasksCount = inspectorScopedTasks.filter((item) => item.status !== 'Complete').length;
   const pendingAssignedForInspectorCount = isInspectorRole
-    ? tasks.filter(
+    ? inspectorScopedTasks.filter(
       (item) =>
         ['To Do', 'In Progress'].includes(item.status) && isTaskAssignee(item, user)
     ).length
@@ -1153,14 +1138,9 @@ export default function App() {
   const sidebarTasksCount = isInspectorRole
     ? pendingAssignedForInspectorCount
     : pendingTasksCount;
-  const taskApprovalsPendingCount = tasks.filter(
-    (item) =>
-      Boolean(item.requiresTaskApproval) ||
-      Boolean(!item.iirNumber && !item.iirReport && item.status === 'Review')
-  ).length;
-  const ncrByTaskIdMap = new Map(ncrs.filter((n) => n.taskId).map((n) => [n.taskId, n]));
+  const ncrByTaskIdMap = new Map(roleScopedNcrs.filter((n) => n.taskId).map((n) => [n.taskId, n]));
   const iirToGrnPending = canApprove
-    ? tasks.filter((item) => {
+    ? inspectorScopedTasks.filter((item) => {
       if (!item.iirNumber && !item.iirReport) return false;
       if (item.iirReport?.grnClosed) return false;
       if (item.status !== 'Complete') return false;
@@ -1173,7 +1153,7 @@ export default function App() {
       return !hasOpenNcr;
     }).length
     : 0;
-  const iirApprovalsPending = tasks.filter(
+  const iirApprovalsPending = inspectorScopedTasks.filter(
     (item) =>
       Boolean(item.iirNumber || item.iirReport) &&
       item.status === 'Review' &&
@@ -1182,7 +1162,7 @@ export default function App() {
   const hasAssignedIirApprovals = iirApprovalsPending > 0;
   const canOpenApprovals =
     isQcEngineerLimited || isVendorEngineerLimited || canApprove || hasAssignedIirApprovals;
-  const openGrnNcrs = canApprove ? ncrs.filter((item) => !item.grnClosed).length : 0;
+  const openGrnNcrs = canApprove ? roleScopedNcrs.filter((item) => !item.grnClosed).length : 0;
   const pendingDirApprovalsCount = canApprove
     ? dirs.filter(
       (d) => d.status === 'Pending Approval' || d.editRequest?.status === 'Pending'
@@ -1405,8 +1385,8 @@ export default function App() {
           activeSection={navActiveSection}
           ncrReviewCount={ncrReviewCount}
           drnCount={drnCount}
-          iirCount={isInspectorLimited ? scopedIirCount : iirCount}
-          firCount={isInspectorLimited ? scopedFirCount : firCount}
+          iirCount={iirCount}
+          firCount={firCount}
           virCount={virCount}
           grnCount={grnCount}
           dispatchCount={dispatchCount}
@@ -1440,8 +1420,8 @@ export default function App() {
             highlightPendingTasks={isInspectorRole && pendingAssignedForInspectorCount > 0}
             ncrReviewCount={ncrReviewCount}
             drnCount={drnPendingCount}
-            iirCount={isInspectorLimited ? scopedIirPendingCount : iirPendingCount}
-            firCount={isInspectorLimited ? scopedFirPendingCount : firPendingCount}
+            iirCount={iirPendingCount}
+            firCount={firPendingCount}
             virCount={virPendingCount}
             grnCount={grnPendingCount}
             dispatchCount={dispatchCount}
@@ -1888,7 +1868,17 @@ export default function App() {
               <div key="dispatches" className="section-transition">
                 <DispatchRegisterPanel
                   tasks={inspectorScopedTasks}
+                  currentUser={currentUser}
                   loading={loading}
+                  onApproveDispatchStatus={(taskId, partKey, body) =>
+                    runMutation(
+                      () => qmsApi.approveVirPartDispatchStatus(taskId, partKey, body),
+                      () => ({
+                        title: 'Dispatch Status Approved',
+                        message: 'Part dispatch update has been recorded and approved.',
+                      })
+                    )
+                  }
                   onOpenIir={(taskItem) =>
                     syncRouteState({
                       section: 'task-iir',

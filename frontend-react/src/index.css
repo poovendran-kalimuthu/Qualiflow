@@ -5123,6 +5123,15 @@ body:has(.modal-backdrop) .sidebar-nav {
   --param-cols: 28px minmax(150px, 1.35fr) minmax(95px, 0.9fr) minmax(70px, 0.62fr) minmax(70px, 0.62fr) minmax(135px, 1.15fr) minmax(74px, 0.65fr) 68px 132px;
 }
 
+.iir-param-table.is-vendor-vir {
+  overflow-x: auto;
+  --param-cols: 26px minmax(135px, 1.2fr) minmax(85px, 0.8fr) minmax(60px, 0.52fr) minmax(60px, 0.52fr) minmax(120px, 1fr) minmax(68px, 0.6fr) 60px minmax(120px, 1fr) 152px;
+}
+
+.iir-param-table.is-vendor-vir.is-readonly {
+  --param-cols: 26px minmax(135px, 1.2fr) minmax(85px, 0.8fr) minmax(60px, 0.52fr) minmax(60px, 0.52fr) minmax(120px, 1fr) minmax(68px, 0.6fr) 60px minmax(120px, 1fr) 124px;
+}
+
 .iir-param-table.is-checkpoints {
   --param-cols: 28px minmax(180px, 1.45fr) minmax(88px, 0.7fr) minmax(105px, 0.85fr) minmax(88px, 0.7fr) minmax(88px, 0.7fr) minmax(150px, 1.25fr) 112px;
 }
@@ -7250,6 +7259,7 @@ body:has(.modal-backdrop) .sidebar-nav {
 
   .iir-param-table-row,
   .iir-param-table.is-mechanical .iir-param-table-row,
+  .iir-param-table.is-vendor-vir .iir-param-table-row,
   .iir-param-table.is-checkpoints .iir-param-table-row,
   .iir-param-table.is-device-fir .iir-param-table-row {
     grid-template-columns: 1fr;

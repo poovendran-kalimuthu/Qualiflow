@@ -157,10 +157,11 @@ function isTaskAcceptedByUser(task, user) {
 
 function canApproveSubmittedIir(task, user) {
   if (!task || !user) return false;
-  if (task.category === 'Device Inspection') {
-    return ['QC Manager', 'Administration'].includes(user.role);
+  const userRole = resolveUserRole(user.email, user.role);
+  if (task.category === 'Device Inspection' || task.category === 'Vendor-line Inspection') {
+    return ['QC Manager', 'Administration'].includes(userRole);
   }
-  if (user.role === 'Administration') return true;
+  if (userRole === 'Administration') return true;
 
   const canApproveRole =
     Boolean(user.permissions?.approvals?.approve) ||
@@ -186,6 +187,9 @@ function buildTaskAccessDeniedError(task, actionLabel = 'work on this task') {
   if (task?.status === 'Review') {
     if (task.category === 'Device Inspection') {
       return `Access denied: Device Inspection FIR review and approval is restricted to QC Manager only.`;
+    }
+    if (task.category === 'Vendor-line Inspection') {
+      return `Access denied: Vendor-line Inspection VIR review and approval is restricted to QC Manager only.`;
     }
     const approverLabel =
       (['QC Inspector', 'Tester'].includes(task.assignedByRole)
@@ -832,6 +836,18 @@ export async function createTask(req, res, next) {
     if (!TASK_CATEGORIES.includes(category)) {
       return res.status(400).json({
         error: `Task category must be one of: ${TASK_CATEGORIES.join(', ')}.`,
+      });
+    }
+
+    const reqRole = resolveUserRole(req.user?.email, req.user?.role);
+    if (reqRole === 'QC Engineer Vendor Line' && category !== 'Vendor-line Inspection') {
+      return res.status(403).json({
+        error: 'Access denied: QC Engineer Vendor Line can only create Vendor-line Inspection tasks.',
+      });
+    }
+    if (reqRole === 'QC Engineer' && category === 'Vendor-line Inspection') {
+      return res.status(403).json({
+        error: 'Access denied: QC Engineer can only create Inward Inspection and Device Inspection tasks.',
       });
     }
 
@@ -1908,15 +1924,21 @@ export async function submitTaskIir(req, res, next) {
       isVendorVir && Array.isArray(sourceReport.virParts) ? sourceReport.virParts : [];
     const virParts = rawVirParts
       .map((p, idx) => {
+        const pReceived = Math.max(0, Number(p?.receivedQty || 0) || 0);
         const pSampled = Math.max(0, Number(p?.sampledQty || 0) || 0);
         const pAccepted = Math.max(0, Number(p?.acceptedQty || 0) || 0);
-        const pRejected = Math.max(0, pSampled - pAccepted);
+        const pRejected = pReceived > 0 ? Math.max(0, pReceived - pAccepted) : Math.max(0, pSampled - pAccepted);
         const pDisp = VALID_IIR_DISPOSITIONS.includes(p?.disposition) ? p.disposition : '';
         const isDispatched = Boolean(p?.approvedForDispatch);
+        const isReturnedToVendor = !isDispatched && Boolean(p?.returnedToVendor);
         return {
           partKey: String(p?.partKey || `part-${idx + 1}`).trim(),
           partName: String(p?.partName || '').trim(),
           deviceName: String(p?.deviceName || '').trim(),
+          poNumber: String(p?.poNumber || '').trim(),
+          receivedQty: pReceived,
+          drawingNumber: String(p?.drawingNumber || '').trim(),
+          revNumber: String(p?.revNumber || '').trim(),
           sampledQty: pSampled,
           acceptedQty: pAccepted,
           rejectedQty: pRejected,
@@ -1926,9 +1948,32 @@ export async function submitTaskIir(req, res, next) {
           dispatchedAt: isDispatched ? p?.dispatchedAt || new Date() : null,
           dispatchedBy: isDispatched ? p?.dispatchedBy || actorEmailForParts : '',
           dispatchedByName: isDispatched ? p?.dispatchedByName || actorNameForParts : '',
+          returnedToVendor: isReturnedToVendor,
+          returnedToVendorAt: isReturnedToVendor ? p?.returnedToVendorAt || new Date() : null,
+          returnedToVendorBy: isReturnedToVendor
+            ? p?.returnedToVendorBy || actorEmailForParts
+            : '',
+          returnedToVendorByName: isReturnedToVendor
+            ? p?.returnedToVendorByName || actorNameForParts
+            : '',
+          dispatchApproved: isDispatched ? Boolean(p?.dispatchApproved) : false,
+          dispatchUpdatedAt: isDispatched && p?.dispatchApproved ? p?.dispatchUpdatedAt || null : null,
+          dispatchUpdatedBy: isDispatched && p?.dispatchApproved ? String(p?.dispatchUpdatedBy || '').trim() : '',
+          dispatchUpdatedByName:
+            isDispatched && p?.dispatchApproved ? String(p?.dispatchUpdatedByName || '').trim() : '',
+          dispatchNotes: isDispatched ? String(p?.dispatchNotes || '').trim() : '',
         };
       })
-      .filter((p) => p.partName || p.deviceName || targetAction === 'draft');
+      .filter(
+        (p) =>
+          p.partName ||
+          p.deviceName ||
+          p.poNumber ||
+          p.drawingNumber ||
+          p.revNumber ||
+          p.receivedQty > 0 ||
+          targetAction === 'draft'
+      );
     const virPartMap = new Map(virParts.map((p) => [p.partKey, p]));
 
     const rawChecks = Array.isArray(sourceReport.checks) ? sourceReport.checks : [];
@@ -2201,14 +2246,39 @@ export async function submitTaskIir(req, res, next) {
                 error: `Enter Part Name and Device Name for ${tag}.`,
               });
             }
+            if (!part.poNumber) {
+              return res.status(400).json({
+                error: `Enter PO Number for "${tag}".`,
+              });
+            }
+            if (!Number.isFinite(part.receivedQty) || part.receivedQty <= 0) {
+              return res.status(400).json({
+                error: `Enter Received Qty (> 0) for "${tag}".`,
+              });
+            }
+            if (!part.drawingNumber) {
+              return res.status(400).json({
+                error: `Enter Drawing Number for "${tag}".`,
+              });
+            }
+            if (!part.revNumber) {
+              return res.status(400).json({
+                error: `Enter Rev Number for "${tag}".`,
+              });
+            }
             if (!Number.isFinite(part.sampledQty) || part.sampledQty <= 0) {
               return res.status(400).json({
                 error: `Enter Sampled Qty (> 0) in Partwise Summary for "${tag}".`,
               });
             }
-            if (part.acceptedQty < 0 || part.acceptedQty > part.sampledQty) {
+            if (part.sampledQty > part.receivedQty) {
               return res.status(400).json({
-                error: `Accepted Qty (${part.acceptedQty}) cannot exceed Sampled Qty (${part.sampledQty}) for "${tag}".`,
+                error: `Sampled Qty (${part.sampledQty}) cannot exceed Received Qty (${part.receivedQty}) for "${tag}".`,
+              });
+            }
+            if (part.acceptedQty < 0 || part.acceptedQty > part.receivedQty) {
+              return res.status(400).json({
+                error: `Accepted Qty (${part.acceptedQty}) cannot exceed Received Qty (${part.receivedQty}) for "${tag}".`,
               });
             }
             if (!part.disposition) {
@@ -2221,9 +2291,9 @@ export async function submitTaskIir(req, res, next) {
                 error: `Enter Rejection Reason for the ${part.rejectedQty} rejected quantity on "${tag}".`,
               });
             }
-            if (!part.approvedForDispatch) {
+            if (!part.approvedForDispatch && !part.returnedToVendor) {
               return res.status(400).json({
-                error: `Move "${tag}" to Approved for Dispatch before submitting VIR.`,
+                error: `Move "${tag}" to Approved for Dispatch or mark as Returned to Vendor before submitting VIR.`,
               });
             }
           }
@@ -2244,6 +2314,9 @@ export async function submitTaskIir(req, res, next) {
           if (isMechanical) {
             return !c.parameter || !c.specification || !c.instrument || !c.uom || !allSamplesFilled;
           }
+          if (isVendorVir) {
+            return !c.parameter || !c.instrument || !c.uom || !c.remarks || !allSamplesFilled;
+          }
           return !c.parameter || !allSamplesFilled;
         });
         if (invalidCheck) {
@@ -2251,7 +2324,9 @@ export async function submitTaskIir(req, res, next) {
           return res.status(400).json({
             error: isMechanical
               ? `For Mechanical IIR, fill Parameter, Required Specification, Instrument, UOM, and all ${expectedCount} sample reading(s).`
-              : `Fill Parameter name and all ${expectedCount} sample reading(s) for every parameter row.`,
+              : isVendorVir
+                ? `For Vendor-line Inspection, fill Check Parameter, Instrument, UOM, Remarks, and all ${expectedCount} sample reading(s).`
+                : `Fill Parameter name and all ${expectedCount} sample reading(s) for every parameter row.`,
           });
         }
       }
@@ -2528,6 +2603,72 @@ export async function submitTaskIir(req, res, next) {
           }
         : {}),
     });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function approveVirPartDispatchStatus(req, res, next) {
+  try {
+    const existing = await Task.findById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Task not found.' });
+    }
+    if (existing.category !== 'Vendor-line Inspection') {
+      return res.status(400).json({
+        error: 'Dispatch status updates are only supported for Vendor-line Inspection (VIR) tasks.',
+      });
+    }
+
+    const reqRole = resolveUserRole(req.user?.email, req.user?.role);
+    const isAssignedEngineer = isTaskAssignee(existing, req.user);
+    const isManagerOrAdmin = ['QC Manager', 'Administration'].includes(reqRole);
+    if (!isAssignedEngineer && !isManagerOrAdmin) {
+      return res.status(403).json({
+        error: 'Access denied: only the assigned engineer or QC Manager can update and approve dispatch status.',
+      });
+    }
+
+    const targetKey = decodeURIComponent(String(req.params.partKey || '')).trim();
+    const virParts = Array.isArray(existing.iirReport?.virParts) ? existing.iirReport.virParts : [];
+    const targetPart = virParts.find((p) => String(p?.partKey || '').trim() === targetKey);
+    if (!targetPart) {
+      return res.status(404).json({ error: 'VIR part record not found.' });
+    }
+    if (!targetPart.approvedForDispatch) {
+      return res.status(400).json({
+        error: 'Part must be moved to Approved for Dispatch before updating dispatch status.',
+      });
+    }
+
+    const actorEmail = normalizeEmail(req.user?.email || '');
+    const actorName = String(req.user?.name || actorEmail).trim();
+    const dispatchNotes = String(req.body?.dispatchNotes || '').trim();
+
+    targetPart.dispatchApproved = true;
+    targetPart.dispatchUpdatedAt = new Date();
+    targetPart.dispatchUpdatedBy = actorEmail;
+    targetPart.dispatchUpdatedByName = actorName;
+    targetPart.dispatchNotes = dispatchNotes;
+
+    existing.activityLog = Array.isArray(existing.activityLog) ? existing.activityLog : [];
+    existing.activityLog.push({
+      action: 'Dispatch Status Approved',
+      by: actorName || actorEmail,
+      byRole: reqRole,
+      details: `${targetPart.partName || targetPart.partKey} dispatch status updated & approved${
+        dispatchNotes ? ` (${dispatchNotes})` : ''
+      }.`,
+    });
+
+    await existing.save();
+    publishQmsEvent({
+      scope: 'tasks',
+      action: 'vir_dispatch_approved',
+      entityId: existing._id,
+      actorEmail,
+    });
+    return res.json({ data: existing });
   } catch (error) {
     return next(error);
   }

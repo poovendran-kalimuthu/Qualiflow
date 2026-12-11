@@ -1,15 +1,18 @@
 import { useMemo, useRef, useState } from 'react';
-import { ClipboardCheck, Clock, FileDown, Search, Truck } from 'lucide-react';
+import { CheckCircle2, ClipboardCheck, Clock, FileDown, Search, Truck } from 'lucide-react';
+import Modal from './Modal.jsx';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
 import { TaskTimelineModal } from './TaskTimelineOverview.jsx';
 import { downloadIirPdfReport } from '../utils/iirPdfReport.js';
+import { confirmAction } from '../utils/confirmBus.js';
+import { isTaskAssignee } from '../utils/taskAccess.js';
 import {
   AnimatedNumber,
   useFlipListAnimation,
   useSlidingTabIndicator,
 } from '../utils/animations.js';
 
-const DISPATCH_FILTERS = ['All', 'Closed VIR', 'Pending VIR Approval'];
+const DISPATCH_FILTERS = ['All', 'Pending for Dispatch Status Update', 'Dispatch Approved'];
 
 function getInitials(name = 'Q') {
   return String(name || 'Q')
@@ -34,17 +37,22 @@ function formatShortDate(value) {
 }
 
 function getDispatchBucket(entry) {
-  return entry.task?.status === 'Complete' ? 'Closed VIR' : 'Pending VIR Approval';
+  return entry.dispatchApproved ? 'Dispatch Approved' : 'Pending for Dispatch Status Update';
 }
 
 export default function DispatchRegisterPanel({
   tasks = [],
+  currentUser = null,
   loading = false,
+  onApproveDispatchStatus,
   onOpenIir,
 }) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [timelineTaskId, setTimelineTaskId] = useState('');
+  const [dispatchModalEntry, setDispatchModalEntry] = useState(null);
+  const [dispatchNotesInput, setDispatchNotesInput] = useState('');
+  const [submittingDispatch, setSubmittingDispatch] = useState(false);
   const filterTabsRef = useRef(null);
   const cardsGridRef = useRef(null);
 
@@ -55,6 +63,7 @@ export default function DispatchRegisterPanel({
       const parts = Array.isArray(task?.iirReport?.virParts) ? task.iirReport.virParts : [];
       parts.forEach((part, idx) => {
         if (!part?.approvedForDispatch) return;
+        const received = Number(part.receivedQty || 0);
         const sampled = Number(part.sampledQty || 0);
         const accepted = Number(part.acceptedQty || 0);
         const rejected = Number(part.rejectedQty ?? Math.max(0, sampled - accepted));
@@ -65,6 +74,10 @@ export default function DispatchRegisterPanel({
           part,
           partName: part.partName || `Part #${idx + 1}`,
           deviceName: part.deviceName || '',
+          poNumber: part.poNumber || '',
+          drawingNumber: part.drawingNumber || '',
+          revNumber: part.revNumber || '',
+          received,
           vendorName: task.details?.vendorName || task.details?.supplierName || 'Vendor / Line',
           virNumber: task.iirNumber || task.taskCode || 'VIR',
           sampled,
@@ -78,6 +91,10 @@ export default function DispatchRegisterPanel({
             task.assignee?.name ||
             task.iirReport?.inspectorName ||
             'QC Inspector',
+          dispatchApproved: Boolean(part.dispatchApproved),
+          dispatchUpdatedAt: part.dispatchUpdatedAt || null,
+          dispatchUpdatedByName: part.dispatchUpdatedByName || '',
+          dispatchNotes: part.dispatchNotes || '',
         });
       });
     }
@@ -96,6 +113,9 @@ export default function DispatchRegisterPanel({
       const haystack = [
         entry.partName,
         entry.deviceName,
+        entry.poNumber,
+        entry.drawingNumber,
+        entry.revNumber,
         entry.vendorName,
         entry.virNumber,
         entry.task.taskCode,
@@ -103,6 +123,8 @@ export default function DispatchRegisterPanel({
         entry.disposition,
         entry.rejectionReason,
         entry.dispatchedByName,
+        entry.dispatchNotes,
+        entry.dispatchUpdatedByName,
       ]
         .filter(Boolean)
         .join(' ')
@@ -113,10 +135,13 @@ export default function DispatchRegisterPanel({
 
   const stats = useMemo(() => {
     const totalParts = dispatchEntries.length;
-    const closedVirCount = dispatchEntries.filter(
-      (item) => getDispatchBucket(item) === 'Closed VIR'
+    const pendingCount = dispatchEntries.filter(
+      (item) => getDispatchBucket(item) === 'Pending for Dispatch Status Update'
     ).length;
-    return { totalParts, closedVirCount };
+    const approvedCount = dispatchEntries.filter(
+      (item) => getDispatchBucket(item) === 'Dispatch Approved'
+    ).length;
+    return { totalParts, pendingCount, approvedCount };
   }, [dispatchEntries]);
 
   const timelineTask = useMemo(
@@ -169,9 +194,15 @@ export default function DispatchRegisterPanel({
           </strong>
         </div>
         <div className="iir-summary-card">
-          <span>Closed VIR</span>
+          <span>Pending Status Update</span>
           <strong>
-            <AnimatedNumber value={stats.closedVirCount} />
+            <AnimatedNumber value={stats.pendingCount} />
+          </strong>
+        </div>
+        <div className="iir-summary-card is-pass">
+          <span>Dispatch Approved</span>
+          <strong>
+            <AnimatedNumber value={stats.approvedCount} />
           </strong>
         </div>
       </div>
@@ -229,7 +260,12 @@ export default function DispatchRegisterPanel({
           {filteredEntries.map((entry) => {
             const { task } = entry;
             const bucket = getDispatchBucket(entry);
-            const virClosed = bucket === 'Closed VIR';
+            const isDispatchApproved = bucket === 'Dispatch Approved';
+            const canApproveDispatch =
+              !isDispatchApproved &&
+              Boolean(onApproveDispatchStatus) &&
+              (isTaskAssignee(task, currentUser) ||
+                ['QC Manager', 'Administration'].includes(currentUser?.role));
 
             return (
               <article
@@ -247,7 +283,7 @@ export default function DispatchRegisterPanel({
                     <span className="tm-iir-badge">{entry.virNumber}</span>
                     {task.taskCode && <span className="kb-code-pill">{task.taskCode}</span>}
                   </div>
-                  <span className={`kb-status-pill ${virClosed ? 'is-complete' : 'is-review'}`}>
+                  <span className={`kb-status-pill ${isDispatchApproved ? 'is-complete' : 'is-review'}`}>
                     {bucket}
                   </span>
                 </div>
@@ -266,6 +302,27 @@ export default function DispatchRegisterPanel({
                       <span className="kb-detail-label">Vendor / Line</span>
                       <span className="kb-detail-value">{entry.vendorName}</span>
                     </div>
+                    {entry.poNumber && (
+                      <div className="kb-detail-item">
+                        <span className="kb-detail-label">PO Number</span>
+                        <span className="kb-detail-value">{entry.poNumber}</span>
+                      </div>
+                    )}
+                    {(entry.drawingNumber || entry.revNumber) && (
+                      <div className="kb-detail-item">
+                        <span className="kb-detail-label">Drawing / Rev</span>
+                        <span className="kb-detail-value">
+                          {entry.drawingNumber || '—'}
+                          {entry.revNumber ? ` (${entry.revNumber})` : ''}
+                        </span>
+                      </div>
+                    )}
+                    {entry.received > 0 && (
+                      <div className="kb-detail-item">
+                        <span className="kb-detail-label">Received Qty</span>
+                        <span className="kb-detail-value">{entry.received} pcs</span>
+                      </div>
+                    )}
                     <div className="kb-detail-item">
                       <span className="kb-detail-label">Dispatched / Accepted</span>
                       <span className="kb-detail-value">
@@ -287,6 +344,15 @@ export default function DispatchRegisterPanel({
                         <span className="kb-detail-value">{entry.rejectionReason}</span>
                       </div>
                     )}
+                    {isDispatchApproved && (
+                      <div className="kb-detail-item">
+                        <span className="kb-detail-label">Dispatch Update</span>
+                        <span className="kb-detail-value">
+                          {entry.dispatchNotes || 'Approved'}
+                          {entry.dispatchUpdatedByName ? ` · by ${entry.dispatchUpdatedByName}` : ''}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -300,6 +366,21 @@ export default function DispatchRegisterPanel({
                     </div>
 
                     <div className="kb-footer-right">
+                      {canApproveDispatch && (
+                        <button
+                          type="button"
+                          className="kb-advance-btn is-complete"
+                          title="Update dispatch details and approve dispatch status"
+                          onClick={() => {
+                            setDispatchModalEntry(entry);
+                            setDispatchNotesInput('');
+                          }}
+                        >
+                          <CheckCircle2 size={12} strokeWidth={1.9} aria-hidden="true" />
+                          <span>Update &amp; Approve Dispatch</span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         className="kb-advance-btn"
@@ -348,6 +429,80 @@ export default function DispatchRegisterPanel({
         onClose={() => setTimelineTaskId('')}
         onOpenIir={onOpenIir}
       />
+
+      {dispatchModalEntry && (
+        <Modal
+          isOpen
+          onClose={() => {
+            if (!submittingDispatch) setDispatchModalEntry(null);
+          }}
+          title="Update & Approve Dispatch Status"
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!onApproveDispatchStatus || submittingDispatch) return;
+              const confirmed = await confirmAction({
+                title: 'Approve Dispatch Status',
+                message: `Confirm dispatch update and approve "${dispatchModalEntry.partName}" (${dispatchModalEntry.virNumber})?`,
+                confirmLabel: 'Approve Dispatch',
+                tone: 'primary',
+              });
+              if (!confirmed) return;
+              setSubmittingDispatch(true);
+              try {
+                await onApproveDispatchStatus(
+                  dispatchModalEntry.task._id,
+                  dispatchModalEntry.part.partKey,
+                  { dispatchNotes: dispatchNotesInput.trim() }
+                );
+                setDispatchModalEntry(null);
+                setDispatchNotesInput('');
+              } finally {
+                setSubmittingDispatch(false);
+              }
+            }}
+            style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+          >
+            <p style={{ margin: 0, fontSize: '0.88rem', color: '#475569' }}>
+              Part: <strong>{dispatchModalEntry.partName}</strong>
+              {dispatchModalEntry.deviceName ? ` (${dispatchModalEntry.deviceName})` : ''} ·{' '}
+              <strong>{dispatchModalEntry.virNumber}</strong>
+            </p>
+            <div className="iir-cell-field">
+              <label htmlFor="dispatch-update-notes">
+                Dispatch Update Details (DC / Courier / Vehicle / Notes)
+              </label>
+              <textarea
+                id="dispatch-update-notes"
+                rows={3}
+                disabled={submittingDispatch}
+                placeholder="e.g. Dispatched via BlueDart AWB #123456, DC-089"
+                value={dispatchNotesInput}
+                onChange={(e) => setDispatchNotesInput(e.target.value)}
+              />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={submittingDispatch}
+                onClick={() => setDispatchModalEntry(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="btn btn-primary tm-btn-icon"
+                disabled={submittingDispatch}
+              >
+                <CheckCircle2 size={14} strokeWidth={1.9} aria-hidden="true" />
+                <span>{submittingDispatch ? 'Approving...' : 'Approve Dispatch Status'}</span>
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </section>
   );
 }

@@ -183,7 +183,7 @@ export default function Navbar({
     ) || user?.permissions?.tasks?.create
   );
   const canManageRbac = Boolean(
-    user?.permissions?.rbac?.manage || user?.permissions?.rbac?.view
+    isAdministration || user?.permissions?.rbac?.manage || user?.permissions?.rbac?.view
   );
   const canApprove = Boolean(
     user?.permissions?.approvals?.approve ??
@@ -218,7 +218,7 @@ export default function Navbar({
     };
   }, []);
 
-  const taskCards = [
+  const allTaskCards = [
     {
       id: 'inward',
       icon: 'tasks',
@@ -244,6 +244,14 @@ export default function Navbar({
       action: () => onSelectTaskCategory('Vendor-line Inspection'),
     },
   ];
+
+  const taskCards = allTaskCards.filter((card) =>
+    isVendorEngineerLimited
+      ? card.id === 'vendor'
+      : isQcEngineerLimited
+        ? ['inward', 'device'].includes(card.id)
+        : true
+  );
 
   const workspaceCards = [
     ...(canViewUsers

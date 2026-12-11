@@ -868,8 +868,23 @@ export default function TasksPanel({
 
   const extraTeamCount = Math.max(0, users.length - teamAvatars.length);
 
+  const allowedTaskCategories = useMemo(() => {
+    if (currentUser?.role === 'QC Engineer Vendor Line') {
+      return TASK_CATEGORIES.filter((c) => c.id === 'Vendor-line Inspection');
+    }
+    if (currentUser?.role === 'QC Engineer') {
+      return TASK_CATEGORIES.filter((c) =>
+        ['Inward Inspection', 'Device Inspection'].includes(c.id)
+      );
+    }
+    return TASK_CATEGORIES;
+  }, [currentUser?.role]);
+
   function openCreateModal(categoryId = selectedCategory || 'Inward Inspection') {
-    const resolvedCategory = categoryId || 'Inward Inspection';
+    const requested = categoryId || 'Inward Inspection';
+    const resolvedCategory = allowedTaskCategories.some((c) => c.id === requested)
+      ? requested
+      : allowedTaskCategories[0]?.id || 'Inward Inspection';
     const defaultSub = getDefaultSubCategory(resolvedCategory);
     setEditingTask(null);
     setSelectedCategory(resolvedCategory);
@@ -878,7 +893,11 @@ export default function TasksPanel({
     setSplitEnabled(false);
     setSplitRows(createEmptySplitRows());
     setModalError('');
-    setModalStep('confirm');
+    setModalStep(
+      allowedTaskCategories.length === 1 && resolvedCategory === 'Vendor-line Inspection'
+        ? 'form'
+        : 'confirm'
+    );
     setModalOpen(true);
   }
 
@@ -2022,7 +2041,7 @@ export default function TasksPanel({
               </p>
 
               <div className="tm-confirm-list" role="radiogroup" aria-label="Select task category">
-                {TASK_CATEGORIES.map((cat) => {
+                {allowedTaskCategories.map((cat) => {
                   const isSelected = selectedCategory === cat.id;
                   const CatIcon = CATEGORY_ICON_MAP[cat.id] || PackageCheck;
                   return (

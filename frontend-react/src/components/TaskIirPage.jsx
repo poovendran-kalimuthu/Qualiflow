@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import CustomSelect, { focusAdjacentField } from './CustomSelect.jsx';
+import { qmsApi } from '../api/client.js';
 import Modal from './Modal.jsx';
 import BarcodeScannerModal, { normalizeScannedProductId } from './BarcodeScannerModal.jsx';
 import { IirSkeletonSheet } from './SkeletonLoaders.jsx';
@@ -282,7 +283,8 @@ function getFirstMissingParamField(
   idx,
   isMechanical,
   isCheckpointsMode = false,
-  isDeviceFir = false
+  isDeviceFir = false,
+  isVendorVir = false
 ) {
   if (isDeviceFir) {
     if (!String(row?.productId ?? row?.parameter ?? '').trim()) {
@@ -322,14 +324,17 @@ function getFirstMissingParamField(
   if (isMechanical && !String(row?.specification || '').trim()) {
     return { id: `check-spec-${idx}`, label: 'Required Specification' };
   }
-  if (isMechanical && !String(row?.instrument || '').trim()) {
+  if ((isMechanical || isVendorVir) && !String(row?.instrument || '').trim()) {
     return { id: `check-inst-${idx}`, label: 'Instrument' };
   }
-  if (isMechanical && !String(row?.uom || '').trim()) {
+  if ((isMechanical || isVendorVir) && !String(row?.uom || '').trim()) {
     return { id: `check-uom-${idx}`, label: 'UOM' };
   }
   if (!parsePositiveSampleCount(row?.sampleCount)) {
     return { id: `check-samples-${idx}`, label: 'No. of Samples' };
+  }
+  if (isVendorVir && !String(row?.remarks || '').trim()) {
+    return { id: `check-remarks-${idx}`, label: 'Remarks' };
   }
   return null;
 }
@@ -543,14 +548,19 @@ function getSavedVirParts(task, savedChecks = []) {
   const rawParts = Array.isArray(task?.iirReport?.virParts) ? task.iirReport.virParts : [];
   if (rawParts.length > 0) {
     return rawParts.map((p, idx) => {
+      const pRec = Number(p?.receivedQty || 0);
       const pSampled = Number(p?.sampledQty || 0);
       const pAccepted = Number(p?.acceptedQty ?? 0);
-      const hasSampled = pSampled > 0 || pAccepted > 0;
-      const pRej = Math.max(0, pSampled - pAccepted);
+      const hasSampled = pSampled > 0 || pAccepted > 0 || pRec > 0;
+      const pRej = pRec > 0 ? Math.max(0, pRec - pAccepted) : Math.max(0, pSampled - pAccepted);
       return {
         partKey: String(p?.partKey || `part-${idx + 1}`).trim(),
         partName: String(p?.partName || '').trim(),
         deviceName: String(p?.deviceName || '').trim(),
+        poNumber: String(p?.poNumber || '').trim(),
+        receivedQty: Number(p?.receivedQty || 0) > 0 ? String(Number(p.receivedQty)) : '',
+        drawingNumber: String(p?.drawingNumber || '').trim(),
+        revNumber: String(p?.revNumber || '').trim(),
         sampledQty: pSampled > 0 ? String(pSampled) : '',
         acceptedQty: hasSampled ? String(Math.max(0, pAccepted)) : '',
         rejectedQty: String(pRej),
@@ -558,6 +568,13 @@ function getSavedVirParts(task, savedChecks = []) {
         rejectionReason: String(p?.rejectionReason || '').trim(),
         approvedForDispatch: Boolean(p?.approvedForDispatch),
         dispatchedAt: p?.dispatchedAt || null,
+        returnedToVendor: Boolean(p?.returnedToVendor),
+        returnedToVendorAt: p?.returnedToVendorAt || null,
+        dispatchApproved: Boolean(p?.dispatchApproved),
+        dispatchUpdatedAt: p?.dispatchUpdatedAt || null,
+        dispatchUpdatedBy: String(p?.dispatchUpdatedBy || '').trim(),
+        dispatchUpdatedByName: String(p?.dispatchUpdatedByName || '').trim(),
+        dispatchNotes: String(p?.dispatchNotes || '').trim(),
       };
     });
   }
@@ -578,6 +595,10 @@ function getSavedVirParts(task, savedChecks = []) {
         partKey: c?.partKey ? key : dedupeKey,
         partName: pName,
         deviceName: dName,
+        poNumber: '',
+        receivedQty: '',
+        drawingNumber: '',
+        revNumber: '',
         sampledQty: '',
         acceptedQty: '',
         rejectedQty: '0',
@@ -585,6 +606,8 @@ function getSavedVirParts(task, savedChecks = []) {
         rejectionReason: '',
         approvedForDispatch: false,
         dispatchedAt: null,
+        returnedToVendor: false,
+        returnedToVendorAt: null,
       });
     }
   });
@@ -608,6 +631,35 @@ function getVirPartGateIssue(part, pIdx, checksList = [], defaultSampleCount = 1
       message: `Enter Device Name for "${partName}".`,
     };
   }
+  const poNumber = String(part.poNumber || '').trim();
+  if (!poNumber) {
+    return {
+      fieldId: `vir-part-po-${pIdx}`,
+      message: `Enter PO Number for "${partName}".`,
+    };
+  }
+  const rRaw = String(part.receivedQty ?? '').trim();
+  const rNum = Number(part.receivedQty);
+  if (!rRaw || !Number.isFinite(rNum) || rNum <= 0) {
+    return {
+      fieldId: `vir-part-received-${pIdx}`,
+      message: `Enter Received Qty (> 0) for "${partName}".`,
+    };
+  }
+  const drawingNumber = String(part.drawingNumber || '').trim();
+  if (!drawingNumber) {
+    return {
+      fieldId: `vir-part-drawing-${pIdx}`,
+      message: `Enter Drawing Number for "${partName}".`,
+    };
+  }
+  const revNumber = String(part.revNumber || '').trim();
+  if (!revNumber) {
+    return {
+      fieldId: `vir-part-rev-${pIdx}`,
+      message: `Enter Rev Number for "${partName}".`,
+    };
+  }
   const partEntries = checksList
     .map((row, idx) => ({ row, idx }))
     .filter(({ row }) => row.partKey === part.partKey);
@@ -618,7 +670,7 @@ function getVirPartGateIssue(part, pIdx, checksList = [], defaultSampleCount = 1
     };
   }
   for (const { row, idx } of partEntries) {
-    const missing = getFirstMissingParamField(row, idx, false);
+    const missing = getFirstMissingParamField(row, idx, false, false, false, true);
     if (missing) {
       return {
         fieldId: missing.id,
@@ -647,13 +699,19 @@ function getVirPartGateIssue(part, pIdx, checksList = [], defaultSampleCount = 1
       message: `Enter Sampled Qty (> 0) in Partwise Summary for "${partName}".`,
     };
   }
-  if (!aRaw || !Number.isFinite(aNum) || aNum < 0 || aNum > sNum) {
+  if (sNum > rNum) {
     return {
-      fieldId: `vir-part-accepted-${pIdx}`,
-      message: `Enter valid Accepted Qty (0–${sNum}) in Partwise Summary for "${partName}".`,
+      fieldId: `vir-part-sampled-${pIdx}`,
+      message: `Sampled Qty (${sNum}) cannot exceed Received Qty (${rNum}) for "${partName}".`,
     };
   }
-  const rejNum = Math.max(0, sNum - aNum);
+  if (!aRaw || !Number.isFinite(aNum) || aNum < 0 || aNum > rNum) {
+    return {
+      fieldId: `vir-part-accepted-${pIdx}`,
+      message: `Enter valid Accepted Qty (0–${rNum}) in Partwise Summary for "${partName}".`,
+    };
+  }
+  const rejNum = Math.max(0, rNum - aNum);
   if (!String(part.disposition || '').trim()) {
     return {
       fieldId: `vir-part-disposition-${pIdx}`,
@@ -666,10 +724,10 @@ function getVirPartGateIssue(part, pIdx, checksList = [], defaultSampleCount = 1
       message: `Enter Rejection Reason for the ${rejNum} rejected unit(s) on "${partName}".`,
     };
   }
-  if (requireDispatch && !part.approvedForDispatch) {
+  if (requireDispatch && !part.approvedForDispatch && !part.returnedToVendor) {
     return {
       fieldId: `vir-part-dispatch-btn-${pIdx}`,
-      message: `Move "${partName}" to Approved for Dispatch before adding another Part or submitting.`,
+      message: `Move "${partName}" to Approved for Dispatch or mark as Returned to Vendor before adding another Part or submitting.`,
     };
   }
   return null;
@@ -735,6 +793,7 @@ export default function TaskIirPage({
   const [devicePage, setDevicePage] = useState(1);
   const [rejections, setRejections] = useState([]);
   const [virParts, setVirParts] = useState([]);
+  const [dbMasterParts, setDbMasterParts] = useState([]);
   const [checks, setChecks] = useState([]);
   const [remarks, setRemarks] = useState('');
   const [managerReviewNotes, setManagerReviewNotes] = useState('');
@@ -990,6 +1049,41 @@ export default function TaskIirPage({
   const isSubAssemblyIir = task?.subCategory === 'Sub - Assembly QC';
   const isDeviceFir = task?.category === 'Device Inspection';
   const isVendorVir = task?.category === 'Vendor-line Inspection';
+
+  useEffect(() => {
+    if (!isVendorVir) return undefined;
+    let active = true;
+    qmsApi
+      .listMasterReferences()
+      .then((res) => {
+        if (!active || !res?.data) return;
+        setDbMasterParts(Array.isArray(res.data.parts) ? res.data.parts : []);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isVendorVir]);
+
+  const virPartNameSuggestions = useMemo(() => {
+    const seen = new Map();
+    const pushVal = (raw) => {
+      const clean = String(raw || '').trim();
+      if (!clean) return;
+      const lower = clean.toLowerCase();
+      if (!seen.has(lower)) seen.set(lower, clean);
+    };
+    dbMasterParts.forEach(pushVal);
+    tasks.forEach((t) => {
+      pushVal(t?.details?.partName);
+      pushVal(t?.details?.assemblyName);
+      if (Array.isArray(t?.iirReport?.virParts)) {
+        t.iirReport.virParts.forEach((p) => pushVal(p?.partName));
+      }
+    });
+    virParts.forEach((p) => pushVal(p?.partName));
+    return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
+  }, [dbMasterParts, tasks, virParts]);
   const isNcrEligible = !isDeviceFir && !isVendorVir;
   const reportDocCode = isDeviceFir
     ? 'FIR'
@@ -1169,7 +1263,16 @@ export default function TaskIirPage({
   const isMechanical = task?.subCategory === 'Mechanical components Inward';
   const isCheckpointsMode = CHECKPOINT_SUBCATEGORIES.includes(task?.subCategory);
 
-  const rawReceivedLot = Number(task?.details?.receivedQty || task?.details?.sampleQty || 0);
+  const virTotalReceivedQty = isVendorVir
+    ? virParts.reduce((sum, p) => {
+        const n = Number(p?.receivedQty || 0);
+        return Number.isFinite(n) && n > 0 ? sum + n : sum;
+      }, 0)
+    : 0;
+  const rawReceivedLot =
+    isVendorVir && virTotalReceivedQty > 0
+      ? virTotalReceivedQty
+      : Number(task?.details?.receivedQty || task?.details?.sampleQty || 0);
   const hasReceivedLot = Number.isFinite(rawReceivedLot) && rawReceivedLot > 0;
   const hasSampledEntry = String(sampledQty ?? '').trim() !== '';
   const hasAcceptedEntry = String(acceptedQty ?? '').trim() !== '';
@@ -1186,7 +1289,10 @@ export default function TaskIirPage({
     return Number.isFinite(val) && val > 0 ? sum + val : sum;
   }, 0);
   const remainingRejectedToAllocate = Math.max(0, rejectedNum - itemizedRejectedTotal);
-  const receivedQtyLabel = task?.details?.receivedQty || task?.details?.sampleQty || '—';
+  const receivedQtyLabel =
+    isVendorVir && virTotalReceivedQty > 0
+      ? virTotalReceivedQty
+      : task?.details?.receivedQty || task?.details?.sampleQty || '—';
   const rateDenominator = hasReceivedLot ? rawReceivedLot : sampledNum;
   const passRatePct =
     rateDenominator > 0 && hasAcceptedEntry && acceptedNum >= 0
@@ -1224,7 +1330,14 @@ export default function TaskIirPage({
   const rowAnalyses = checks.map((row) => analyzeParameterRow(row, sampleCount));
   const incompleteRowIdx = checks.findIndex(
     (row, idx) =>
-      getFirstMissingParamField(row, idx, isMechanical, isCheckpointsMode, isDeviceFir) !== null
+      getFirstMissingParamField(
+        row,
+        idx,
+        isMechanical,
+        isCheckpointsMode,
+        isDeviceFir,
+        isVendorVir
+      ) !== null
   );
   const canAddNextParam = canEditInspection && incompleteRowIdx === -1;
   const devicePidViolation = isDeviceFir ? findDeviceProductIdViolation(checks) : null;
@@ -1345,7 +1458,8 @@ export default function TaskIirPage({
       rowIndex,
       isMechanical,
       isCheckpointsMode,
-      isDeviceFir
+      isDeviceFir,
+      isVendorVir
     );
     if (missing) {
       const missingEl = document.getElementById(missing.id);
@@ -1772,22 +1886,29 @@ export default function TaskIirPage({
         rejections: [],
       };
     }
+    let totalRec = 0;
     let totalS = 0;
     let totalA = 0;
+    let anyReceived = false;
     let anySampled = false;
     let anyAccepted = false;
     const nextRej = [];
     const disps = [];
     for (const part of nextParts) {
+      const rRaw = String(part?.receivedQty ?? '').trim();
       const sRaw = String(part?.sampledQty ?? '').trim();
       const aRaw = String(part?.acceptedQty ?? '').trim();
+      const r = rRaw !== '' && Number.isFinite(Number(part.receivedQty)) ? Math.max(0, Number(part.receivedQty)) : 0;
       const s = sRaw !== '' && Number.isFinite(Number(part.sampledQty)) ? Math.max(0, Number(part.sampledQty)) : 0;
       const a = aRaw !== '' && Number.isFinite(Number(part.acceptedQty)) ? Math.max(0, Number(part.acceptedQty)) : 0;
+      if (rRaw !== '') anyReceived = true;
       if (sRaw !== '') anySampled = true;
       if (aRaw !== '') anyAccepted = true;
+      totalRec += r;
       totalS += s;
-      totalA += Math.min(s, a);
-      const partRej = sRaw !== '' && aRaw !== '' ? Math.max(0, s - a) : 0;
+      const baseQty = rRaw !== '' ? r : s;
+      totalA += Math.min(baseQty, a);
+      const partRej = (rRaw !== '' || sRaw !== '') && aRaw !== '' ? Math.max(0, baseQty - a) : 0;
       if (partRej > 0) {
         nextRej.push({
           qty: String(partRej),
@@ -1799,7 +1920,7 @@ export default function TaskIirPage({
         disps.push(part.disposition.trim());
       }
     }
-    const totalR = anySampled && anyAccepted ? Math.max(0, totalS - totalA) : 0;
+    const totalR = (anyReceived || anySampled) && anyAccepted ? Math.max(0, (anyReceived ? totalRec : totalS) - totalA) : 0;
     let nextDisposition = null;
     if (disps.length === nextParts.length && nextParts.length > 0) {
       if (disps.includes('Rejected / Hold')) nextDisposition = 'Rejected / Hold';
@@ -1851,6 +1972,10 @@ export default function TaskIirPage({
       partKey: `part-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       partName: '',
       deviceName: '',
+      poNumber: '',
+      receivedQty: '',
+      drawingNumber: '',
+      revNumber: '',
       sampledQty: '',
       acceptedQty: '',
       rejectedQty: '0',
@@ -1858,6 +1983,8 @@ export default function TaskIirPage({
       rejectionReason: '',
       approvedForDispatch: false,
       dispatchedAt: null,
+      returnedToVendor: false,
+      returnedToVendorAt: null,
     };
     setVirParts((prev) => {
       const next = [...prev, newPart];
@@ -1874,15 +2001,26 @@ export default function TaskIirPage({
     setVirParts((prev) => {
       const next = prev.map((part) => {
         if (part.partKey !== partKey) return part;
-        const updated = { ...part, [field]: value, approvedForDispatch: false, dispatchedAt: null };
-        if (field === 'sampledQty' || field === 'acceptedQty') {
+        const updated = {
+          ...part,
+          [field]: value,
+          approvedForDispatch: false,
+          dispatchedAt: null,
+          returnedToVendor: false,
+          returnedToVendorAt: null,
+        };
+        if (field === 'receivedQty' || field === 'sampledQty' || field === 'acceptedQty') {
+          const rRaw = String(updated.receivedQty ?? '').trim();
           const sRaw = String(updated.sampledQty ?? '').trim();
           const aRaw = String(updated.acceptedQty ?? '').trim();
+          const rNum = rRaw !== '' ? Number(updated.receivedQty) : 0;
           const sNum = sRaw !== '' ? Number(updated.sampledQty) : 0;
           const aNum = aRaw !== '' ? Number(updated.acceptedQty) : 0;
+          const hasBase = rRaw !== '' ? Number.isFinite(rNum) : sRaw !== '' && Number.isFinite(sNum);
+          const baseNum = rRaw !== '' ? rNum : sNum;
           updated.rejectedQty =
-            sRaw !== '' && aRaw !== '' && Number.isFinite(sNum) && Number.isFinite(aNum)
-              ? String(Math.max(0, sNum - aNum))
+            hasBase && aRaw !== '' && Number.isFinite(aNum)
+              ? String(Math.max(0, baseNum - aNum))
               : '0';
           if (Number(updated.rejectedQty) === 0) {
             updated.rejectionReason = '';
@@ -1919,7 +2057,49 @@ export default function TaskIirPage({
     const nowIso = new Date().toISOString();
     const nextParts = virParts.map((part) =>
       part.partKey === partKey
-        ? { ...part, approvedForDispatch: true, dispatchedAt: nowIso }
+        ? {
+            ...part,
+            approvedForDispatch: true,
+            dispatchedAt: nowIso,
+            returnedToVendor: false,
+            returnedToVendorAt: null,
+          }
+        : part
+    );
+    setVirParts(nextParts);
+    syncVirOverallSummary(nextParts);
+    handleAction('draft', {
+      virPartsOverride: nextParts,
+      summaryOverride: computeVirOverallSummary(nextParts),
+    });
+  }
+
+  function returnVirPartToVendor(partKey, pIdx) {
+    if (!canEditInspection || !isVendorVir) return;
+    const targetPart = virParts.find((p) => p.partKey === partKey);
+    if (!targetPart) return;
+    const issue = getVirPartGateIssue(targetPart, pIdx, checks, sampleCount, {
+      requireDispatch: false,
+    });
+    if (issue) {
+      reportAlert(setFormError, issue.message, 'Part Summary & Disposition');
+      requestAnimationFrame(() => {
+        document.getElementById(issue.fieldId)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        document.getElementById(issue.fieldId)?.focus?.({ preventScroll: true });
+      });
+      return;
+    }
+    setFormError('');
+    const nowIso = new Date().toISOString();
+    const nextParts = virParts.map((part) =>
+      part.partKey === partKey
+        ? {
+            ...part,
+            approvedForDispatch: false,
+            dispatchedAt: null,
+            returnedToVendor: true,
+            returnedToVendorAt: nowIso,
+          }
         : part
     );
     setVirParts(nextParts);
@@ -1936,7 +2116,13 @@ export default function TaskIirPage({
     setVirParts((prev) =>
       prev.map((part) =>
         part.partKey === partKey
-          ? { ...part, approvedForDispatch: false, dispatchedAt: null }
+          ? {
+              ...part,
+              approvedForDispatch: false,
+              dispatchedAt: null,
+              returnedToVendor: false,
+              returnedToVendorAt: null,
+            }
           : part
       )
     );
@@ -1984,13 +2170,17 @@ export default function TaskIirPage({
 
     const incompletePartParamIdx = checks.findIndex(
       (row, idx) =>
-        row.partKey === part.partKey && getFirstMissingParamField(row, idx, false) !== null
+        row.partKey === part.partKey &&
+        getFirstMissingParamField(row, idx, false, false, false, true) !== null
     );
     if (incompletePartParamIdx !== -1) {
       const missing = getFirstMissingParamField(
         checks[incompletePartParamIdx],
         incompletePartParamIdx,
-        false
+        false,
+        false,
+        false,
+        true
       );
       if (missing) {
         requestAnimationFrame(() => {
@@ -2066,7 +2256,8 @@ export default function TaskIirPage({
         incompleteRowIdx,
         isMechanical,
         isCheckpointsMode,
-        isDeviceFir
+        isDeviceFir,
+        isVendorVir
       );
       if (missing) {
         requestAnimationFrame(() => {
@@ -2646,9 +2837,9 @@ export default function TaskIirPage({
             }
           : action === 'review'
             ? {
-                title: isVendorVir ? 'Send for Dispatch Approval' : `Send ${reportDocCode} to Review`,
+                title: isVendorVir ? 'Submit VIR for Review' : `Send ${reportDocCode} to Review`,
                 message: `Submit this ${reportDocCode} for QC Manager review and approval?`,
-                confirmLabel: isVendorVir ? 'Send for Dispatch' : 'Send to Review',
+                confirmLabel: isVendorVir ? 'Submit VIR' : 'Send to Review',
                 tone: 'primary',
               }
             : {
@@ -2681,19 +2872,37 @@ export default function TaskIirPage({
         rejections: isDeviceFir ? [] : cleanRejections,
         virParts: isVendorVir
           ? activeVirParts.map((p) => {
+            const pRec = String(p.receivedQty ?? '').trim() !== '' ? Math.max(0, Number(p.receivedQty || 0)) : 0;
             const pS = String(p.sampledQty ?? '').trim() !== '' ? Math.max(0, Number(p.sampledQty || 0)) : 0;
             const pA = String(p.acceptedQty ?? '').trim() !== '' ? Math.max(0, Number(p.acceptedQty || 0)) : 0;
             return {
               partKey: p.partKey,
               partName: String(p.partName || '').trim(),
               deviceName: String(p.deviceName || '').trim(),
+              poNumber: String(p.poNumber || '').trim(),
+              receivedQty: pRec,
+              drawingNumber: String(p.drawingNumber || '').trim(),
+              revNumber: String(p.revNumber || '').trim(),
               sampledQty: pS,
               acceptedQty: pA,
-              rejectedQty: Math.max(0, pS - pA),
+              rejectedQty: pRec > 0 ? Math.max(0, pRec - pA) : Math.max(0, pS - pA),
               disposition: String(p.disposition || '').trim(),
               rejectionReason: String(p.rejectionReason || '').trim(),
               approvedForDispatch: Boolean(p.approvedForDispatch),
               dispatchedAt: p.approvedForDispatch ? p.dispatchedAt || new Date().toISOString() : null,
+              returnedToVendor: Boolean(p.returnedToVendor && !p.approvedForDispatch),
+              returnedToVendorAt:
+                p.returnedToVendor && !p.approvedForDispatch
+                  ? p.returnedToVendorAt || new Date().toISOString()
+                  : null,
+              dispatchApproved: Boolean(p.approvedForDispatch && p.dispatchApproved),
+              dispatchUpdatedAt:
+                p.approvedForDispatch && p.dispatchApproved ? p.dispatchUpdatedAt || null : null,
+              dispatchUpdatedBy:
+                p.approvedForDispatch && p.dispatchApproved ? p.dispatchUpdatedBy || '' : '',
+              dispatchUpdatedByName:
+                p.approvedForDispatch && p.dispatchApproved ? p.dispatchUpdatedByName || '' : '',
+              dispatchNotes: p.approvedForDispatch ? String(p.dispatchNotes || '').trim() : '',
             };
           })
           : [],
@@ -4148,7 +4357,7 @@ export default function TaskIirPage({
                   .map((row, idx) => ({ row, idx }))
                   .filter(({ row }) => row.partKey === part.partKey);
                 const partIncompleteIdx = partRowEntries.findIndex(
-                  ({ row, idx }) => getFirstMissingParamField(row, idx, false) !== null
+                  ({ row, idx }) => getFirstMissingParamField(row, idx, false, false, false, true) !== null
                 );
                 return (
                   <div
@@ -4177,15 +4386,18 @@ export default function TaskIirPage({
 
                       <div className="iir-cell-field" style={{ flex: '1 1 200px' }}>
                         <label htmlFor={`vir-part-name-${pIdx}`}>Part Name *</label>
-                        <input
+                        <CustomSelect
                           id={`vir-part-name-${pIdx}`}
-                          type="text"
-                          autoComplete="off"
+                          ariaLabel={`Part Name for Part ${pIdx + 1}`}
                           disabled={!canEditInspection}
-                          placeholder="e.g. Housing Bracket"
                           value={part.partName || ''}
-                          onChange={(e) =>
-                            updateVirPartField(part.partKey, 'partName', e.target.value)
+                          placeholder="Select or type part name"
+                          options={virPartNameSuggestions}
+                          allowCustom
+                          inlineSearch
+                          advanceOnEnter
+                          onChange={(val) =>
+                            updateVirPartField(part.partKey, 'partName', val)
                           }
                         />
                       </div>
@@ -4237,6 +4449,75 @@ export default function TaskIirPage({
                       )}
                     </div>
 
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                        gap: 10,
+                      }}
+                    >
+                      <div className="iir-cell-field">
+                        <label htmlFor={`vir-part-po-${pIdx}`}>PO Number *</label>
+                        <input
+                          id={`vir-part-po-${pIdx}`}
+                          type="text"
+                          autoComplete="off"
+                          disabled={!canEditInspection}
+                          placeholder="e.g. PO-2026-041"
+                          value={part.poNumber || ''}
+                          onChange={(e) =>
+                            updateVirPartField(part.partKey, 'poNumber', e.target.value)
+                          }
+                        />
+                      </div>
+
+                      <div className="iir-cell-field">
+                        <label htmlFor={`vir-part-received-${pIdx}`}>Received Qty *</label>
+                        <input
+                          id={`vir-part-received-${pIdx}`}
+                          type="number"
+                          min="1"
+                          autoComplete="off"
+                          disabled={!canEditInspection}
+                          placeholder="Received qty"
+                          value={part.receivedQty ?? ''}
+                          onChange={(e) =>
+                            updateVirPartField(part.partKey, 'receivedQty', e.target.value)
+                          }
+                        />
+                      </div>
+
+                      <div className="iir-cell-field">
+                        <label htmlFor={`vir-part-drawing-${pIdx}`}>Drawing Number *</label>
+                        <input
+                          id={`vir-part-drawing-${pIdx}`}
+                          type="text"
+                          autoComplete="off"
+                          disabled={!canEditInspection}
+                          placeholder="e.g. DWG-1042"
+                          value={part.drawingNumber || ''}
+                          onChange={(e) =>
+                            updateVirPartField(part.partKey, 'drawingNumber', e.target.value)
+                          }
+                        />
+                      </div>
+
+                      <div className="iir-cell-field">
+                        <label htmlFor={`vir-part-rev-${pIdx}`}>Rev Number *</label>
+                        <input
+                          id={`vir-part-rev-${pIdx}`}
+                          type="text"
+                          autoComplete="off"
+                          disabled={!canEditInspection}
+                          placeholder="e.g. Rev A"
+                          value={part.revNumber || ''}
+                          onChange={(e) =>
+                            updateVirPartField(part.partKey, 'revNumber', e.target.value)
+                          }
+                        />
+                      </div>
+                    </div>
+
                     {partRowEntries.length === 0 ? (
                       <div className="iir-empty-rule" style={{ background: '#ffffff' }}>
                         {canEditInspection
@@ -4245,7 +4526,7 @@ export default function TaskIirPage({
                       </div>
                     ) : (
                       <div
-                        className={`iir-param-table ${canEditInspection ? '' : 'is-readonly'}`.trim()}
+                        className={`iir-param-table is-vendor-vir ${canEditInspection ? '' : 'is-readonly'}`.trim()}
                         style={{ background: '#ffffff', borderRadius: 8 }}
                       >
                         <div className="iir-param-table-head" aria-hidden="true">
@@ -4254,13 +4535,17 @@ export default function TaskIirPage({
                           <span>Specification</span>
                           <span>Tol (-)</span>
                           <span>Tol (+)</span>
+                          <span>Instrument *</span>
+                          <span>UOM *</span>
                           <span className="iir-head-center">Samples *</span>
+                          <span>Remarks *</span>
                           <span />
                         </div>
 
                         {partRowEntries.map(({ row, idx }, localIdx) => {
                           const rowAnalysis = rowAnalyses[idx];
-                          const isRowComplete = getFirstMissingParamField(row, idx, false) === null;
+                          const isRowComplete =
+                            getFirstMissingParamField(row, idx, false, false, false, true) === null;
                           const isRowEditing =
                             canEditInspection && (editingParamIdx === idx || !isRowComplete);
                           const showCalcBar = rowAnalysis.hasLimits;
@@ -4346,6 +4631,42 @@ export default function TaskIirPage({
                                   />
                                 </div>
 
+                                <div className="iir-cell-field">
+                                  <label htmlFor={`check-inst-${idx}`} className="iir-mobile-label">
+                                    Instrument *
+                                  </label>
+                                  <CustomSelect
+                                    id={`check-inst-${idx}`}
+                                    ariaLabel={`Instrument for parameter ${localIdx + 1}`}
+                                    disabled={!isRowEditing}
+                                    value={row.instrument || ''}
+                                    placeholder="Instrument"
+                                    options={PREDEFINED_INSTRUMENTS}
+                                    allowCustom
+                                    inlineSearch
+                                    advanceOnEnter
+                                    onChange={(val) => updateCheckField(idx, 'instrument', val)}
+                                  />
+                                </div>
+
+                                <div className="iir-cell-field">
+                                  <label htmlFor={`check-uom-${idx}`} className="iir-mobile-label">
+                                    UOM *
+                                  </label>
+                                  <CustomSelect
+                                    id={`check-uom-${idx}`}
+                                    ariaLabel={`UOM for parameter ${localIdx + 1}`}
+                                    disabled={!isRowEditing}
+                                    value={row.uom || ''}
+                                    placeholder="UOM"
+                                    options={PREDEFINED_UOMS}
+                                    allowCustom
+                                    inlineSearch
+                                    advanceOnEnter
+                                    onChange={(val) => updateCheckField(idx, 'uom', val)}
+                                  />
+                                </div>
+
                                 <div className="iir-cell-field iir-cell-sample-count">
                                   <label htmlFor={`check-samples-${idx}`} className="iir-mobile-label">
                                     Samples *
@@ -4360,6 +4681,24 @@ export default function TaskIirPage({
                                     placeholder="Qty"
                                     value={row.sampleCount}
                                     onChange={(e) => updateCheckField(idx, 'sampleCount', e.target.value)}
+                                    onKeyDown={handleEnterAdvance}
+                                  />
+                                </div>
+
+                                <div className="iir-cell-field">
+                                  <label htmlFor={`check-remarks-${idx}`} className="iir-mobile-label">
+                                    Remarks *
+                                  </label>
+                                  <input
+                                    id={`check-remarks-${idx}`}
+                                    type="text"
+                                    autoComplete="off"
+                                    disabled={!isRowEditing}
+                                    placeholder={isRowEditing ? 'Remarks' : '—'}
+                                    value={row.remarks || ''}
+                                    onChange={(e) =>
+                                      updateCheckField(idx, 'remarks', e.target.value)
+                                    }
                                     onKeyDown={(e) => {
                                       if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.altKey)
                                         return;
@@ -4454,25 +4793,33 @@ export default function TaskIirPage({
 
                     {/* Partwise Summary, Disposition & Approved for Dispatch */}
                     {(() => {
+                      const pRecRaw = String(part.receivedQty ?? '').trim();
                       const pSRaw = String(part.sampledQty ?? '').trim();
                       const pARaw = String(part.acceptedQty ?? '').trim();
+                      const pRecNum = pRecRaw !== '' ? Number(part.receivedQty) : 0;
                       const pSNum = pSRaw !== '' ? Number(part.sampledQty) : 0;
                       const pANum = pARaw !== '' ? Number(part.acceptedQty) : 0;
+                      const hasBaseQty = pRecRaw !== '' ? Number.isFinite(pRecNum) : pSRaw !== '' && Number.isFinite(pSNum);
+                      const pBaseNum = pRecRaw !== '' ? pRecNum : pSNum;
                       const pRejNum =
-                        pSRaw !== '' && pARaw !== '' && Number.isFinite(pSNum) && Number.isFinite(pANum)
-                          ? Math.max(0, pSNum - pANum)
+                        hasBaseQty && pARaw !== '' && Number.isFinite(pANum)
+                          ? Math.max(0, pBaseNum - pANum)
                           : 0;
                       const pRatePct =
-                        pSRaw !== '' && pSNum > 0 && pARaw !== '' && Number.isFinite(pANum)
-                          ? Math.min(100, Math.max(0, Math.round((pANum / pSNum) * 100)))
+                        hasBaseQty && pBaseNum > 0 && pARaw !== '' && Number.isFinite(pANum)
+                          ? Math.min(100, Math.max(0, Math.round((pANum / pBaseNum) * 100)))
                           : null;
-                      const isPartLocked = Boolean(part.approvedForDispatch);
+                      const isDispatched = Boolean(part.approvedForDispatch);
+                      const isReturnedToVendor = !isDispatched && Boolean(part.returnedToVendor);
+                      const isPartLocked = isDispatched || isReturnedToVendor;
                       const isLastPart = pIdx === virParts.length - 1;
                       return (
                         <div
                           style={{
                             background: '#ffffff',
-                            border: `1px solid ${isPartLocked ? '#bbf7d0' : '#e2e8f0'}`,
+                            border: `1px solid ${
+                              isDispatched ? '#bbf7d0' : isReturnedToVendor ? '#fecaca' : '#e2e8f0'
+                            }`,
                             borderRadius: 8,
                             padding: 12,
                             display: 'flex',
@@ -4495,10 +4842,14 @@ export default function TaskIirPage({
                               </strong>
                               <span
                                 className={`iir-balance-pill ${
-                                  isPartLocked ? 'is-valid' : 'is-warn'
+                                  isDispatched ? 'is-valid' : isReturnedToVendor ? 'is-fail' : 'is-warn'
                                 }`}
                               >
-                                {isPartLocked ? 'Approved for Dispatch' : 'Pending Dispatch'}
+                                {isDispatched
+                                  ? 'Approved for Dispatch'
+                                  : isReturnedToVendor
+                                    ? 'Returned to Vendor'
+                                    : 'Pending Dispatch'}
                               </span>
                             </div>
 
@@ -4517,11 +4868,30 @@ export default function TaskIirPage({
                             }}
                           >
                             <div className="iir-cell-field">
+                              <label htmlFor={`vir-part-summary-received-${pIdx}`}>
+                                Received Qty *
+                              </label>
+                              <input
+                                id={`vir-part-summary-received-${pIdx}`}
+                                type="number"
+                                min="1"
+                                autoComplete="off"
+                                disabled={!canEditInspection || isPartLocked}
+                                placeholder="Received qty"
+                                value={part.receivedQty ?? ''}
+                                onChange={(e) =>
+                                  updateVirPartField(part.partKey, 'receivedQty', e.target.value)
+                                }
+                              />
+                            </div>
+
+                            <div className="iir-cell-field">
                               <label htmlFor={`vir-part-sampled-${pIdx}`}>Sampled Qty *</label>
                               <input
                                 id={`vir-part-sampled-${pIdx}`}
                                 type="number"
                                 min="1"
+                                max={pRecNum > 0 ? pRecNum : undefined}
                                 autoComplete="off"
                                 disabled={!canEditInspection || isPartLocked}
                                 placeholder="Sampled qty"
@@ -4538,7 +4908,7 @@ export default function TaskIirPage({
                                 id={`vir-part-accepted-${pIdx}`}
                                 type="number"
                                 min="0"
-                                max={pSNum > 0 ? pSNum : undefined}
+                                max={pBaseNum > 0 ? pBaseNum : undefined}
                                 autoComplete="off"
                                 disabled={!canEditInspection || isPartLocked}
                                 placeholder="Accepted qty"
@@ -4632,15 +5002,31 @@ export default function TaskIirPage({
                                   )}
                                 </>
                               ) : (
-                                <button
-                                  id={`vir-part-dispatch-btn-${pIdx}`}
-                                  type="button"
-                                  className="btn btn-primary tm-btn-icon"
-                                  onClick={() => approveVirPartForDispatch(part.partKey, pIdx)}
-                                >
-                                  <CheckCircle2 size={14} strokeWidth={1.9} aria-hidden="true" />
-                                  <span>Move to Approved for Dispatch</span>
-                                </button>
+                                <>
+                                  <button
+                                    id={`vir-part-return-btn-${pIdx}`}
+                                    type="button"
+                                    className="btn btn-ghost tm-btn-icon"
+                                    style={{
+                                      borderColor: '#fecaca',
+                                      color: '#b91c1c',
+                                      background: '#fef2f2',
+                                    }}
+                                    onClick={() => returnVirPartToVendor(part.partKey, pIdx)}
+                                  >
+                                    <RotateCcw size={14} strokeWidth={1.9} aria-hidden="true" />
+                                    <span>Returned to Vendor</span>
+                                  </button>
+                                  <button
+                                    id={`vir-part-dispatch-btn-${pIdx}`}
+                                    type="button"
+                                    className="btn btn-primary tm-btn-icon"
+                                    onClick={() => approveVirPartForDispatch(part.partKey, pIdx)}
+                                  >
+                                    <CheckCircle2 size={14} strokeWidth={1.9} aria-hidden="true" />
+                                    <span>Move to Approved for Dispatch</span>
+                                  </button>
+                                </>
                               )}
                             </div>
                           )}
@@ -5043,8 +5429,213 @@ export default function TaskIirPage({
           </section>
         )}
 
-        {/* Band 3: Summary & Lot Disposition */}
-        <section className="iir-band" aria-label="Summary and Lot Disposition">
+        {/* Band 3: Summary & Lot Disposition (or VIR Summary for Vendor-line Inspection) */}
+        <section
+          className="iir-band"
+          aria-label={isVendorVir ? 'VIR Summary' : 'Summary and Lot Disposition'}
+        >
+          {isVendorVir ? (
+            <>
+              <div className="iir-band-head">
+                <div className="iir-band-title">
+                  <h2>VIR Summary</h2>
+                </div>
+                <div className="iir-band-badges">
+                  <span
+                    className={`iir-balance-pill ${
+                      virParts.length > 0 &&
+                      virParts.every((p) => p.approvedForDispatch || p.returnedToVendor)
+                        ? 'is-valid'
+                        : 'is-warn'
+                    }`}
+                  >
+                    {virParts.filter((p) => p.approvedForDispatch).length} Moved to Dispatch ·{' '}
+                    {virParts.filter((p) => p.returnedToVendor).length} Returned to Vendor ·{' '}
+                    {virParts.length} Total Part{virParts.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  overflowX: 'auto',
+                  border: '1px solid #e2e8f0',
+                  borderRadius: 10,
+                  background: '#ffffff',
+                  marginBottom: 14,
+                }}
+              >
+                <table
+                  style={{
+                    width: '100%',
+                    borderCollapse: 'collapse',
+                    fontSize: '0.84rem',
+                    minWidth: 720,
+                  }}
+                >
+                  <thead>
+                    <tr
+                      style={{
+                        background: '#f8fafc',
+                        borderBottom: '1px solid #e2e8f0',
+                        textAlign: 'left',
+                        color: '#475569',
+                        fontSize: '0.76rem',
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.03em',
+                      }}
+                    >
+                      <th style={{ padding: '10px 12px', fontWeight: 700 }}>Part Name</th>
+                      <th style={{ padding: '10px 12px', fontWeight: 700, textAlign: 'right' }}>
+                        Received Qty
+                      </th>
+                      <th style={{ padding: '10px 12px', fontWeight: 700, textAlign: 'right' }}>
+                        Sampled Qty
+                      </th>
+                      <th style={{ padding: '10px 12px', fontWeight: 700, textAlign: 'right' }}>
+                        Accepted Qty
+                      </th>
+                      <th style={{ padding: '10px 12px', fontWeight: 700, textAlign: 'right' }}>
+                        Rejected Qty
+                      </th>
+                      <th style={{ padding: '10px 12px', fontWeight: 700 }}>
+                        Part-wise Disposition
+                      </th>
+                      <th style={{ padding: '10px 12px', fontWeight: 700 }}>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {virParts.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={7}
+                          style={{
+                            padding: '16px 12px',
+                            textAlign: 'center',
+                            color: '#64748b',
+                          }}
+                        >
+                          No parts added yet. Add a part above to populate the VIR Summary.
+                        </td>
+                      </tr>
+                    ) : (
+                      virParts.map((part, pIdx) => {
+                        const rRaw = String(part.receivedQty ?? '').trim();
+                        const sRaw = String(part.sampledQty ?? '').trim();
+                        const aRaw = String(part.acceptedQty ?? '').trim();
+                        const rNum = rRaw !== '' ? Number(part.receivedQty) : 0;
+                        const sNum = sRaw !== '' ? Number(part.sampledQty) : 0;
+                        const aNum = aRaw !== '' ? Number(part.acceptedQty) : 0;
+                        const baseNum = rRaw !== '' ? rNum : sNum;
+                        const rejNum =
+                          (rRaw !== '' || sRaw !== '') &&
+                          aRaw !== '' &&
+                          Number.isFinite(baseNum) &&
+                          Number.isFinite(aNum)
+                            ? Math.max(0, baseNum - aNum)
+                            : 0;
+                        const disp = String(part.disposition || '').trim();
+                        const isDispatched = Boolean(part.approvedForDispatch);
+                        const isReturned = !isDispatched && Boolean(part.returnedToVendor);
+                        return (
+                          <tr
+                            key={part.partKey || pIdx}
+                            style={{
+                              borderBottom:
+                                pIdx < virParts.length - 1 ? '1px solid #f1f5f9' : 'none',
+                            }}
+                          >
+                            <td style={{ padding: '10px 12px', fontWeight: 600, color: '#0f172a' }}>
+                              <div>{part.partName || `Part #${String(pIdx + 1).padStart(2, '0')}`}</div>
+                              {part.deviceName && (
+                                <div style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 500 }}>
+                                  {part.deviceName}
+                                </div>
+                              )}
+                            </td>
+                            <td style={{ padding: '10px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                              {rRaw !== '' ? rNum : '—'}
+                            </td>
+                            <td style={{ padding: '10px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                              {sRaw !== '' ? sNum : '—'}
+                            </td>
+                            <td
+                              style={{
+                                padding: '10px 12px',
+                                textAlign: 'right',
+                                fontWeight: 600,
+                                color: '#15803d',
+                                fontVariantNumeric: 'tabular-nums',
+                              }}
+                            >
+                              {aRaw !== '' ? aNum : '—'}
+                            </td>
+                            <td
+                              style={{
+                                padding: '10px 12px',
+                                textAlign: 'right',
+                                fontWeight: 600,
+                                color: rejNum > 0 ? '#b91c1c' : '#475569',
+                                fontVariantNumeric: 'tabular-nums',
+                              }}
+                            >
+                              {aRaw !== '' ? rejNum : '0'}
+                            </td>
+                            <td style={{ padding: '10px 12px' }}>
+                              {disp ? (
+                                <span
+                                  className={`iir-balance-pill ${
+                                    disp === 'Rejected / Hold'
+                                      ? 'is-fail'
+                                      : disp === 'Accepted with Deviation'
+                                        ? 'is-warn'
+                                        : 'is-valid'
+                                  }`}
+                                >
+                                  {disp}
+                                </span>
+                              ) : (
+                                <span style={{ color: '#94a3b8' }}>—</span>
+                              )}
+                            </td>
+                            <td style={{ padding: '10px 12px' }}>
+                              <span
+                                className={`iir-balance-pill ${
+                                  isDispatched ? 'is-valid' : isReturned ? 'is-fail' : 'is-warn'
+                                }`}
+                              >
+                                {isDispatched
+                                  ? 'Moved to Dispatch'
+                                  : isReturned
+                                    ? 'Returned to Vendor'
+                                    : 'Pending'}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="iir-qty-grid" style={{ gridTemplateColumns: 'minmax(180px, 240px)' }}>
+                <div className="iir-cell-field">
+                  <label htmlFor="iir-date">Inspection Date</label>
+                  <input
+                    id="iir-date"
+                    type="date"
+                    autoComplete="off"
+                    disabled={!canEditInspection}
+                    value={inspectionDate}
+                    onChange={(e) => setInspectionDate(e.target.value)}
+                    onKeyDown={handleEnterAdvance}
+                  />
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
           <div className="iir-band-head">
             <div className="iir-band-title">
               <h2>Summary &amp; Lot Disposition</h2>
@@ -5280,12 +5871,6 @@ export default function TaskIirPage({
                 No NCR Required · Manager FIR Review Only
               </span>
             </div>
-          ) : isVendorVir ? (
-            <div style={{ margin: '6px 0 14px' }}>
-              <span className="iir-balance-pill is-valid">
-                Partwise Summary &amp; Approved for Dispatch ({virParts.filter((p) => p.approvedForDispatch).length}/{virParts.length} parts ready · No NCR / DRN Required)
-              </span>
-            </div>
           ) : (
             <div className="iir-rejection-panel">
               <div className="iir-rejection-head">
@@ -5414,14 +5999,22 @@ export default function TaskIirPage({
               )}
             </div>
           )}
+            </>
+          )}
 
           <div className="iir-remarks-block">
-            <label htmlFor="iir-remarks">Inspector Remarks</label>
+            <label htmlFor="iir-remarks">
+              {isVendorVir ? 'Vendor Comments to Manager Review' : 'Inspector Remarks'}
+            </label>
             <textarea
               id="iir-remarks"
               rows={3}
               disabled={!canEditInspection}
-              placeholder="Deviations, NCR reference, calibration IDs, or release notes..."
+              placeholder={
+                isVendorVir
+                  ? 'Enter vendor comments, deviations, calibration IDs, or notes for QC Manager review...'
+                  : 'Deviations, NCR reference, calibration IDs, or release notes...'
+              }
               value={remarks}
               onChange={(e) => setRemarks(e.target.value)}
             />
@@ -5626,7 +6219,7 @@ export default function TaskIirPage({
                         {busyAction === 'review'
                           ? 'Submitting...'
                           : isVendorVir
-                            ? 'Send for Dispatch Approval'
+                            ? 'Submit VIR for Review'
                             : 'Send to Review'}
                       </span>
                     </button>
@@ -5670,7 +6263,7 @@ export default function TaskIirPage({
                     isDeviceFir
                       ? 'Submit FIR for QC Manager review & approval (Ctrl+Enter)'
                       : isVendorVir
-                        ? 'Submit VIR for Dispatch Approval (Ctrl+Enter)'
+                        ? 'Submit VIR for QC Manager review & approval (Ctrl+Enter)'
                         : 'Submit IIR & any NCR for Assigned Approver Review (Ctrl+Enter)'
                   }
                   onClick={() => handleAction('review')}
@@ -5682,7 +6275,7 @@ export default function TaskIirPage({
                       : isDeviceFir
                         ? 'Submit FIR for Manager Review'
                         : isVendorVir
-                          ? 'Send for Dispatch Approval'
+                          ? 'Submit VIR for Review'
                           : rejectedNum > 0
                             ? 'Create NCR & Send for Approval'
                             : 'Submit for Approval'}
@@ -5893,18 +6486,42 @@ export default function TaskIirPage({
               <div className="iir-footer-right">
                 {canEditInspection ? (
                   <>
-                    {canAddNextParam && (
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        onClick={() => {
-                          closeSampleModal(false);
-                          addCheckRow();
-                        }}
-                      >
-                        Done &amp; Add Next Parameter
-                      </button>
-                    )}
+                    {(() => {
+                      const virPartIdx = isVendorVir
+                        ? virParts.findIndex((p) => p.partKey === modalRow.partKey)
+                        : -1;
+                      const virTargetPart = virPartIdx !== -1 ? virParts[virPartIdx] : null;
+                      const canNextForModal = isVendorVir
+                        ? Boolean(virTargetPart) &&
+                          checks.findIndex(
+                            (row, rIdx) =>
+                              row.partKey === virTargetPart.partKey &&
+                              getFirstMissingParamField(row, rIdx, false, false, false, true) !== null
+                          ) === -1
+                        : canAddNextParam;
+                      return (
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          disabled={!canNextForModal}
+                          title={
+                            canNextForModal
+                              ? 'Save samples and add next parameter'
+                              : 'Complete all required fields on this parameter first'
+                          }
+                          onClick={() => {
+                            closeSampleModal(false);
+                            if (isVendorVir && virTargetPart) {
+                              addParameterForVirPart(virTargetPart, virPartIdx);
+                            } else {
+                              addCheckRow();
+                            }
+                          }}
+                        >
+                          Done &amp; Next Parameter
+                        </button>
+                      );
+                    })()}
                     <button
                       type="button"
                       className="btn btn-primary"

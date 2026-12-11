@@ -147,6 +147,11 @@ export const qmsApi = {
     request(`/tasks/${id}/accept`, { method: 'POST' }),
   saveTaskIir: (id, body) =>
     request(`/tasks/${id}/iir`, { method: 'PUT', body: JSON.stringify(body) }),
+  approveVirPartDispatchStatus: (id, partKey, body = {}) =>
+    request(`/tasks/${id}/vir-parts/${encodeURIComponent(partKey)}/dispatch-status`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
   deleteTask: (id) =>
     request(`/tasks/${id}`, { method: 'DELETE' }),
   forceDeleteTasks: (taskIds) =>

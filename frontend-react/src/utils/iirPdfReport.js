@@ -952,11 +952,32 @@ export function downloadIirPdfReport(task, overrides = null, options = {}) {
       tableWidth: CONTENT_W,
       theme: 'grid',
       showHead: 'everyPage',
-      head: [['Sl.', 'Part Name', 'Device Name', 'Sampled', 'Accepted', 'Rejected', 'Disposition', 'Dispatch Status']],
+      head: [
+        [
+          'Sl.',
+          'Part Name',
+          'Device Name',
+          'PO No.',
+          'Dwg / Rev',
+          'Rec.',
+          'Samp.',
+          'Acc.',
+          'Rej.',
+          'Disposition',
+          'Dispatch Status',
+        ],
+      ],
       body: savedReport.virParts.map((part, pIdx) => [
         String(pIdx + 1).padStart(2, '0'),
         pdfText(part.partName || '-'),
         pdfText(part.deviceName || '-'),
+        pdfText(part.poNumber || '-'),
+        pdfText(
+          part.drawingNumber || part.revNumber
+            ? `${part.drawingNumber || '-'}${part.revNumber ? ` (${part.revNumber})` : ''}`
+            : '-'
+        ),
+        String(part.receivedQty ?? 0),
         String(part.sampledQty ?? 0),
         String(part.acceptedQty ?? 0),
         String(part.rejectedQty ?? 0),
@@ -965,7 +986,11 @@ export function downloadIirPdfReport(task, overrides = null, options = {}) {
             ? `${part.disposition || '-'} (${part.rejectionReason})`
             : part.disposition || '-'
         ),
-        part.approvedForDispatch ? 'Approved for Dispatch' : 'Pending',
+        part.approvedForDispatch
+          ? 'Approved for Dispatch'
+          : part.returnedToVendor
+            ? 'Returned to Vendor'
+            : 'Pending',
       ]),
       headStyles: RULED_HEAD_STYLE,
       styles: { ...RULED_BODY_STYLE, fontSize: 7.6 },
@@ -1106,7 +1131,7 @@ export function downloadIirPdfReport(task, overrides = null, options = {}) {
         row.partName || row.deviceName
           ? `[${[row.partName, row.deviceName].filter(Boolean).join(' · ')}] `
           : '';
-      return [
+      const baseCols = [
         String(idx + 1).padStart(2, '0'),
         pdfText(`${partLabel}${row.parameter}`),
         calc.specBlock,
@@ -1115,6 +1140,10 @@ export function downloadIirPdfReport(task, overrides = null, options = {}) {
         calc.avgText,
         pdfText(row.result || 'Pass').toUpperCase(),
       ];
+      if (isVendorVir) {
+        baseCols.push(pdfText(row.remarks || '-'));
+      }
+      return baseCols;
     });
 
     autoTable(doc, {
@@ -1124,24 +1153,41 @@ export function downloadIirPdfReport(task, overrides = null, options = {}) {
       theme: 'grid',
       showHead: 'everyPage',
       head: [
-        ['Sl.', 'Parameter', 'Specification & Limits', 'Instrument', 'Observed Sample Readings', 'Avg', 'Result'],
+        isVendorVir
+          ? ['Sl.', 'Parameter', 'Specification & Limits', 'Instrument', 'Observed Sample Readings', 'Avg', 'Result', 'Remarks']
+          : ['Sl.', 'Parameter', 'Specification & Limits', 'Instrument', 'Observed Sample Readings', 'Avg', 'Result'],
       ],
       body:
         paramRows.length > 0
           ? paramRows
-          : [['-', 'No parameter measurements recorded.', '-', '-', '-', '-', '-']],
+          : [
+              isVendorVir
+                ? ['-', 'No parameter measurements recorded.', '-', '-', '-', '-', '-', '-']
+                : ['-', 'No parameter measurements recorded.', '-', '-', '-', '-', '-'],
+            ],
       headStyles: RULED_HEAD_STYLE,
       styles: { ...RULED_BODY_STYLE, fontSize: 7.6 },
       alternateRowStyles: { fillColor: COLORS.surface },
-      columnStyles: {
-        0: { cellWidth: 9, halign: 'center', fontStyle: 'bold', textColor: COLORS.slate700 },
-        1: { cellWidth: 31, fontStyle: 'bold' },
-        2: { cellWidth: 35 },
-        3: { cellWidth: 22 },
-        4: { cellWidth: 55 },
-        5: { cellWidth: 17, halign: 'right' },
-        6: { cellWidth: 17, halign: 'center', fontStyle: 'bold', valign: 'middle' },
-      },
+      columnStyles: isVendorVir
+        ? {
+            0: { cellWidth: 9, halign: 'center', fontStyle: 'bold', textColor: COLORS.slate700 },
+            1: { cellWidth: 28, fontStyle: 'bold' },
+            2: { cellWidth: 30 },
+            3: { cellWidth: 20 },
+            4: { cellWidth: 44 },
+            5: { cellWidth: 15, halign: 'right' },
+            6: { cellWidth: 15, halign: 'center', fontStyle: 'bold', valign: 'middle' },
+            7: { cellWidth: 25 },
+          }
+        : {
+            0: { cellWidth: 9, halign: 'center', fontStyle: 'bold', textColor: COLORS.slate700 },
+            1: { cellWidth: 31, fontStyle: 'bold' },
+            2: { cellWidth: 35 },
+            3: { cellWidth: 22 },
+            4: { cellWidth: 55 },
+            5: { cellWidth: 17, halign: 'right' },
+            6: { cellWidth: 17, halign: 'center', fontStyle: 'bold', valign: 'middle' },
+          },
       didParseCell(data) {
         if (data.section === 'body' && data.column.index === 6) {
           const res = String(data.cell.raw || '').toLowerCase();

@@ -119,20 +119,7 @@ export default function Sidebar({
       ];
     }
     if (isQcEngineerLimited) {
-      if (isVendorEngineerLimited) {
       return [
-        { id: 'virs', label: 'VIR Register', count: virCount, icon: Factory },
-        { id: 'dispatches', label: 'Dispatch Register', count: dispatchCount, icon: PackageCheck },
-        {
-          id: 'dirs',
-          label: 'DIR Register',
-          count: dirPendingCount,
-          alert: dirPendingCount > 0,
-          icon: ClipboardList,
-        },
-      ];
-    }
-    return [
         { id: 'iirs', label: 'IIR Register', count: iirCount, icon: FileCheck2 },
         { id: 'firs', label: 'FIR Register', count: firCount, icon: Cpu },
         { id: 'grns', label: 'GRN / Order Register', count: grnCount, icon: PackageCheck },
