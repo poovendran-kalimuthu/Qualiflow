@@ -531,6 +531,16 @@ export async function reviewNcr(req, res, next) {
     }
 
     if (action === 'save_capa') {
+      const isClosedOrDrnIssued =
+        Boolean(ncr.grnClosed) ||
+        Boolean(ncr.drnNumber) ||
+        ncr.status === 'DRN Issued' ||
+        Number(ncr.rejectedQty || 0) <= 0;
+      if (isClosedOrDrnIssued && role !== 'QC Manager') {
+        return res.status(403).json({
+          error: 'Only a QC Manager can edit CAPA after NCR disposition, DRN issue, or GRN closure.',
+        });
+      }
       if (!hasCapaDetails) {
         return res.status(400).json({
           error: 'Enter at least Root Cause, Corrective Action, or Preventive Action to save CAPA.',

@@ -93,7 +93,7 @@ export function getApprovalsReleaseTabMeta(tasks = []) {
     : [];
   if (candidates.length === 0) {
     return {
-      tabLabel: '2. GRN / Order Approvals',
+      tabLabel: '1. GRN / Order Approvals',
       searchToken: 'GRN / Order',
       emptyPending: 'No inspection records awaiting closure.',
       emptyClosed: 'No closed records match your search.',
@@ -113,10 +113,10 @@ export function getApprovalsReleaseTabMeta(tasks = []) {
   if (!hasGrn && (hasWorkOrder || hasProdOrder)) {
     const tabLabel =
       hasWorkOrder && hasProdOrder
-        ? '2. Prod / Work Order Approvals'
+        ? '1. Prod / Work Order Approvals'
         : hasProdOrder
-          ? '2. Production Order Approvals'
-          : '2. Work Order Approvals';
+          ? '1. Production Order Approvals'
+          : '1. Work Order Approvals';
     const noun =
       hasWorkOrder && hasProdOrder
         ? 'Production / Work Order'
@@ -133,7 +133,7 @@ export function getApprovalsReleaseTabMeta(tasks = []) {
 
   if (hasGrn && (hasWorkOrder || hasProdOrder)) {
     return {
-      tabLabel: '2. GRN / Order Approvals',
+      tabLabel: '1. GRN / Order Approvals',
       searchToken: 'GRN / Work Order',
       emptyPending: 'No inspection records awaiting GRN or Production/Work Order closure.',
       emptyClosed: 'No closed GRN or Order records match your search.',
@@ -141,7 +141,7 @@ export function getApprovalsReleaseTabMeta(tasks = []) {
   }
 
   return {
-    tabLabel: '2. GRN Approvals',
+    tabLabel: '1. GRN Approvals',
     searchToken: 'GRN',
     emptyPending: 'No inspection records awaiting GRN approval / closure.',
     emptyClosed: 'No closed GRN records match your search.',

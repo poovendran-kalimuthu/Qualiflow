@@ -173,6 +173,7 @@ export default function Navbar({
 
   const canViewUsers = Boolean(user?.permissions?.users?.view);
   const isAdministration = user?.role === 'Administration';
+  const isInspectorLimited = user?.role === 'QC Inspector';
   const canManageAutomation = ['Administration', 'QC Manager'].includes(user?.role);
   const canManageMasters = Boolean(
     ['Administration', 'QC Manager', 'QC Engineer', 'QC Engineer Vendor Line'].includes(
@@ -359,7 +360,7 @@ export default function Navbar({
   ].includes(activeSection);
   const workspaceAlertCount = announcementsCount + supportCount;
 
-  const registerCards = [
+  const allRegisterCards = [
     {
       id: 'iirs',
       icon: 'register',
@@ -445,6 +446,10 @@ export default function Navbar({
       action: () => onSelectSection('complaints'),
     },
   ];
+
+  const registerCards = allRegisterCards.filter((card) =>
+    isInspectorLimited ? ['iirs', 'dirs'].includes(card.id) : true
+  );
 
   const isRegisterSection = [
     'iirs',
@@ -555,7 +560,7 @@ export default function Navbar({
                   <ChevronIcon open={openMenu === 'registers'} />
                 </button>
 
-                {showApprovalsLink && (
+                {!isInspectorLimited && showApprovalsLink && (
                   <button
                     type="button"
                     className={`top-nav-link ${activeSection === 'approvals' && !openMenu ? 'is-active' : ''}`}
@@ -569,7 +574,7 @@ export default function Navbar({
                   </button>
                 )}
 
-                {canViewTraceability && (
+                {!isInspectorLimited && canViewTraceability && (
                   <button
                     type="button"
                     className={`top-nav-link ${activeSection === 'traceability' && !openMenu ? 'is-active' : ''}`}
@@ -582,16 +587,18 @@ export default function Navbar({
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  className={`top-nav-link ${activeSection === 'reports' && !openMenu ? 'is-active' : ''}`}
-                  onClick={() => {
-                    setOpenMenu('');
-                    onSelectSection('reports');
-                  }}
-                >
-                  <span>Reports</span>
-                </button>
+                {!isInspectorLimited && (
+                  <button
+                    type="button"
+                    className={`top-nav-link ${activeSection === 'reports' && !openMenu ? 'is-active' : ''}`}
+                    onClick={() => {
+                      setOpenMenu('');
+                      onSelectSection('reports');
+                    }}
+                  >
+                    <span>Reports</span>
+                  </button>
+                )}
 
                 <button
                   type="button"

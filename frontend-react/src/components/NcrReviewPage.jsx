@@ -55,6 +55,7 @@ export default function NcrReviewPage({
   });
   const [detailError, setDetailError] = useState('');
   const [savingDetails, setSavingDetails] = useState(false);
+  const [editingCapaOnly, setEditingCapaOnly] = useState(false);
   const [editingDrn, setEditingDrn] = useState(false);
   const [drnEditDraft, setDrnEditDraft] = useState({
     partName: '',
@@ -403,6 +404,9 @@ export default function NcrReviewPage({
         delete next[record._id];
         return next;
       });
+      if (action === 'save_capa') {
+        setEditingCapaOnly(false);
+      }
     } catch (err) {
       reportAlert(setError, err.message, 'NCR Review');
     } finally {
@@ -1338,7 +1342,7 @@ export default function NcrReviewPage({
             </div>
           </section>
         ) : (
-          hasSavedCapa && (
+          (hasSavedCapa || (isQcManager && !isDrnMode && Boolean(onReviewNcr))) && (
             <section className="iir-band" aria-label="CAPA Details">
               <div className="ncr-capa-readonly" style={{ padding: '16px 18px' }}>
               <div className="ncr-capa-head">
@@ -1347,44 +1351,202 @@ export default function NcrReviewPage({
                   <h3>{isDrnMode ? 'CAPA Records' : 'CAPA Details'}</h3>
                   <span className="iir-count-tag">{savedCapaList.length}</span>
                 </div>
-                {record.capa?.addedByName && (
-                  <span className="iir-reviewed-meta">Added by {record.capa.addedByName}</span>
-                )}
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  {record.capa?.addedByName && (
+                    <span className="iir-reviewed-meta">Added by {record.capa.addedByName}</span>
+                  )}
+                  {isQcManager && !isDrnMode && Boolean(onReviewNcr) && !editingCapaOnly && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost tm-btn-icon"
+                      style={{ height: 30, padding: '0 10px', fontSize: '0.78rem' }}
+                      onClick={() => {
+                        setError('');
+                        setEditingCapaOnly(true);
+                      }}
+                    >
+                      <Pencil size={13} strokeWidth={1.85} aria-hidden="true" />
+                      <span>Edit CAPA</span>
+                    </button>
+                  )}
+                </div>
               </div>
-              <div className="ncr-capa-ro-list">
-                {savedCapaList.map((item, idx) => (
-                  <div key={idx} className="ncr-capa-ro-item">
-                    <div className="ncr-capa-ro-item-head">
-                      <span className="ncr-capa-entry-num">
-                        CAPA #{String(idx + 1).padStart(2, '0')}
-                      </span>
-                      {item.rejectionReason && (
-                        <span className="ncr-capa-ro-link">{item.rejectionReason}</span>
-                      )}
+
+              {editingCapaOnly && isQcManager && !isDrnMode ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 10 }}>
+                  {error && (
+                    <div className="auth-error" role="alert">
+                      {error}
                     </div>
-                    <div className="ncr-capa-ro-grid">
-                      {item.rootCause && (
-                        <div>
-                          <span>Root Cause</span>
-                          <strong>{item.rootCause}</strong>
+                  )}
+                  <div className="ncr-capa-entries">
+                    {capaRows.map((entry, idx) => (
+                      <div key={idx} className="ncr-capa-entry">
+                        <div className="ncr-capa-entry-head">
+                          <span className="ncr-capa-entry-num">
+                            CAPA #{String(idx + 1).padStart(2, '0')}
+                          </span>
+                          {rejectionTagOptions.length > 1 && (
+                            <div className="ncr-capa-link-wrap">
+                              <CustomSelect
+                                id={`ncr-qc-edit-link-${record._id}-${idx}`}
+                                ariaLabel={`Linked rejection reason for CAPA ${idx + 1}`}
+                                value={entry.rejectionReason || ''}
+                                options={rejectionTagOptions}
+                                searchable={false}
+                                triggerClassName="ncr-capa-link-select"
+                                onChange={(val) => {
+                                  setError('');
+                                  setCapaDrafts((prev) =>
+                                    updateCapaDraftRow(prev, record, idx, 'rejectionReason', val)
+                                  );
+                                }}
+                              />
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            className="iir-row-remove"
+                            disabled={busy || capaRows.length <= 1}
+                            aria-label={`Remove CAPA activity ${idx + 1}`}
+                            onClick={() => {
+                              setError('');
+                              setCapaDrafts((prev) => removeCapaDraftRow(prev, record, idx));
+                            }}
+                          >
+                            <Trash2 size={14} strokeWidth={1.75} />
+                          </button>
                         </div>
-                      )}
-                      {item.correctiveAction && (
-                        <div>
-                          <span>Corrective Action</span>
-                          <strong>{item.correctiveAction}</strong>
+
+                        <div className="ncr-capa-grid">
+                          <div className="iir-cell-field">
+                            <label htmlFor={`ncr-qc-root-${record._id}-${idx}`}>Root Cause</label>
+                            <input
+                              id={`ncr-qc-root-${record._id}-${idx}`}
+                              type="text"
+                              autoComplete="off"
+                              value={entry.rootCause || ''}
+                              onChange={(e) => {
+                                setError('');
+                                setCapaDrafts((prev) =>
+                                  updateCapaDraftRow(prev, record, idx, 'rootCause', e.target.value)
+                                );
+                              }}
+                            />
+                          </div>
+                          <div className="iir-cell-field">
+                            <label htmlFor={`ncr-qc-ca-${record._id}-${idx}`}>Corrective Action</label>
+                            <input
+                              id={`ncr-qc-ca-${record._id}-${idx}`}
+                              type="text"
+                              autoComplete="off"
+                              value={entry.correctiveAction || ''}
+                              onChange={(e) => {
+                                setError('');
+                                setCapaDrafts((prev) =>
+                                  updateCapaDraftRow(prev, record, idx, 'correctiveAction', e.target.value)
+                                );
+                              }}
+                            />
+                          </div>
+                          <div className="iir-cell-field">
+                            <label htmlFor={`ncr-qc-pa-${record._id}-${idx}`}>Preventive Action</label>
+                            <input
+                              id={`ncr-qc-pa-${record._id}-${idx}`}
+                              type="text"
+                              autoComplete="off"
+                              value={entry.preventiveAction || ''}
+                              onChange={(e) => {
+                                setError('');
+                                setCapaDrafts((prev) =>
+                                  updateCapaDraftRow(prev, record, idx, 'preventiveAction', e.target.value)
+                                );
+                              }}
+                            />
+                          </div>
                         </div>
-                      )}
-                      {item.preventiveAction && (
-                        <div>
-                          <span>Preventive Action</span>
-                          <strong>{item.preventiveAction}</strong>
-                        </div>
-                      )}
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="ncr-review-bar" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost tm-btn-icon"
+                      disabled={busy}
+                      onClick={() => {
+                        setError('');
+                        setCapaDrafts((prev) => addCapaDraftRow(prev, record));
+                      }}
+                    >
+                      <Plus size={14} strokeWidth={2} aria-hidden="true" />
+                      <span>Add CAPA Activity</span>
+                    </button>
+
+                    <div style={{ display: 'inline-flex', gap: 8 }}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        disabled={busy}
+                        onClick={() => {
+                          setError('');
+                          setEditingCapaOnly(false);
+                        }}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary tm-btn-icon"
+                        disabled={busy}
+                        onClick={() => handleNcrAction('save_capa')}
+                      >
+                        <Save size={14} strokeWidth={1.85} aria-hidden="true" />
+                        <span>{busy ? 'Saving...' : 'Save CAPA'}</span>
+                      </button>
                     </div>
                   </div>
-                ))}
-              </div>
+                </div>
+              ) : savedCapaList.length === 0 ? (
+                <div className="empty-state" style={{ padding: '12px 0' }}>
+                  <span>No CAPA activities recorded yet. Click Edit CAPA to add.</span>
+                </div>
+              ) : (
+                <div className="ncr-capa-ro-list">
+                  {savedCapaList.map((item, idx) => (
+                    <div key={idx} className="ncr-capa-ro-item">
+                      <div className="ncr-capa-ro-item-head">
+                        <span className="ncr-capa-entry-num">
+                          CAPA #{String(idx + 1).padStart(2, '0')}
+                        </span>
+                        {item.rejectionReason && (
+                          <span className="ncr-capa-ro-link">{item.rejectionReason}</span>
+                        )}
+                      </div>
+                      <div className="ncr-capa-ro-grid">
+                        {item.rootCause && (
+                          <div>
+                            <span>Root Cause</span>
+                            <strong>{item.rootCause}</strong>
+                          </div>
+                        )}
+                        {item.correctiveAction && (
+                          <div>
+                            <span>Corrective Action</span>
+                            <strong>{item.correctiveAction}</strong>
+                          </div>
+                        )}
+                        {item.preventiveAction && (
+                          <div>
+                            <span>Preventive Action</span>
+                            <strong>{item.preventiveAction}</strong>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
               </div>
             </section>
           )

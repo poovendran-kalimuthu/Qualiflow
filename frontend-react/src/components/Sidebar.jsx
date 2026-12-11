@@ -73,6 +73,7 @@ export default function Sidebar({
 
   const canManageUsers = Boolean(user?.permissions?.users?.view);
   const isAdministration = user?.role === 'Administration';
+  const isInspectorLimited = user?.role === 'QC Inspector';
   const canManageAutomation = ['Administration', 'QC Manager'].includes(user?.role);
   const canManageMasters = Boolean(
     ['Administration', 'QC Manager', 'QC Engineer', 'QC Engineer Vendor Line'].includes(
@@ -85,8 +86,20 @@ export default function Sidebar({
   );
   const showApprovalsLink = canOpenApprovals !== undefined ? canOpenApprovals : canApprove;
 
-  const registerItems = useMemo(
-    () => [
+  const registerItems = useMemo(() => {
+    if (isInspectorLimited) {
+      return [
+        { id: 'iirs', label: 'IIR Register', count: iirCount, icon: FileCheck2 },
+        {
+          id: 'dirs',
+          label: 'DIR Register',
+          count: dirPendingCount,
+          alert: dirPendingCount > 0,
+          icon: ClipboardList,
+        },
+      ];
+    }
+    return [
       { id: 'iirs', label: 'IIR Register', count: iirCount, icon: FileCheck2 },
       { id: 'firs', label: 'FIR Register', count: firCount, icon: Cpu },
       { id: 'virs', label: 'VIR Register', count: virCount, icon: Factory },
@@ -104,19 +117,19 @@ export default function Sidebar({
       ...(canManageMasters
         ? [{ id: 'masters', label: 'Masters', icon: Database }]
         : []),
-    ],
-    [
-      iirCount,
-      firCount,
-      virCount,
-      grnCount,
-      dispatchCount,
-      ncrReviewCount,
-      drnCount,
-      dirPendingCount,
-      canManageMasters,
-    ]
-  );
+    ];
+  }, [
+    isInspectorLimited,
+    iirCount,
+    firCount,
+    virCount,
+    grnCount,
+    dispatchCount,
+    ncrReviewCount,
+    drnCount,
+    dirPendingCount,
+    canManageMasters,
+  ]);
 
   const userSubItems = useMemo(() => {
     const items = canManageUsers
@@ -353,7 +366,7 @@ export default function Sidebar({
                 </button>
               )}
 
-              {showApprovalsLink && matchesTerm('Approvals') && (
+              {!isInspectorLimited && showApprovalsLink && matchesTerm('Approvals') && (
                 <button
                   type="button"
                   className={`sidebar-item ${activeSection === 'approvals' ? 'active' : ''}`}
@@ -380,7 +393,7 @@ export default function Sidebar({
                 </button>
               )}
 
-              {canApprove && matchesTerm('Traceability') && (
+              {!isInspectorLimited && canApprove && matchesTerm('Traceability') && (
                 <button
                   type="button"
                   className={`sidebar-item ${activeSection === 'traceability' ? 'active' : ''}`}
@@ -394,7 +407,7 @@ export default function Sidebar({
                 </button>
               )}
 
-              {matchesTerm('Reports') && (
+              {!isInspectorLimited && matchesTerm('Reports') && (
                 <button
                   type="button"
                   className={`sidebar-item ${activeSection === 'reports' ? 'active' : ''}`}
@@ -530,7 +543,7 @@ export default function Sidebar({
         )}
 
         {/* Field Failure & Complaints Module (between Registers and Users) */}
-        {matchesTerm('Field Complaints') && (
+        {!isInspectorLimited && matchesTerm('Field Complaints') && (
           <>
             {collapsed ? (
               <div className="sidebar-dot-sep" aria-hidden="true">

@@ -119,6 +119,7 @@ export default function App() {
   const canViewUsers = Boolean(user?.permissions?.users?.view);
   const canManageUsers = Boolean(user?.permissions?.users?.manage);
   const isAdministration = user?.role === 'Administration';
+  const isInspectorLimited = user?.role === 'QC Inspector';
   const canManageAutomation = ['Administration', 'QC Manager'].includes(user?.role);
   const canManageRbac = Boolean(
     user?.permissions?.rbac?.manage || user?.permissions?.rbac?.view
@@ -180,13 +181,27 @@ export default function App() {
       ['Customer Support Manager (CSM)', 'Current Product Support Manager (CPSM)'].includes(
         authedUser?.role
       ) || authedUser?.permissions?.tasks?.view === false;
+    const inspectorLimitedRole = authedUser?.role === 'QC Inspector';
     const allowedComplaintSections = ['complaints', 'complaint-register', 'complaint-detail'];
+    const allowedInspectorSections = [
+      'dashboard',
+      'tasks',
+      'task-iir',
+      'iirs',
+      'dirs',
+      'profile',
+      'announcements',
+      'support',
+    ];
 
     if (intended && intended.section !== 'login' && intended.section !== 'default') {
       const denied = complaintsOnlyRole
         ? !allowedComplaintSections.includes(intended.section) &&
         !['not-found', 'unauthorized'].includes(intended.section)
-        : (!canViewUsersRole && intended.section === 'users') ||
+        : inspectorLimitedRole
+          ? !allowedInspectorSections.includes(intended.section) &&
+            !['not-found', 'unauthorized'].includes(intended.section)
+          : (!canViewUsersRole && intended.section === 'users') ||
         (!canRbacRole && intended.section === 'rbac') ||
         (authedUser?.role !== 'Administration' &&
           (intended.section === 'db-flush' || intended.section === 'ai-integrations')) ||
@@ -490,10 +505,23 @@ export default function App() {
   const syncRouteState = useCallback(
     (nextState, { replace = false } = {}) => {
       const allowedComplaintSections = ['complaints', 'complaint-register', 'complaint-detail'];
+      const allowedInspectorSections = [
+        'dashboard',
+        'tasks',
+        'task-iir',
+        'iirs',
+        'dirs',
+        'profile',
+        'announcements',
+        'support',
+      ];
       const targetSection =
         (isComplaintsOnly &&
           !allowedComplaintSections.includes(nextState.section) &&
           !['not-found', 'unauthorized'].includes(nextState.section)) ||
+          (isInspectorLimited &&
+            !allowedInspectorSections.includes(nextState.section) &&
+            !['not-found', 'unauthorized'].includes(nextState.section)) ||
           (!canManageUsers && (nextState.section === 'users' || nextState.section === 'rbac')) ||
           (!isAdministration &&
           (nextState.section === 'db-flush' || nextState.section === 'ai-integrations')) ||
@@ -999,6 +1027,18 @@ export default function App() {
   }, 0);
   const pendingTasksCount = tasks.filter((item) => item.status !== 'Complete').length;
   const isInspectorRole = ['QC Inspector', 'Tester'].includes(user?.role);
+  const inspectorScopedTasks = isInspectorLimited
+    ? tasks.filter((t) => isTaskAssignee(t, user))
+    : tasks;
+  const scopedIirCount = inspectorScopedTasks.filter(
+    (item) => item.category === 'Inward Inspection' && isInspectionRecord(item)
+  ).length;
+  const scopedIirPendingCount = inspectorScopedTasks.filter(
+    (item) =>
+      item.category === 'Inward Inspection' &&
+      isInspectionRecord(item) &&
+      item.status !== 'Complete'
+  ).length;
   const pendingAssignedForInspectorCount = isInspectorRole
     ? tasks.filter(
       (item) =>
@@ -1069,8 +1109,7 @@ export default function App() {
   const announcementsPendingCount = pendingAnnouncements.length;
   const hasBlockingAnnouncement = !loading && pendingAnnouncements.length > 0;
   const approvalsCount = canApprove
-    ? taskApprovalsPendingCount +
-    iirToGrnPending +
+    ? iirToGrnPending +
     iirApprovalsPending +
     openGrnNcrs +
     pendingDirApprovalsCount
@@ -1155,6 +1194,19 @@ export default function App() {
       !['complaints', 'complaint-register', 'complaint-detail', 'not-found', 'unauthorized'].includes(
         activeSection
       )) ||
+      (isInspectorLimited &&
+        ![
+          'dashboard',
+          'tasks',
+          'task-iir',
+          'iirs',
+          'dirs',
+          'profile',
+          'announcements',
+          'support',
+          'not-found',
+          'unauthorized',
+        ].includes(activeSection)) ||
       (!canViewUsers && activeSection === 'users') ||
       (!canManageRbac && activeSection === 'rbac') ||
       (!isAdministration &&
@@ -1207,7 +1259,7 @@ export default function App() {
           activeSection={navActiveSection}
           ncrReviewCount={ncrReviewCount}
           drnCount={drnCount}
-          iirCount={iirCount}
+          iirCount={isInspectorLimited ? scopedIirCount : iirCount}
           firCount={firCount}
           virCount={virCount}
           grnCount={grnCount}
@@ -1242,7 +1294,7 @@ export default function App() {
             highlightPendingTasks={isInspectorRole && pendingAssignedForInspectorCount > 0}
             ncrReviewCount={ncrReviewCount}
             drnCount={drnPendingCount}
-            iirCount={iirPendingCount}
+            iirCount={isInspectorLimited ? scopedIirPendingCount : iirPendingCount}
             firCount={firPendingCount}
             virCount={virPendingCount}
             grnCount={grnPendingCount}
@@ -1307,8 +1359,8 @@ export default function App() {
               <div key="dashboard" className="section-transition">
                 <DashboardPanel
                   user={user}
-                  tasks={tasks}
-                  ncrs={ncrs}
+                  tasks={inspectorScopedTasks}
+                  ncrs={isInspectorLimited ? [] : ncrs}
                   dirs={dirs}
                   users={canViewUsers ? users : assignees}
                   loading={loading}
@@ -1617,8 +1669,8 @@ export default function App() {
             {currentSection === 'iirs' && (
               <div key="iirs" className="section-transition">
                 <IirRegisterPanel
-                  tasks={tasks}
-                  ncrs={ncrs}
+                  tasks={inspectorScopedTasks}
+                  ncrs={isInspectorLimited ? [] : ncrs}
                   loading={loading}
                   categoryMode="iir"
                   onOpenIir={(taskItem) =>
@@ -1822,19 +1874,6 @@ export default function App() {
                     })
                   }
                   onApproveTask={(taskItem, managerReviewNotes) => {
-                    if (taskItem.requiresTaskApproval && taskItem.status !== 'Review') {
-                      return runMutation(
-                        () =>
-                          qmsApi.updateTask(taskItem._id, {
-                            taskApprovalDecision: 'approve',
-                            taskApprovalNotes: managerReviewNotes || '',
-                          }),
-                        {
-                          title: `${taskItem.taskCode} Task Approved`,
-                          message: `Approved "${taskItem.title}" for execution.`,
-                        }
-                      );
-                    }
                     const hasIirData = Boolean(
                       taskItem.iirReport &&
                       (taskItem.iirReport.sampledQty > 0 ||

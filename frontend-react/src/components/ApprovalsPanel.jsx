@@ -81,10 +81,10 @@ export default function ApprovalsPanel({
     currentUser?.permissions?.approvals?.approve ??
       ['QC Manager', 'Administration'].includes(currentUser?.role)
   );
-  const [activeTab, setActiveTabState] = useState(() => (isManagerOrAdmin ? 'task' : 'iir')); // 'task' | 'grn' | 'iir' | 'ncr' | 'drn' | 'dir' | 'dispatch'
+  const [activeTab, setActiveTabState] = useState(() => (isManagerOrAdmin ? 'grn' : 'iir')); // 'grn' | 'iir' | 'ncr' | 'drn' | 'dir' | 'dispatch'
   const [slideDirClass, setSlideDirClass] = useState('qms-slide-forward');
   const tabsListRef = useRef(null);
-  const TAB_ORDER = ['task', 'grn', 'iir', 'ncr', 'drn', 'dir', 'dispatch'];
+  const TAB_ORDER = ['grn', 'iir', 'ncr', 'drn', 'dir', 'dispatch'];
   function setActiveTab(nextTab) {
     const prevIdx = TAB_ORDER.indexOf(activeTab);
     const nextIdx = TAB_ORDER.indexOf(nextTab);
@@ -115,7 +115,9 @@ export default function ApprovalsPanel({
   const [busyDirId, setBusyDirId] = useState('');
 
   const effectiveTab = isManagerOrAdmin
-    ? activeTab
+    ? activeTab === 'task'
+      ? 'grn'
+      : activeTab
     : activeTab === 'dispatch'
       ? 'dispatch'
       : 'iir';
@@ -387,8 +389,7 @@ export default function ApprovalsPanel({
   const pendingDirCount = dirs.filter(isPendingDirItem).length;
   const releaseTabMeta = useMemo(() => getApprovalsReleaseTabMeta(tasks), [tasks]);
   const totalBadgeCount = isManagerOrAdmin
-    ? pendingTaskCount +
-      pendingGrnCount +
+    ? pendingGrnCount +
       pendingIirCount +
       pendingNcrCount +
       pendingDrnCount +
@@ -825,7 +826,7 @@ export default function ApprovalsPanel({
             )}
           </div>
           <p className="panel-subtitle">
-            Manage tasks created by you, {releaseTabMeta.searchToken} releases, IIR reviews, NCR dispositions, DRN approvals,
+            Manage {releaseTabMeta.searchToken} releases, IIR reviews, NCR dispositions, DRN approvals,
             and Daily QC Work Logs (DIR).
           </p>
         </div>
@@ -858,29 +859,16 @@ export default function ApprovalsPanel({
           aria-label="Approval queues"
         >
           {isManagerOrAdmin && (
-            <>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={effectiveTab === 'task'}
-                className={`approvals-tab ${effectiveTab === 'task' ? 'is-active' : ''}`}
-                onClick={() => setActiveTab('task')}
-              >
-                <span>1. Task</span>
-                <span className="ncr-filter-count">{pendingTaskCount}</span>
-              </button>
-
-              <button
-                type="button"
-                role="tab"
-                aria-selected={effectiveTab === 'grn'}
-                className={`approvals-tab ${effectiveTab === 'grn' ? 'is-active' : ''}`}
-                onClick={() => setActiveTab('grn')}
-              >
-                <span>{releaseTabMeta.tabLabel}</span>
-                <span className="ncr-filter-count">{pendingGrnCount}</span>
-              </button>
-            </>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveTab === 'grn'}
+              className={`approvals-tab ${effectiveTab === 'grn' ? 'is-active' : ''}`}
+              onClick={() => setActiveTab('grn')}
+            >
+              <span>{releaseTabMeta.tabLabel}</span>
+              <span className="ncr-filter-count">{pendingGrnCount}</span>
+            </button>
           )}
 
           <button
@@ -890,7 +878,7 @@ export default function ApprovalsPanel({
             className={`approvals-tab ${effectiveTab === 'iir' ? 'is-active' : ''}`}
             onClick={() => setActiveTab('iir')}
           >
-            <span>{isManagerOrAdmin ? '3. IIR / FIR Approvals' : 'IIR / FIR Approvals'}</span>
+            <span>{isManagerOrAdmin ? '2. IIR / FIR Approvals' : 'IIR / FIR Approvals'}</span>
             <span className="ncr-filter-count">{pendingIirCount}</span>
           </button>
 
@@ -903,7 +891,7 @@ export default function ApprovalsPanel({
                 className={`approvals-tab ${effectiveTab === 'ncr' ? 'is-active' : ''}`}
                 onClick={() => setActiveTab('ncr')}
               >
-                <span>4. NCR Approvals</span>
+                <span>3. NCR Approvals</span>
                 <span className="ncr-filter-count">{pendingNcrCount}</span>
               </button>
 
@@ -914,7 +902,7 @@ export default function ApprovalsPanel({
                 className={`approvals-tab ${effectiveTab === 'drn' ? 'is-active' : ''}`}
                 onClick={() => setActiveTab('drn')}
               >
-                <span>5. DRN Approvals</span>
+                <span>4. DRN Approvals</span>
                 <span className="ncr-filter-count">{pendingDrnCount}</span>
               </button>
 
@@ -925,7 +913,7 @@ export default function ApprovalsPanel({
                 className={`approvals-tab ${effectiveTab === 'dir' ? 'is-active' : ''}`}
                 onClick={() => setActiveTab('dir')}
               >
-                <span>6. DIR Approvals</span>
+                <span>5. DIR Approvals</span>
                 <span className="ncr-filter-count">{pendingDirCount}</span>
               </button>
             </>
@@ -938,7 +926,7 @@ export default function ApprovalsPanel({
             className={`approvals-tab ${effectiveTab === 'dispatch' ? 'is-active' : ''}`}
             onClick={() => setActiveTab('dispatch')}
           >
-            <span>{isManagerOrAdmin ? '7. Dispatch Approvals' : 'Dispatch Approvals'}</span>
+            <span>{isManagerOrAdmin ? '6. Dispatch Approvals' : 'Dispatch Approvals'}</span>
             <span className="ncr-filter-count">{pendingDispatchCount}</span>
           </button>
           {approvalsTabIndicator.ready && (
@@ -971,16 +959,12 @@ export default function ApprovalsPanel({
         </div>
       </div>
 
-      {/* 1. Task, 3. IIR/FIR Approvals & 7. Dispatch Approvals */}
-      {(effectiveTab === 'task' || effectiveTab === 'iir' || effectiveTab === 'dispatch') &&
+      {/* 2. IIR/FIR Approvals & 6. Dispatch Approvals */}
+      {(effectiveTab === 'iir' || effectiveTab === 'dispatch') &&
         (() => {
           const isDispatchTab = effectiveTab === 'dispatch';
-          const isIirTab = effectiveTab === 'iir' || isDispatchTab;
-          const list = isDispatchTab
-            ? dispatchApprovalItems
-            : isIirTab
-              ? iirApprovalItems
-              : taskApprovalItems;
+          const isIirTab = true;
+          const list = isDispatchTab ? dispatchApprovalItems : iirApprovalItems;
           if (loading) {
             return (
               <TasksSkeletonGrid

@@ -213,26 +213,9 @@ function canUserWorkOnTask(task, user) {
   return isTaskAssignee(task, user);
 }
 
-function shouldRequireTaskApproval({
-  creatorRole = '',
-  actorEmail = '',
-  assignedToEmail = '',
-  assignedInspectors = [],
-}) {
-  const cleanCreatorRole = resolveUserRole(actorEmail, creatorRole);
-  if (
-    ['QC Inspector', 'Tester', 'QC Engineer', 'QC Engineer Vendor Line'].includes(cleanCreatorRole)
-  ) {
-    return true;
-  }
-  const cleanActor = normalizeEmail(actorEmail);
-  if (!cleanActor) return false;
-  if (normalizeEmail(assignedToEmail) === cleanActor) {
-    return true;
-  }
-  return Array.isArray(assignedInspectors)
-    ? assignedInspectors.some((a) => normalizeEmail(a?.email) === cleanActor)
-    : false;
+function shouldRequireTaskApproval() {
+  // Self-assigned and engineer-created tasks go directly to Task Manager without task approval gating.
+  return false;
 }
 
 async function resolveAssignee(rawName = '', rawEmail = '') {
@@ -776,9 +759,19 @@ export async function listTasks(req, res, next) {
     if (req.query.status) query.status = req.query.status;
     if (req.query.priority) query.priority = req.query.priority;
 
+    if (req.user?.role === 'QC Inspector') {
+      const inspEmail = normalizeEmail(req.user?.email || '');
+      query.$and = query.$and || [];
+      query.$and.push({
+        $or: [{ assignedToEmail: inspEmail }, { 'assignedInspectors.email': inspEmail }],
+      });
+    }
+
     if (req.query.q) {
       const regex = new RegExp(escapeRegExp(req.query.q.trim()), 'i');
-      query.$or = [
+      query.$and = query.$and || [];
+      query.$and.push({
+        $or: [
         { taskCode: regex },
         { iirNumber: regex },
         { title: regex },
@@ -800,7 +793,8 @@ export async function listTasks(req, res, next) {
         { 'details.grnNumber': regex },
         { 'details.workOrderNumber': regex },
         { 'details.productionOrderNumber': regex },
-      ];
+      ],
+      });
     }
 
     const tasks = await Task.find(query).sort({ createdAt: -1 });

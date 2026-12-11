@@ -8,7 +8,9 @@ import {
   GitBranch,
   Search,
   ShieldCheck,
+  X,
 } from 'lucide-react';
+import CustomSelect from './CustomSelect.jsx';
 import { SyncStatusBadge, TraceabilitySkeletonList } from './SkeletonLoaders.jsx';
 import { formatCapaSummary, getSavedCapaActivities } from '../utils/capaHelpers.js';
 import { getTaskReleaseMeta } from '../utils/releaseLabelHelpers.js';
@@ -37,6 +39,7 @@ const TRACE_FILTERS = [
   { id: 'has-drn', label: 'DRN Issued' },
   { id: 'deviation', label: 'Deviation' },
   { id: 'split', label: 'Split Batches' },
+  { id: 'has-product-id', label: 'Product ID Tracked' },
 ];
 
 function fmtDate(val) {
@@ -72,6 +75,7 @@ export default function TraceabilityPanel({
   onOpenNcrReview,
 }) {
   const [search, setSearch] = useState('');
+  const [productIdFilter, setProductIdFilter] = useState('');
   const [filterId, setFilterId] = useState('all');
 
   const records = useMemo(() => {
@@ -110,6 +114,41 @@ export default function TraceabilityPanel({
       const partNumber =
         ncr?.partNumber || d.partNumber || d.serialNumber || '';
 
+      const productEntries = [];
+      const seenProductIds = new Set();
+      const pushProduct = (rawPid, meta = {}) => {
+        const pid = String(rawPid || '').trim();
+        if (!pid) return;
+        const key = pid.toUpperCase();
+        if (!seenProductIds.has(key)) {
+          seenProductIds.add(key);
+        }
+        productEntries.push({
+          productId: pid,
+          result: meta.result || '',
+          measured: meta.measured || '',
+          specification: meta.specification || '',
+          remarks: meta.remarks || '',
+        });
+      };
+
+      if (d.productId) pushProduct(d.productId);
+      if (Array.isArray(rpt.checks)) {
+        const isDevice = task.category === 'Device Inspection';
+        for (const c of rpt.checks) {
+          const rawPid = isDevice ? c?.productId || c?.parameter : c?.productId;
+          if (rawPid) {
+            pushProduct(rawPid, {
+              result: c?.result || c?.status || '',
+              measured: c?.measured || c?.actual || '',
+              specification: c?.specification || '',
+              remarks: c?.remarks || '',
+            });
+          }
+        }
+      }
+      const productIds = Array.from(seenProductIds);
+
       return {
         id: task._id,
         task,
@@ -125,6 +164,8 @@ export default function TraceabilityPanel({
         vendorName,
         partName,
         partNumber,
+        productIds,
+        productEntries,
         receivedQty,
         lotTotalQty,
         sampledQty,
@@ -162,6 +203,8 @@ export default function TraceabilityPanel({
         vendorName: ncr.vendorName || '',
         partName: ncr.partName || '',
         partNumber: ncr.partNumber || '',
+        productIds: [],
+        productEntries: [],
         receivedQty: Number(ncr.receivedQty || 0),
         lotTotalQty: 0,
         sampledQty: Number(ncr.sampledQty || 0),
@@ -181,8 +224,19 @@ export default function TraceabilityPanel({
     return rows;
   }, [tasks, ncrs]);
 
+  const allProductIds = useMemo(() => {
+    const set = new Set();
+    for (const r of records) {
+      for (const pid of r.productIds || []) {
+        set.add(pid);
+      }
+    }
+    return Array.from(set).sort();
+  }, [records]);
+
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase();
+    const pidTerm = productIdFilter.trim().toLowerCase();
     return records.filter((rec) => {
       if (filterId === 'open-grn' && rec.grnClosed) return false;
       if (filterId === 'closed-grn' && !rec.grnClosed) return false;
@@ -190,6 +244,16 @@ export default function TraceabilityPanel({
       if (filterId === 'has-drn' && !rec.drnNumber) return false;
       if (filterId === 'deviation' && !rec.isDeviation) return false;
       if (filterId === 'split' && !rec.isSplit) return false;
+      if (filterId === 'has-product-id' && (!rec.productIds || rec.productIds.length === 0)) {
+        return false;
+      }
+
+      if (pidTerm) {
+        const hasMatchingPid = (rec.productIds || []).some((pid) =>
+          pid.toLowerCase().includes(pidTerm)
+        );
+        if (!hasMatchingPid) return false;
+      }
 
       if (!term) return true;
       const hay = [
@@ -204,6 +268,7 @@ export default function TraceabilityPanel({
         rec.vendorName,
         rec.partName,
         rec.partNumber,
+        ...(rec.productIds || []),
         rec.task?.assignedTo,
         rec.ncr?.deviationRef,
         rec.ncr?.capa?.rootCause,
@@ -216,7 +281,7 @@ export default function TraceabilityPanel({
         .toLowerCase();
       return hay.includes(term);
     });
-  }, [records, filterId, search]);
+  }, [records, filterId, search, productIdFilter]);
 
   const stats = useMemo(() => {
     const totalLots = records.length;
@@ -236,6 +301,7 @@ export default function TraceabilityPanel({
       'Vendor',
       'Part Name',
       'Part / Serial #',
+      'Product IDs',
       'GRN / PO',
       'Split Lot',
       'Received Qty',
@@ -262,6 +328,7 @@ export default function TraceabilityPanel({
           r.vendorName,
           r.partName,
           r.partNumber,
+          (r.productIds || []).join(' | '),
           r.grnNumber,
           r.isSplit ? `${r.splitGroup.part}/${r.splitGroup.total} (${r.lotTotalQty} total)` : '',
           r.receivedQty,
@@ -359,22 +426,65 @@ export default function TraceabilityPanel({
         </div>
       </div>
 
-      <div className="ncr-filter-row" role="tablist" aria-label="Filter traceability records">
-        {TRACE_FILTERS.map((f) => {
-          const active = filterId === f.id;
-          return (
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: 10,
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          marginBottom: 12,
+        }}
+      >
+        <div className="ncr-filter-row" style={{ marginBottom: 0 }} role="tablist" aria-label="Filter traceability records">
+          {TRACE_FILTERS.map((f) => {
+            const active = filterId === f.id;
+            return (
+              <button
+                key={f.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`ncr-filter-tab ${active ? 'is-active' : ''}`}
+                onClick={() => setFilterId(f.id)}
+              >
+                <span>{f.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <div style={{ minWidth: 230 }}>
+            <CustomSelect
+              id="trace-product-id-select"
+              ariaLabel="Filter by Product ID"
+              value={productIdFilter}
+              options={[
+                { value: '', label: 'All Product IDs' },
+                ...allProductIds.map((pid) => ({ value: pid, label: pid })),
+              ]}
+              placeholder="Filter by Product ID"
+              searchPlaceholder="Search Product ID..."
+              searchable
+              allowCustom
+              inlineSearch={false}
+              disabled={loading}
+              onChange={(val) => setProductIdFilter(val || '')}
+            />
+          </div>
+          {productIdFilter && (
             <button
-              key={f.id}
               type="button"
-              role="tab"
-              aria-selected={active}
-              className={`ncr-filter-tab ${active ? 'is-active' : ''}`}
-              onClick={() => setFilterId(f.id)}
+              className="btn btn-ghost"
+              style={{ height: 34, padding: '0 8px' }}
+              aria-label="Clear Product ID filter"
+              onClick={() => setProductIdFilter('')}
             >
-              <span>{f.label}</span>
+              <X size={14} />
             </button>
-          );
-        })}
+          )}
+        </div>
       </div>
 
       {loading ? (
@@ -382,8 +492,8 @@ export default function TraceabilityPanel({
       ) : filtered.length === 0 ? (
         <div className="empty-state">
           <span>
-            {search.trim() || filterId !== 'all'
-              ? 'No traceability records match your search or filter.'
+            {search.trim() || productIdFilter.trim() || filterId !== 'all'
+              ? 'No traceability records match your search or Product ID filter.'
               : 'No inspection records to trace yet.'}
           </span>
         </div>
@@ -466,6 +576,70 @@ export default function TraceabilityPanel({
                         {rec.acceptedQty} | Rej: {rec.rejectedQty}
                       </span>
                     </div>
+
+                    {rec.productEntries && rec.productEntries.length > 0 && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          gap: 6,
+                          marginTop: 8,
+                          alignItems: 'center',
+                        }}
+                      >
+                        <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#475569' }}>
+                          Product IDs:
+                        </span>
+                        {(productIdFilter.trim()
+                          ? rec.productEntries.filter((pe) =>
+                              pe.productId
+                                .toLowerCase()
+                                .includes(productIdFilter.trim().toLowerCase())
+                            )
+                          : rec.productEntries.slice(0, 8)
+                        ).map((pe, pIdx) => {
+                          const isPass = /pass|ok|accept/i.test(pe.result || '');
+                          const isFail = /fail|reject|ng/i.test(pe.result || '');
+                          return (
+                            <button
+                              key={`${pe.productId}-${pIdx}`}
+                              type="button"
+                              onClick={() => setProductIdFilter(pe.productId)}
+                              title={`Trace Product ID ${pe.productId}${
+                                pe.result ? ` (${pe.result})` : ''
+                              }${pe.remarks ? ` — ${pe.remarks}` : ''}`}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 5,
+                                padding: '2px 8px',
+                                borderRadius: 6,
+                                fontSize: '0.74rem',
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                                border: `1px solid ${
+                                  isFail ? '#fecaca' : isPass ? '#bbf7d0' : '#cbd5e1'
+                                }`,
+                                background: isFail ? '#fef2f2' : isPass ? '#f0fdf4' : '#f8fafc',
+                                color: isFail ? '#b91c1c' : isPass ? '#166534' : '#0f172a',
+                              }}
+                            >
+                              <span>{pe.productId}</span>
+                              {pe.result && (
+                                <span style={{ fontWeight: 500, opacity: 0.85 }}>
+                                  · {pe.result}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                        {!productIdFilter.trim() && rec.productEntries.length > 8 && (
+                          <span style={{ fontSize: '0.74rem', color: '#64748b' }}>
+                            +{rec.productEntries.length - 8} more
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 
