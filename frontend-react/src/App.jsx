@@ -120,6 +120,8 @@ export default function App() {
   const canManageUsers = Boolean(user?.permissions?.users?.manage);
   const isAdministration = user?.role === 'Administration';
   const isInspectorLimited = user?.role === 'QC Inspector';
+  const isQcEngineerLimited = user?.role === 'QC Engineer';
+  const isVendorEngineerLimited = user?.role === 'QC Engineer Vendor Line';
   const canManageAutomation = ['Administration', 'QC Manager'].includes(user?.role);
   const canManageRbac = Boolean(
     user?.permissions?.rbac?.manage || user?.permissions?.rbac?.view
@@ -182,6 +184,8 @@ export default function App() {
         authedUser?.role
       ) || authedUser?.permissions?.tasks?.view === false;
     const inspectorLimitedRole = authedUser?.role === 'QC Inspector';
+    const qcEngineerLimitedRole = authedUser?.role === 'QC Engineer';
+    const vendorEngineerLimitedRole = authedUser?.role === 'QC Engineer Vendor Line';
     const allowedComplaintSections = ['complaints', 'complaint-register', 'complaint-detail'];
     const allowedInspectorSections = [
       'dashboard',
@@ -189,6 +193,39 @@ export default function App() {
       'task-iir',
       'iirs',
       'firs',
+      'dirs',
+      'profile',
+      'announcements',
+      'support',
+    ];
+    const allowedQcEngineerSections = [
+      'dashboard',
+      'tasks',
+      'task-iir',
+      'approvals',
+      'traceability',
+      'reports',
+      'iirs',
+      'firs',
+      'grns',
+      'ncrs',
+      'ncr-review',
+      'drns',
+      'drn-review',
+      'dirs',
+      'profile',
+      'announcements',
+      'support',
+    ];
+    const allowedVendorEngineerSections = [
+      'dashboard',
+      'tasks',
+      'task-iir',
+      'approvals',
+      'traceability',
+      'reports',
+      'virs',
+      'dispatches',
       'dirs',
       'profile',
       'announcements',
@@ -202,6 +239,12 @@ export default function App() {
         : inspectorLimitedRole
           ? !allowedInspectorSections.includes(intended.section) &&
             !['not-found', 'unauthorized'].includes(intended.section)
+          : qcEngineerLimitedRole
+            ? !allowedQcEngineerSections.includes(intended.section) &&
+              !['not-found', 'unauthorized'].includes(intended.section)
+            : vendorEngineerLimitedRole
+              ? !allowedVendorEngineerSections.includes(intended.section) &&
+                !['not-found', 'unauthorized'].includes(intended.section)
           : (!canViewUsersRole && intended.section === 'users') ||
         (!canRbacRole && intended.section === 'rbac') ||
         (authedUser?.role !== 'Administration' &&
@@ -517,12 +560,51 @@ export default function App() {
         'announcements',
         'support',
       ];
+      const allowedQcEngineerSections = [
+        'dashboard',
+        'tasks',
+        'task-iir',
+        'approvals',
+        'traceability',
+        'reports',
+        'iirs',
+        'firs',
+        'grns',
+        'ncrs',
+        'ncr-review',
+        'drns',
+        'drn-review',
+        'dirs',
+        'profile',
+        'announcements',
+        'support',
+      ];
+      const allowedVendorEngineerSections = [
+        'dashboard',
+        'tasks',
+        'task-iir',
+        'approvals',
+        'traceability',
+        'reports',
+        'virs',
+        'dispatches',
+        'dirs',
+        'profile',
+        'announcements',
+        'support',
+      ];
       const targetSection =
         (isComplaintsOnly &&
           !allowedComplaintSections.includes(nextState.section) &&
           !['not-found', 'unauthorized'].includes(nextState.section)) ||
           (isInspectorLimited &&
             !allowedInspectorSections.includes(nextState.section) &&
+            !['not-found', 'unauthorized'].includes(nextState.section)) ||
+          (isQcEngineerLimited &&
+            !allowedQcEngineerSections.includes(nextState.section) &&
+            !['not-found', 'unauthorized'].includes(nextState.section)) ||
+          (isVendorEngineerLimited &&
+            !allowedVendorEngineerSections.includes(nextState.section) &&
             !['not-found', 'unauthorized'].includes(nextState.section)) ||
           (!canManageUsers && (nextState.section === 'users' || nextState.section === 'rbac')) ||
           (!isAdministration &&
@@ -972,7 +1054,9 @@ export default function App() {
     ['QC Manager', 'Administration'].includes(user?.role)
   );
   const canViewTraceability = Boolean(
-    user?.permissions?.traceability?.view ?? canApprove
+    isQcEngineerLimited ||
+      isVendorEngineerLimited ||
+      (user?.permissions?.traceability?.view ?? canApprove)
   );
   const currentUserEmail = String(user?.email || '').trim().toLowerCase();
   const ncrReviewCount = ncrs.filter((item) =>
@@ -1031,7 +1115,17 @@ export default function App() {
   const isInspectorRole = ['QC Inspector', 'Tester'].includes(user?.role);
   const inspectorScopedTasks = isInspectorLimited
     ? tasks.filter((t) => isTaskAssignee(t, user))
-    : tasks;
+    : isQcEngineerLimited
+      ? tasks.filter((t) => ['Inward Inspection', 'Device Inspection'].includes(t.category))
+      : isVendorEngineerLimited
+        ? tasks.filter((t) => t.category === 'Vendor-line Inspection')
+        : tasks;
+  const roleScopedNcrs =
+    isInspectorLimited || isVendorEngineerLimited
+      ? []
+      : isQcEngineerLimited
+        ? ncrs.filter((n) => !n.category || ['Inward Inspection', 'Device Inspection'].includes(n.category))
+        : ncrs;
   const scopedIirCount = inspectorScopedTasks.filter(
     (item) => item.category === 'Inward Inspection' && isInspectionRecord(item)
   ).length;
@@ -1086,7 +1180,8 @@ export default function App() {
       canApproveSubmittedIir(item, user)
   ).length;
   const hasAssignedIirApprovals = iirApprovalsPending > 0;
-  const canOpenApprovals = canApprove || hasAssignedIirApprovals;
+  const canOpenApprovals =
+    isQcEngineerLimited || isVendorEngineerLimited || canApprove || hasAssignedIirApprovals;
   const openGrnNcrs = canApprove ? ncrs.filter((item) => !item.grnClosed).length : 0;
   const pendingDirApprovalsCount = canApprove
     ? dirs.filter(
@@ -1212,6 +1307,45 @@ export default function App() {
           'task-iir',
           'iirs',
           'firs',
+          'dirs',
+          'profile',
+          'announcements',
+          'support',
+          'not-found',
+          'unauthorized',
+        ].includes(activeSection)) ||
+      (isQcEngineerLimited &&
+        ![
+          'dashboard',
+          'tasks',
+          'task-iir',
+          'approvals',
+          'traceability',
+          'reports',
+          'iirs',
+          'firs',
+          'grns',
+          'ncrs',
+          'ncr-review',
+          'drns',
+          'drn-review',
+          'dirs',
+          'profile',
+          'announcements',
+          'support',
+          'not-found',
+          'unauthorized',
+        ].includes(activeSection)) ||
+      (isVendorEngineerLimited &&
+        ![
+          'dashboard',
+          'tasks',
+          'task-iir',
+          'approvals',
+          'traceability',
+          'reports',
+          'virs',
+          'dispatches',
           'dirs',
           'profile',
           'announcements',
@@ -1372,7 +1506,7 @@ export default function App() {
                 <DashboardPanel
                   user={user}
                   tasks={inspectorScopedTasks}
-                  ncrs={isInspectorLimited ? [] : ncrs}
+                  ncrs={roleScopedNcrs}
                   dirs={dirs}
                   users={canViewUsers ? users : assignees}
                   loading={loading}
@@ -1412,8 +1546,8 @@ export default function App() {
             {currentSection === 'tasks' && (
               <div key="tasks" className="section-transition">
                 <TasksPanel
-                  items={tasks}
-                  ncrs={ncrs}
+                  items={inspectorScopedTasks}
+                  ncrs={roleScopedNcrs}
                   users={canViewUsers ? users : assignees}
                   currentUser={user}
                   loading={loading}
@@ -1610,7 +1744,7 @@ export default function App() {
             {currentSection === 'ncrs' && (
               <div key="ncrs" className="section-transition">
                 <NcrPanel
-                  items={ncrs}
+                  items={roleScopedNcrs}
                   currentUser={user}
                   loading={loading}
                   onOpenLinkedIir={(linkedTaskId) =>
@@ -1632,7 +1766,7 @@ export default function App() {
             {currentSection === 'drns' && (
               <div key="drns" className="section-transition">
                 <DrnPanel
-                  items={ncrs}
+                  items={roleScopedNcrs}
                   loading={loading}
                   onOpenLinkedIir={(linkedTaskId) =>
                     syncRouteState({
@@ -1682,7 +1816,7 @@ export default function App() {
               <div key="iirs" className="section-transition">
                 <IirRegisterPanel
                   tasks={inspectorScopedTasks}
-                  ncrs={isInspectorLimited ? [] : ncrs}
+                  ncrs={roleScopedNcrs}
                   loading={loading}
                   categoryMode="iir"
                   onOpenIir={(taskItem) =>
@@ -1700,7 +1834,7 @@ export default function App() {
               <div key="firs" className="section-transition">
                 <IirRegisterPanel
                   tasks={inspectorScopedTasks}
-                  ncrs={isInspectorLimited ? [] : ncrs}
+                  ncrs={roleScopedNcrs}
                   loading={loading}
                   categoryMode="fir"
                   onOpenIir={(taskItem) =>
@@ -1717,8 +1851,8 @@ export default function App() {
             {currentSection === 'virs' && (
               <div key="virs" className="section-transition">
                 <IirRegisterPanel
-                  tasks={tasks}
-                  ncrs={ncrs}
+                  tasks={inspectorScopedTasks}
+                  ncrs={roleScopedNcrs}
                   loading={loading}
                   categoryMode="vir"
                   onOpenIir={(taskItem) =>
@@ -1735,8 +1869,8 @@ export default function App() {
             {currentSection === 'grns' && (
               <div key="grns" className="section-transition">
                 <GrnRegisterPanel
-                  tasks={tasks}
-                  ncrs={ncrs}
+                  tasks={inspectorScopedTasks}
+                  ncrs={roleScopedNcrs}
                   loading={loading}
                   onOpenIir={(taskItem) =>
                     syncRouteState({
@@ -1753,7 +1887,7 @@ export default function App() {
             {currentSection === 'dispatches' && (
               <div key="dispatches" className="section-transition">
                 <DispatchRegisterPanel
-                  tasks={tasks}
+                  tasks={inspectorScopedTasks}
                   loading={loading}
                   onOpenIir={(taskItem) =>
                     syncRouteState({
@@ -1863,8 +1997,8 @@ export default function App() {
             {currentSection === 'approvals' && canOpenApprovals && (
               <div key="approvals" className="section-transition">
                 <ApprovalsPanel
-                  tasks={tasks}
-                  ncrs={ncrs}
+                  tasks={inspectorScopedTasks}
+                  ncrs={roleScopedNcrs}
                   dirs={dirs}
                   currentUser={user}
                   loading={loading}
@@ -1993,8 +2127,8 @@ export default function App() {
             {currentSection === 'traceability' && canViewTraceability && (
               <div key="traceability" className="section-transition">
                 <TraceabilityPanel
-                  tasks={tasks}
-                  ncrs={ncrs}
+                  tasks={inspectorScopedTasks}
+                  ncrs={roleScopedNcrs}
                   loading={loading}
                   onOpenTasks={(taskItem) =>
                     syncRouteState({
@@ -2026,8 +2160,8 @@ export default function App() {
               <div key="reports" className="section-transition">
                 <ReportsPanel
                   user={user}
-                  tasks={tasks}
-                  ncrs={ncrs}
+                  tasks={inspectorScopedTasks}
+                  ncrs={roleScopedNcrs}
                   dirs={dirs}
                   complaints={complaints}
                   loading={loading}

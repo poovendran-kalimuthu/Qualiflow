@@ -74,6 +74,8 @@ export default function Sidebar({
   const canManageUsers = Boolean(user?.permissions?.users?.view);
   const isAdministration = user?.role === 'Administration';
   const isInspectorLimited = user?.role === 'QC Inspector';
+  const isQcEngineerLimited = user?.role === 'QC Engineer';
+  const isVendorEngineerLimited = user?.role === 'QC Engineer Vendor Line';
   const canManageAutomation = ['Administration', 'QC Manager'].includes(user?.role);
   const canManageMasters = Boolean(
     ['Administration', 'QC Manager', 'QC Engineer', 'QC Engineer Vendor Line'].includes(
@@ -84,13 +86,71 @@ export default function Sidebar({
     user?.permissions?.approvals?.approve ??
     ['QC Manager', 'Administration'].includes(user?.role)
   );
-  const showApprovalsLink = canOpenApprovals !== undefined ? canOpenApprovals : canApprove;
+  const showApprovalsLink =
+    isQcEngineerLimited ||
+    isVendorEngineerLimited ||
+    (canOpenApprovals !== undefined ? canOpenApprovals : canApprove);
 
   const registerItems = useMemo(() => {
     if (isInspectorLimited) {
+      if (isVendorEngineerLimited) {
       return [
+        { id: 'virs', label: 'VIR Register', count: virCount, icon: Factory },
+        { id: 'dispatches', label: 'Dispatch Register', count: dispatchCount, icon: PackageCheck },
+        {
+          id: 'dirs',
+          label: 'DIR Register',
+          count: dirPendingCount,
+          alert: dirPendingCount > 0,
+          icon: ClipboardList,
+        },
+      ];
+    }
+    return [
         { id: 'iirs', label: 'IIR Register', count: iirCount, icon: FileCheck2 },
         { id: 'firs', label: 'FIR Register', count: firCount, icon: Cpu },
+        {
+          id: 'dirs',
+          label: 'DIR Register',
+          count: dirPendingCount,
+          alert: dirPendingCount > 0,
+          icon: ClipboardList,
+        },
+      ];
+    }
+    if (isQcEngineerLimited) {
+      if (isVendorEngineerLimited) {
+      return [
+        { id: 'virs', label: 'VIR Register', count: virCount, icon: Factory },
+        { id: 'dispatches', label: 'Dispatch Register', count: dispatchCount, icon: PackageCheck },
+        {
+          id: 'dirs',
+          label: 'DIR Register',
+          count: dirPendingCount,
+          alert: dirPendingCount > 0,
+          icon: ClipboardList,
+        },
+      ];
+    }
+    return [
+        { id: 'iirs', label: 'IIR Register', count: iirCount, icon: FileCheck2 },
+        { id: 'firs', label: 'FIR Register', count: firCount, icon: Cpu },
+        { id: 'grns', label: 'GRN / Order Register', count: grnCount, icon: PackageCheck },
+        { id: 'ncrs', label: 'NCR Register', count: ncrReviewCount, alert: true, icon: AlertTriangle },
+        { id: 'drns', label: 'DRN Register', count: drnCount, icon: FileX2 },
+        {
+          id: 'dirs',
+          label: 'DIR Register',
+          count: dirPendingCount,
+          alert: dirPendingCount > 0,
+          icon: ClipboardList,
+        },
+      ];
+    }
+    if (isVendorEngineerLimited) {
+      return [
+        { id: 'virs', label: 'VIR Register', count: virCount, icon: Factory },
+        { id: 'dispatches', label: 'Dispatch Register', count: dispatchCount, icon: PackageCheck },
         {
           id: 'dirs',
           label: 'DIR Register',
@@ -121,6 +181,8 @@ export default function Sidebar({
     ];
   }, [
     isInspectorLimited,
+    isQcEngineerLimited,
+    isVendorEngineerLimited,
     iirCount,
     firCount,
     virCount,
@@ -394,7 +456,7 @@ export default function Sidebar({
                 </button>
               )}
 
-              {!isInspectorLimited && canApprove && matchesTerm('Traceability') && (
+              {!isInspectorLimited && (canApprove || isQcEngineerLimited || isVendorEngineerLimited) && matchesTerm('Traceability') && (
                 <button
                   type="button"
                   className={`sidebar-item ${activeSection === 'traceability' ? 'active' : ''}`}
@@ -544,7 +606,7 @@ export default function Sidebar({
         )}
 
         {/* Field Failure & Complaints Module (between Registers and Users) */}
-        {!isInspectorLimited && matchesTerm('Field Complaints') && (
+        {!isInspectorLimited && !isQcEngineerLimited && !isVendorEngineerLimited && matchesTerm('Field Complaints') && (
           <>
             {collapsed ? (
               <div className="sidebar-dot-sep" aria-hidden="true">

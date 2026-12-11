@@ -77,11 +77,15 @@ export default function ApprovalsPanel({
   onOpenNcrReview,
 }) {
   const isQcManager = currentUser?.role === 'QC Manager';
+  const isQcEngineerLimited = currentUser?.role === 'QC Engineer';
+  const isVendorEngineerLimited = currentUser?.role === 'QC Engineer Vendor Line';
   const isManagerOrAdmin = Boolean(
     currentUser?.permissions?.approvals?.approve ??
       ['QC Manager', 'Administration'].includes(currentUser?.role)
   );
-  const [activeTab, setActiveTabState] = useState(() => (isManagerOrAdmin ? 'grn' : 'iir')); // 'grn' | 'iir' | 'ncr' | 'drn' | 'dir' | 'dispatch'
+  const [activeTab, setActiveTabState] = useState(() =>
+    isManagerOrAdmin ? 'grn' : isVendorEngineerLimited ? 'dispatch' : 'iir'
+  ); // 'grn' | 'iir' | 'ncr' | 'drn' | 'dir' | 'dispatch'
   const [slideDirClass, setSlideDirClass] = useState('qms-slide-forward');
   const tabsListRef = useRef(null);
   const TAB_ORDER = ['grn', 'iir', 'ncr', 'drn', 'dir', 'dispatch'];
@@ -118,9 +122,11 @@ export default function ApprovalsPanel({
     ? activeTab === 'task'
       ? 'grn'
       : activeTab
-    : activeTab === 'dispatch'
+    : isVendorEngineerLimited
       ? 'dispatch'
-      : 'iir';
+      : activeTab === 'dispatch' && !isQcEngineerLimited
+        ? 'dispatch'
+        : 'iir';
   const term = search.trim().toLowerCase();
   const approvalsTabIndicator = useSlidingTabIndicator(tabsListRef, effectiveTab);
 
@@ -871,16 +877,18 @@ export default function ApprovalsPanel({
             </button>
           )}
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={effectiveTab === 'iir'}
-            className={`approvals-tab ${effectiveTab === 'iir' ? 'is-active' : ''}`}
-            onClick={() => setActiveTab('iir')}
-          >
-            <span>{isManagerOrAdmin ? '2. IIR / FIR Approvals' : 'IIR / FIR Approvals'}</span>
-            <span className="ncr-filter-count">{pendingIirCount}</span>
-          </button>
+          {!isVendorEngineerLimited && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveTab === 'iir'}
+              className={`approvals-tab ${effectiveTab === 'iir' ? 'is-active' : ''}`}
+              onClick={() => setActiveTab('iir')}
+            >
+              <span>{isManagerOrAdmin ? '2. IIR / FIR Approvals' : 'IIR / FIR Approvals'}</span>
+              <span className="ncr-filter-count">{pendingIirCount}</span>
+            </button>
+          )}
 
           {isManagerOrAdmin && (
             <>
@@ -919,16 +927,18 @@ export default function ApprovalsPanel({
             </>
           )}
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={effectiveTab === 'dispatch'}
-            className={`approvals-tab ${effectiveTab === 'dispatch' ? 'is-active' : ''}`}
-            onClick={() => setActiveTab('dispatch')}
-          >
-            <span>{isManagerOrAdmin ? '6. Dispatch Approvals' : 'Dispatch Approvals'}</span>
-            <span className="ncr-filter-count">{pendingDispatchCount}</span>
-          </button>
+          {!isQcEngineerLimited && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveTab === 'dispatch'}
+              className={`approvals-tab ${effectiveTab === 'dispatch' ? 'is-active' : ''}`}
+              onClick={() => setActiveTab('dispatch')}
+            >
+              <span>{isManagerOrAdmin ? '6. Dispatch Approvals' : 'Dispatch Approvals'}</span>
+              <span className="ncr-filter-count">{pendingDispatchCount}</span>
+            </button>
+          )}
           {approvalsTabIndicator.ready && (
             <span
               className="qms-tab-indicator"

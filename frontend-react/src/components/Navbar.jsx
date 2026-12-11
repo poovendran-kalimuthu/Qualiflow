@@ -174,6 +174,8 @@ export default function Navbar({
   const canViewUsers = Boolean(user?.permissions?.users?.view);
   const isAdministration = user?.role === 'Administration';
   const isInspectorLimited = user?.role === 'QC Inspector';
+  const isQcEngineerLimited = user?.role === 'QC Engineer';
+  const isVendorEngineerLimited = user?.role === 'QC Engineer Vendor Line';
   const canManageAutomation = ['Administration', 'QC Manager'].includes(user?.role);
   const canManageMasters = Boolean(
     ['Administration', 'QC Manager', 'QC Engineer', 'QC Engineer Vendor Line'].includes(
@@ -187,9 +189,12 @@ export default function Navbar({
     user?.permissions?.approvals?.approve ??
     ['QC Manager', 'Administration'].includes(user?.role)
   );
-  const showApprovalsLink = canOpenApprovals !== undefined ? canOpenApprovals : canApprove;
+  const showApprovalsLink =
+    isQcEngineerLimited ||
+    isVendorEngineerLimited ||
+    (canOpenApprovals !== undefined ? canOpenApprovals : canApprove);
   const canViewTraceability = Boolean(
-    user?.permissions?.traceability?.view ?? canApprove
+    isQcEngineerLimited || isVendorEngineerLimited || (user?.permissions?.traceability?.view ?? canApprove)
   );
   const dbConnected = health?.database === 'connected';
   const magneticSignOut = useMagneticButton();
@@ -448,7 +453,13 @@ export default function Navbar({
   ];
 
   const registerCards = allRegisterCards.filter((card) =>
-    isInspectorLimited ? ['iirs', 'firs', 'dirs'].includes(card.id) : true
+    isInspectorLimited
+      ? ['iirs', 'firs', 'dirs'].includes(card.id)
+      : isQcEngineerLimited
+        ? ['iirs', 'firs', 'grns', 'ncrs', 'drns', 'dirs'].includes(card.id)
+        : isVendorEngineerLimited
+          ? ['virs', 'dispatches', 'dirs'].includes(card.id)
+          : true
   );
 
   const isRegisterSection = [

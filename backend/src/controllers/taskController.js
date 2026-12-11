@@ -765,6 +765,16 @@ export async function listTasks(req, res, next) {
       query.$and.push({
         $or: [{ assignedToEmail: inspEmail }, { 'assignedInspectors.email': inspEmail }],
       });
+    } else if (req.user?.role === 'QC Engineer') {
+      query.$and = query.$and || [];
+      query.$and.push({
+        category: { $in: ['Inward Inspection', 'Device Inspection'] },
+      });
+    } else if (req.user?.role === 'QC Engineer Vendor Line') {
+      query.$and = query.$and || [];
+      query.$and.push({
+        category: 'Vendor-line Inspection',
+      });
     }
 
     if (req.query.q) {
