@@ -39,6 +39,7 @@ import AnnouncementBlockingModal from './components/AnnouncementBlockingModal.js
 import UsersPanel from './components/UsersPanel.jsx';
 import RbacMatrixPanel from './components/RbacMatrixPanel.jsx';
 import AdminFlushPanel from './components/AdminFlushPanel.jsx';
+import AiIntegrationsPanel from './components/AiIntegrationsPanel.jsx';
 import AutomationCenterPanel from './components/AutomationCenterPanel.jsx';
 import MastersPanel from './components/MastersPanel.jsx';
 import {
@@ -187,7 +188,8 @@ export default function App() {
         !['not-found', 'unauthorized'].includes(intended.section)
         : (!canViewUsersRole && intended.section === 'users') ||
         (!canRbacRole && intended.section === 'rbac') ||
-        (authedUser?.role !== 'Administration' && intended.section === 'db-flush') ||
+        (authedUser?.role !== 'Administration' &&
+          (intended.section === 'db-flush' || intended.section === 'ai-integrations')) ||
         (!['Administration', 'QC Manager'].includes(authedUser?.role) &&
           intended.section === 'automation') ||
         (!canTraceRole && intended.section === 'traceability');
@@ -493,7 +495,8 @@ export default function App() {
           !allowedComplaintSections.includes(nextState.section) &&
           !['not-found', 'unauthorized'].includes(nextState.section)) ||
           (!canManageUsers && (nextState.section === 'users' || nextState.section === 'rbac')) ||
-          (!isAdministration && nextState.section === 'db-flush') ||
+          (!isAdministration &&
+          (nextState.section === 'db-flush' || nextState.section === 'ai-integrations')) ||
           (!canManageAutomation && nextState.section === 'automation')
           ? 'unauthorized'
           : nextState.section;
@@ -594,7 +597,8 @@ export default function App() {
           )) ||
         (!canViewUsers && nextSection === 'users') ||
         (!canManageRbac && nextSection === 'rbac') ||
-        (!isAdministration && nextSection === 'db-flush') ||
+        (!isAdministration &&
+          (nextSection === 'db-flush' || nextSection === 'ai-integrations')) ||
         (!canManageAutomation && nextSection === 'automation')
       ) {
         nextSection = 'unauthorized';
@@ -1153,7 +1157,8 @@ export default function App() {
       )) ||
       (!canViewUsers && activeSection === 'users') ||
       (!canManageRbac && activeSection === 'rbac') ||
-      (!isAdministration && activeSection === 'db-flush') ||
+      (!isAdministration &&
+      (activeSection === 'db-flush' || activeSection === 'ai-integrations')) ||
       (!canManageAutomation && activeSection === 'automation') ||
       (!loading && !canOpenApprovals && activeSection === 'approvals') ||
       (!canViewTraceability && activeSection === 'traceability')
@@ -2106,6 +2111,12 @@ export default function App() {
             {currentSection === 'automation' && canManageAutomation && (
               <div key="automation" className="section-transition">
                 <AutomationCenterPanel currentUser={user} />
+              </div>
+            )}
+
+            {currentSection === 'ai-integrations' && isAdministration && (
+              <div key="ai-integrations" className="section-transition">
+                <AiIntegrationsPanel currentUser={user} />
               </div>
             )}
 

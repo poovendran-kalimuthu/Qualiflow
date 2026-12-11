@@ -286,15 +286,21 @@ export async function reviewNcr(req, res, next) {
     const managerNotes = String(req.body?.managerNotes ?? '').trim();
     const deviationRef = String(req.body?.deviationRef ?? '').trim();
 
+    if (rawAction === 'close_grn' && role !== 'QC Manager') {
+      return res.status(403).json({
+        error: 'Access denied: GRN approval and closure can only be performed by a QC Manager.',
+      });
+    }
+
     if (
       !isManagerOrAdmin &&
-      ['close_grn', 'approve_ncr', 'approve_drn', 'update_drn', 'return_to_engineer'].includes(
+      ['approve_ncr', 'approve_drn', 'update_drn', 'return_to_engineer'].includes(
         rawAction
       )
     ) {
       return res.status(403).json({
         error:
-          'Only a QC Manager or Administrator can approve NCRs, approve or edit DRNs, or close GRN.',
+          'Only a QC Manager or Administrator can approve NCRs, approve or edit DRNs.',
       });
     }
 

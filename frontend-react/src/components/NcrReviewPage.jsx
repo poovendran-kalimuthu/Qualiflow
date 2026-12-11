@@ -164,6 +164,7 @@ export default function NcrReviewPage({
     );
   }
 
+  const isQcManager = currentUser?.role === 'QC Manager';
   const isManagerOrAdmin = Boolean(
     currentUser?.permissions?.approvals?.approve ??
       ['QC Manager', 'Administration'].includes(currentUser?.role)
@@ -1283,7 +1284,7 @@ export default function NcrReviewPage({
                       <span>{busy ? 'Processing...' : 'Reject & Move to DRN'}</span>
                     </button>
 
-                    {awaitingGrnApproval && (
+                    {awaitingGrnApproval && isQcManager && (
                       <button
                         type="button"
                         className="btn btn-primary tm-btn-icon"
@@ -1773,18 +1774,24 @@ export default function NcrReviewPage({
                     />
                   </div>
 
-                  <div className="ncr-review-bar" style={{ paddingTop: 10, justifyContent: 'flex-end' }}>
-                    <button
-                      type="button"
-                      className="btn btn-primary tm-btn-icon"
-                      disabled={busy}
-                      title="Approve disposition and close linked GRN"
-                      onClick={() => handleNcrAction('close_grn')}
-                    >
-                      <CheckCircle2 size={14} strokeWidth={1.85} aria-hidden="true" />
-                      <span>{busy ? 'Approving...' : 'Approve & Close GRN'}</span>
-                    </button>
-                  </div>
+                  {isQcManager ? (
+                    <div className="ncr-review-bar" style={{ paddingTop: 10, justifyContent: 'flex-end' }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary tm-btn-icon"
+                        disabled={busy}
+                        title="Approve disposition and close linked GRN"
+                        onClick={() => handleNcrAction('close_grn')}
+                      >
+                        <CheckCircle2 size={14} strokeWidth={1.85} aria-hidden="true" />
+                        <span>{busy ? 'Approving...' : 'Approve & Close GRN'}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="notice-info" style={{ marginTop: 10 }}>
+                      Only a <strong>QC Manager</strong> can approve and close the GRN.
+                    </div>
+                  )}
                 </>
               )}
             </div>

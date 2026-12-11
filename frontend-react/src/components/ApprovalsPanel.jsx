@@ -76,6 +76,7 @@ export default function ApprovalsPanel({
   onOpenDirs,
   onOpenNcrReview,
 }) {
+  const isQcManager = currentUser?.role === 'QC Manager';
   const isManagerOrAdmin = Boolean(
     currentUser?.permissions?.approvals?.approve ??
       ['QC Manager', 'Administration'].includes(currentUser?.role)
@@ -796,7 +797,9 @@ export default function ApprovalsPanel({
                   {isOpen && isManagerOrAdmin
                     ? isDrnQueue
                       ? isDrnApprovedRecord(ncr)
-                        ? 'Close GRN'
+                        ? isQcManager
+                          ? 'Close GRN'
+                          : 'View (QC Mgr Only)'
                         : 'Approve DRN'
                       : 'Verify NCR'
                     : 'View'}
@@ -2038,8 +2041,10 @@ export default function ApprovalsPanel({
           if (!timelineTask) return;
           setReleaseOrderNoById((prev) => ({ ...prev, [timelineTask._id]: val }));
         }}
-        onApprove={(t) =>
-          handleTaskDecision(t, timelineModalMode === 'grn' ? 'close_grn' : 'approve')
+        onApprove={
+          timelineModalMode === 'grn' && !isQcManager
+            ? undefined
+            : (t) => handleTaskDecision(t, timelineModalMode === 'grn' ? 'close_grn' : 'approve')
         }
         onReturn={(t) => handleTaskDecision(t, 'return')}
         onDownloadPdf={downloadIirPdfReport}

@@ -10,6 +10,7 @@
     "seed": "node src/seed.js"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "exceljs": "^4.4.0",
@@ -22,6 +23,7 @@
     "morgan": "^1.10.0",
     "nodemailer": "^10.6.6",
     "pdfkit": "^0.21.0",
-    "socket.io": "^4.8.4"
+    "socket.io": "^4.8.4",
+    "zod": "^4.6.7"
   }
 }

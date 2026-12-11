@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Lock, RotateCcw, Save, ShieldCheck } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Lock, RotateCcw, Save, Search, ShieldCheck } from 'lucide-react';
 import { RbacSkeletonRows, SyncStatusBadge } from './SkeletonLoaders.jsx';
 import { reportAlert } from '../utils/toastBus.js';
 
@@ -16,64 +16,164 @@ const ROLE_META = [
 
 const FALLBACK_CATALOG = [
   {
+    category: 'Users & Access',
     resource: 'users',
     action: 'view',
     label: 'View Users Directory',
-    description: 'Open User Management and view team accounts',
+    description: 'Open User Management and view team accounts, roles, and active status',
   },
   {
+    category: 'Users & Access',
     resource: 'users',
     action: 'manage',
     label: 'Create & Manage Users',
-    description: 'Add, edit, change roles, and remove non-Admin users',
+    description: 'Add new users, edit profiles/designations, assign roles, and remove non-Admin users',
   },
   {
+    category: 'Users & Access',
+    resource: 'rbac',
+    action: 'view',
+    label: 'View Role Permissions',
+    description: 'View the Access Control & Role Permissions matrix',
+    adminOnly: true,
+  },
+  {
+    category: 'Users & Access',
+    resource: 'rbac',
+    action: 'manage',
+    label: 'Modify Role Permissions',
+    description: 'Update and reset role permission policies across QMS modules',
+    adminOnly: true,
+  },
+  {
+    category: 'Inspections & Registers',
     resource: 'tasks',
     action: 'view',
-    label: 'View Tasks & Registers',
-    description: 'View Task Manager, NCR Register, and DRN Register',
+    label: 'View Tasks & Inspection Registers',
+    description: 'Access Task Manager, IIR, FIR, VIR, GRN/Order, Dispatch, NCR, and DRN registers',
   },
   {
+    category: 'Inspections & Registers',
     resource: 'tasks',
     action: 'create',
-    label: 'Create Tasks',
-    description: 'Create Inward, Device, and Vendor-line inspection tasks',
+    label: 'Create & Assign Inspection Tasks',
+    description: 'Create Inward, Device, and Vendor-line tasks and split quantities across inspectors',
   },
   {
+    category: 'Inspections & Registers',
     resource: 'tasks',
     action: 'update',
-    label: 'Work & Update IIR',
-    description: 'Accept tasks, record checks, and submit IIR reports',
+    label: 'Execute Inspections & Submit IIR/FIR/VIR',
+    description: 'Accept tasks, record measurements/checkpoints, save drafts, and submit reports',
   },
   {
+    category: 'Inspections & Registers',
     resource: 'tasks',
     action: 'delete',
     label: 'Delete Unaccepted Tasks',
-    description: 'Delete own tasks before inspector acceptance',
+    description: 'Delete own inspection tasks before inspector acceptance',
   },
   {
+    category: 'Inspections & Registers',
+    resource: 'tasks',
+    action: 'editMaster',
+    label: 'Edit Inspection Master Data',
+    description: 'Edit Part Name, Vendor, Qty, GRN, and Part No. on IIR, FIR, and VIR records',
+  },
+  {
+    category: 'NCR, DRN & Approvals',
     resource: 'ncrs',
     action: 'work',
-    label: 'NCR CAPA & Disposition',
-    description: 'Edit Part/Vendor, add CAPA, and submit NCRs for approval',
+    label: 'NCR CAPA & Disposition Proposals',
+    description: 'Edit NCR metadata, record Root Cause/CAPA, and submit disposition proposals',
   },
   {
+    category: 'NCR, DRN & Approvals',
     resource: 'approvals',
     action: 'approve',
-    label: 'Approvals & GRN Closure',
-    description: 'Access Approvals and approve Tasks, IIRs, NCRs, DRNs, and GRNs',
+    label: 'Approve Tasks, IIRs, NCRs & DRNs',
+    description: 'Review submitted inspections, approve/return NCRs, issue/edit DRNs, and grant conditional approvals',
   },
   {
+    category: 'NCR, DRN & Approvals',
+    resource: 'grn',
+    action: 'approve',
+    label: 'Approve & Close GRN / Work Orders',
+    description: 'Final GRN verification and closure after inspection & DRN completion (QC Manager only)',
+    qcManagerOnly: true,
+  },
+  {
+    category: 'NCR, DRN & Approvals',
     resource: 'traceability',
     action: 'view',
-    label: 'Lot Traceability',
-    description: 'View end-to-end Traceability chain and export CSV reports',
+    label: 'Lot Traceability & CSV Export',
+    description: 'View end-to-end Material -> Task -> IIR -> NCR -> DRN -> GRN traceability and export CSV',
   },
   {
+    category: 'Daily Logs, Masters & Reports',
+    resource: 'dirs',
+    action: 'manage',
+    label: 'Daily Inspection Report (DIR) Work Log',
+    description: 'Log daily QC worked hours/split tasks and view DIR records',
+  },
+  {
+    category: 'Daily Logs, Masters & Reports',
+    resource: 'masters',
+    action: 'manage',
+    label: 'Manage Masters & Formatting Variables',
+    description: 'Add, edit, and maintain Vendors, Parts, Devices, Parameters, and Format Variables',
+  },
+  {
+    category: 'Daily Logs, Masters & Reports',
+    resource: 'reports',
+    action: 'export',
+    label: 'Generate & Export PDF/Excel Reports',
+    description: 'Generate controlled IIR, FIR, VIR, NCR, DRN, GRN, Dispatch, and Summary reports',
+  },
+  {
+    category: 'Complaints, Automation & System',
     resource: 'complaints',
     action: 'access',
-    label: 'Field Complaints Access',
-    description: 'Register, inspect, update, and manage Field Complaints',
+    label: 'Field Complaints & Department Routing',
+    description: 'Register field complaints, track timelines, and submit department review reports',
+  },
+  {
+    category: 'Complaints, Automation & System',
+    resource: 'complaints',
+    action: 'delete',
+    label: 'Delete Field Complaint Cases',
+    description: 'Permanently delete field complaint records (Administration only)',
+    adminOnly: true,
+  },
+  {
+    category: 'Complaints, Automation & System',
+    resource: 'automation',
+    action: 'manage',
+    label: 'Automation Center & Google Drive Sync',
+    description: 'Configure scheduled daily PDF/Excel archival, Google Drive OAuth, and manual/cancel runs',
+  },
+  {
+    category: 'Complaints, Automation & System',
+    resource: 'announcements',
+    action: 'manage',
+    label: 'Publish & Manage Announcements',
+    description: 'Create, edit, archive, and broadcast mandatory QMS announcements',
+  },
+  {
+    category: 'Complaints, Automation & System',
+    resource: 'mcp',
+    action: 'manage',
+    label: 'AI Integrations (ChatGPT MCP)',
+    description: 'Manage ChatGPT OAuth 2.1 connectors, MCP tools, permissions, and audit logs',
+    adminOnly: true,
+  },
+  {
+    category: 'Complaints, Automation & System',
+    resource: 'admin',
+    action: 'flush',
+    label: 'Database Flush & Counter Reset',
+    description: 'Password-verified operational data wipe and counter reset',
+    adminOnly: true,
   },
 ];
 
@@ -93,6 +193,8 @@ export default function RbacMatrixPanel({
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [error, setError] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('All');
+  const [permSearch, setPermSearch] = useState('');
 
   useEffect(() => {
     if (rbacConfig?.permissions) {
@@ -101,10 +203,40 @@ export default function RbacMatrixPanel({
     }
   }, [rbacConfig]);
 
-  const catalog =
-    Array.isArray(rbacConfig?.catalog) && rbacConfig.catalog.length > 0
-      ? rbacConfig.catalog
-      : FALLBACK_CATALOG;
+  const catalog = useMemo(
+    () =>
+      Array.isArray(rbacConfig?.catalog) && rbacConfig.catalog.length > 0
+        ? rbacConfig.catalog
+        : FALLBACK_CATALOG,
+    [rbacConfig]
+  );
+
+  const categories = useMemo(() => {
+    const seen = new Set();
+    const list = ['All'];
+    for (const p of catalog) {
+      const cat = p.category || 'General';
+      if (!seen.has(cat)) {
+        seen.add(cat);
+        list.push(cat);
+      }
+    }
+    return list;
+  }, [catalog]);
+
+  const filteredCatalog = useMemo(() => {
+    const term = permSearch.trim().toLowerCase();
+    return catalog.filter((perm) => {
+      const cat = perm.category || 'General';
+      if (categoryFilter !== 'All' && cat !== categoryFilter) return false;
+      if (!term) return true;
+      return (
+        (perm.label || '').toLowerCase().includes(term) ||
+        (perm.description || '').toLowerCase().includes(term) ||
+        `${perm.resource}.${perm.action}`.toLowerCase().includes(term)
+      );
+    });
+  }, [catalog, categoryFilter, permSearch]);
 
   const isDirty = useMemo(() => {
     if (!rbacConfig?.permissions) return false;
@@ -115,8 +247,11 @@ export default function RbacMatrixPanel({
     return Boolean(draft?.[role]?.[resource]?.[action]);
   }
 
-  function handleTogglePermission(role, resource, action) {
-    if (role === 'Administration' || saving || resetting) return;
+  function handleTogglePermission(role, perm) {
+    if (role === 'Administration' || perm.qcManagerOnly || perm.adminOnly || saving || resetting) {
+      return;
+    }
+    const { resource, action } = perm;
     setError('');
     setDraft((prev) => {
       const next = clonePermissionsMap(prev);
@@ -218,6 +353,42 @@ export default function RbacMatrixPanel({
         </div>
       )}
 
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: 10,
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          marginBottom: 14,
+        }}
+      >
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {categories.map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              className={`approvals-tab ${categoryFilter === cat ? 'is-active' : ''}`}
+              style={{ padding: '6px 12px', fontSize: '0.78rem' }}
+              onClick={() => setCategoryFilter(cat)}
+            >
+              {cat}
+            </button>
+          ))}
+        </div>
+        <div className="kb-search-box" style={{ minWidth: 220 }}>
+          <span className="kb-search-icon" aria-hidden="true">
+            <Search size={14} />
+          </span>
+          <input
+            type="search"
+            placeholder="Filter operations..."
+            value={permSearch}
+            onChange={(e) => setPermSearch(e.target.value)}
+          />
+        </div>
+      </div>
+
       <div className="table-wrap">
         <table className="rbac-matrix-table">
           <thead>
@@ -242,41 +413,85 @@ export default function RbacMatrixPanel({
             {loading || !rbacConfig?.permissions ? (
               <RbacSkeletonRows count={6} />
             ) : (
-              catalog.map((perm) => {
+              filteredCatalog.map((perm, idx) => {
                 const key = `${perm.resource}.${perm.action}`;
+                const cat = perm.category || 'General';
+                const prevCat = idx > 0 ? filteredCatalog[idx - 1].category || 'General' : null;
+                const showGroupHeader = cat !== prevCat;
                 return (
-                  <tr key={key}>
-                    <td>
-                      <div className="rbac-perm-meta">
-                        <strong>{perm.label}</strong>
-                        <span>{perm.description}</span>
-                      </div>
-                    </td>
-                    {ROLE_META.map((item) => {
-                      const checked = item.locked
-                        ? true
-                        : getPermValue(item.role, perm.resource, perm.action);
-                      return (
-                        <td key={item.role} className="rbac-toggle-cell">
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={checked}
-                            aria-label={`${perm.label} for ${item.role}`}
-                            disabled={item.locked || saving || resetting}
-                            className={`rbac-toggle ${checked ? 'is-on' : ''} ${
-                              item.locked ? 'is-locked' : ''
-                            }`}
-                            onClick={() =>
-                              handleTogglePermission(item.role, perm.resource, perm.action)
-                            }
-                          >
-                            <span className="rbac-toggle-knob" />
-                          </button>
+                  <Fragment key={key}>
+                    {showGroupHeader && (
+                      <tr>
+                        <td
+                          colSpan={ROLE_META.length + 1}
+                          style={{
+                            background: '#f8fafc',
+                            fontSize: '0.74rem',
+                            fontWeight: 700,
+                            textTransform: 'uppercase',
+                            letterSpacing: '0.05em',
+                            color: '#475569',
+                            padding: '8px 12px',
+                            borderTop: '1px solid #e2e8f0',
+                            borderBottom: '1px solid #e2e8f0',
+                          }}
+                        >
+                          {cat}
                         </td>
-                      );
-                    })}
-                  </tr>
+                      </tr>
+                    )}
+                    <tr>
+                      <td>
+                        <div className="rbac-perm-meta">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <strong>{perm.label}</strong>
+                            <code style={{ fontSize: '0.7rem', color: '#64748b' }}>{key}</code>
+                            {perm.qcManagerOnly && (
+                              <span className="rbac-role-locked" title="Restricted strictly to QC Manager">
+                                <Lock size={10} strokeWidth={2} aria-hidden="true" />
+                                <span>QC Manager Only</span>
+                              </span>
+                            )}
+                            {perm.adminOnly && (
+                              <span className="rbac-role-locked" title="Restricted strictly to Administration">
+                                <Lock size={10} strokeWidth={2} aria-hidden="true" />
+                                <span>Admin Only</span>
+                              </span>
+                            )}
+                          </div>
+                          <span>{perm.description}</span>
+                        </div>
+                      </td>
+                      {ROLE_META.map((item) => {
+                        const isLockedCell =
+                          item.locked || Boolean(perm.qcManagerOnly) || Boolean(perm.adminOnly);
+                        const checked = perm.qcManagerOnly
+                          ? item.role === 'QC Manager'
+                          : perm.adminOnly
+                            ? item.role === 'Administration'
+                            : item.locked
+                              ? true
+                              : getPermValue(item.role, perm.resource, perm.action);
+                        return (
+                          <td key={item.role} className="rbac-toggle-cell">
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={checked}
+                              aria-label={`${perm.label} for ${item.role}`}
+                              disabled={isLockedCell || saving || resetting}
+                              className={`rbac-toggle ${checked ? 'is-on' : ''} ${
+                                isLockedCell ? 'is-locked' : ''
+                              }`}
+                              onClick={() => handleTogglePermission(item.role, perm)}
+                            >
+                              <span className="rbac-toggle-knob" />
+                            </button>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  </Fragment>
                 );
               })
             )}

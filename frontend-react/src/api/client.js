@@ -287,4 +287,33 @@ export const qmsApi = {
     const qs = searchParams.toString();
     return request(`/automation/reports${qs ? `?${qs}` : ''}`);
   },
+  getMcpOverview: () => request('/mcp/overview'),
+  listMcpConnectors: () => request('/mcp/connectors'),
+  revokeMcpConnector: (id, reason = '') =>
+    request(`/mcp/connectors/${encodeURIComponent(id)}/revoke`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  toggleMcpTool: (name, enabled) =>
+    request(`/mcp/tools/${encodeURIComponent(name)}/toggle`, {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    }),
+  updateMcpRolePermissions: (rolePolicies) =>
+    request('/mcp/permissions', {
+      method: 'PUT',
+      body: JSON.stringify({ rolePolicies }),
+    }),
+  listMcpAuditLogs: (params = {}) => {
+    const searchParams = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') {
+        searchParams.set(key, String(value));
+      }
+    });
+    const qs = searchParams.toString();
+    return request(`/mcp/logs${qs ? `?${qs}` : ''}`);
+  },
+  updateMcpSettings: (body) =>
+    request('/mcp/settings', { method: 'PUT', body: JSON.stringify(body) }),
 };

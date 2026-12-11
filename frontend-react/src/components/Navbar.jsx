@@ -327,6 +327,14 @@ export default function Navbar({
     ...(isAdministration
       ? [
         {
+          id: 'ai-integrations',
+          icon: 'shield',
+          tone: 'indigo',
+          title: 'AI Integrations (MCP)',
+          description: 'ChatGPT OAuth 2.1 connector, MCP tools, permissions & logs',
+          action: () => onSelectSection('ai-integrations'),
+        },
+        {
           id: 'db-flush',
           icon: 'database',
           tone: 'amber',
@@ -343,6 +351,7 @@ export default function Navbar({
     'rbac',
     'masters',
     'automation',
+    'ai-integrations',
     'db-flush',
     'profile',
     'announcements',

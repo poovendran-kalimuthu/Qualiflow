@@ -15,6 +15,7 @@ export const ROUTE_PATHS = {
   dirs: '/dirs',
   masters: '/masters',
   automation: '/automation',
+  'ai-integrations': '/ai-integrations',
   complaints: '/complaints',
   users: '/users',
   rbac: '/users/roles',
@@ -211,6 +212,8 @@ export function getPageTitle(section, taskCategory = '') {
       return 'Masters & Formatting Variables — ikin QMS';
     case 'automation':
       return 'Automation Center — ikin QMS';
+    case 'ai-integrations':
+      return 'AI Integrations (MCP) — ikin QMS';
     case 'complaints':
       return 'Field Failure & Complaint Management — ikin QMS';
     case 'complaint-register':

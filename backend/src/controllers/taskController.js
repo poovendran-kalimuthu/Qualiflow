@@ -1435,9 +1435,9 @@ export async function submitTaskIir(req, res, next) {
     }
 
     if (req.body?.action === 'close_grn') {
-      if (!userHasApprovalAccess(req.user)) {
+      if (req.user?.role !== 'QC Manager') {
         return res.status(403).json({
-          error: 'Access denied: your role does not have approval permission to close GRN.',
+          error: 'Access denied: GRN approval and closure can only be performed by a QC Manager.',
         });
       }
       const splitStatus = await getSplitBatchStatus(existing);

@@ -15,8 +15,12 @@ import supportRoutes from './routes/supportRoutes.js';
 import complaintRoutes from './routes/complaintRoutes.js';
 import announcementRoutes from './routes/announcementRoutes.js';
 import automationRoutes from './routes/automationRoutes.js';
+import mcpOAuthRoutes from './mcp/mcpOAuthRoutes.js';
+import mcpRoutes from './mcp/mcpRoutes.js';
+import mcpAdminRoutes from './mcp/mcpAdminRoutes.js';
 
 const app = express();
+app.set('trust proxy', 1);
 
 const allowedOrigins = (process.env.CORS_ORIGINS || 'http://localhost:5173')
   .split(',')
@@ -40,6 +44,7 @@ app.use(
   })
 );
 app.use(express.json());
+app.use(express.urlencoded({ extended: false }));
 app.use(morgan('dev'));
 
 app.get('/', (req, res) => {
@@ -62,6 +67,9 @@ app.use('/api/support', requireAuth, supportRoutes);
 app.use('/api/complaints', requireAuth, complaintRoutes);
 app.use('/api/announcements', requireAuth, announcementRoutes);
 app.use('/api/automation', automationRoutes);
+app.use('/api/mcp', mcpAdminRoutes);
+app.use('/', mcpOAuthRoutes);
+app.use('/mcp', mcpRoutes);
 app.use('/api/admin', requireAuth, adminRoutes);
 
 app.use((req, res) => {

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
   AlertTriangle,
+  Bot,
   CheckSquare,
   ChevronDown,
   ChevronsUpDown,
@@ -128,6 +129,7 @@ export default function Sidebar({
       items.push({ id: 'automation', label: 'Automation Center', icon: Cloud });
     }
     if (isAdministration) {
+      items.push({ id: 'ai-integrations', label: 'AI Integrations', icon: Bot });
       items.push({ id: 'db-flush', label: 'Database Flush', icon: Database });
     }
     return items;
@@ -591,6 +593,7 @@ export default function Sidebar({
                     className={`sidebar-item ${activeSection === 'users' ||
                       activeSection === 'rbac' ||
                       activeSection === 'automation' ||
+                      activeSection === 'ai-integrations' ||
                       activeSection === 'db-flush'
                       ? 'active'
                       : ''
