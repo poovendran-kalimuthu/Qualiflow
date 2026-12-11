@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   Megaphone,
+  Pencil,
   Plus,
   RotateCcw,
   Search,
@@ -30,6 +31,9 @@ const TARGET_ROLE_OPTIONS = [
   'QC Engineer',
   'QC Engineer Vendor Line',
   'QC Inspector',
+  'Tester',
+  'Customer Support Manager (CSM)',
+  'Current Product Support Manager (CPSM)',
   'Administration',
 ];
 
@@ -68,6 +72,7 @@ export default function AnnouncementsPanel({
   announcements = [],
   loading = false,
   onCreateAnnouncement,
+  onUpdateAnnouncement,
   onAcknowledgeAnnouncement,
   onToggleStatus,
   onDeleteAnnouncement,
@@ -75,6 +80,7 @@ export default function AnnouncementsPanel({
   const [filterTab, setFilterTab] = useState('All');
   const [search, setSearch] = useState('');
   const [showComposer, setShowComposer] = useState(false);
+  const [editingId, setEditingId] = useState('');
   const [expandedAckIds, setExpandedAckIds] = useState({});
 
   const [title, setTitle] = useState('');
@@ -144,12 +150,29 @@ export default function AnnouncementsPanel({
   }, [announcements, filterTab, search, userEmail]);
 
   function resetComposer() {
+    setEditingId('');
     setTitle('');
     setCategory(CATEGORIES[0]);
     setPriority('Important');
     setTargetRoles(['All']);
     setMessage('');
     setFormError('');
+  }
+
+  function startEditAnnouncement(item) {
+    setEditingId(item._id || '');
+    setTitle(item.title || '');
+    setCategory(CATEGORIES.includes(item.category) ? item.category : CATEGORIES[0]);
+    setPriority(PRIORITIES.includes(item.priority) ? item.priority : 'Important');
+    setTargetRoles(
+      Array.isArray(item.targetRoles) && item.targetRoles.length > 0 ? item.targetRoles : ['All']
+    );
+    setMessage(item.message || '');
+    setFormError('');
+    setShowComposer(true);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   }
 
   async function handlePublish(e) {
@@ -161,17 +184,22 @@ export default function AnnouncementsPanel({
     }
     setSubmitting(true);
     try {
-      await onCreateAnnouncement({
+      const payload = {
         title: title.trim(),
         category,
         priority,
         targetRoles,
         message: message.trim(),
-      });
+      };
+      if (editingId && onUpdateAnnouncement) {
+        await onUpdateAnnouncement(editingId, payload);
+      } else {
+        await onCreateAnnouncement(payload);
+      }
       resetComposer();
       setShowComposer(false);
     } catch (err) {
-      setFormError(err.message || 'Unable to publish announcement.');
+      setFormError(err.message || 'Unable to save announcement.');
     } finally {
       setSubmitting(false);
     }
@@ -242,7 +270,7 @@ export default function AnnouncementsPanel({
         <form className="ann-composer-card section-transition" onSubmit={handlePublish}>
           <div className="ann-composer-head">
             <div>
-              <h3>Publish Mandatory Announcement</h3>
+              <h3>{editingId ? 'Edit Announcement' : 'Publish Mandatory Announcement'}</h3>
               <p className="panel-subtitle" style={{ margin: '2px 0 0' }}>
                 Broadcasts appear as a blocking modal across targeted sessions until acknowledged.
               </p>
@@ -350,7 +378,15 @@ export default function AnnouncementsPanel({
             </button>
             <button type="submit" className="btn btn-primary cmp-submit-page-btn" disabled={submitting}>
               <Megaphone size={15} strokeWidth={2} aria-hidden="true" />
-              <span>{submitting ? 'Publishing...' : 'Broadcast Announcement'}</span>
+              <span>
+                {submitting
+                  ? editingId
+                    ? 'Saving...'
+                    : 'Publishing...'
+                  : editingId
+                    ? 'Save Changes'
+                    : 'Broadcast Announcement'}
+              </span>
             </button>
           </div>
         </form>
@@ -475,6 +511,14 @@ export default function AnnouncementsPanel({
 
                   {canManage && (
                     <div className="ann-manage-actions">
+                      <button
+                        type="button"
+                        className="kb-advance-btn"
+                        onClick={() => startEditAnnouncement(item)}
+                      >
+                        <Pencil size={12} />
+                        <span>Edit</span>
+                      </button>
                       <button
                         type="button"
                         className="kb-advance-btn"

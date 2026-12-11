@@ -106,7 +106,6 @@ export const qmsApi = {
       method: 'POST',
       body: JSON.stringify(typeof payload === 'string' ? { credential: payload } : payload),
     }),
-  logout: () => request('/auth/logout', { method: 'POST' }),
   setPassword: (newPassword) =>
     request('/auth/password', { method: 'POST', body: JSON.stringify({ newPassword }) }),
   getMe: () => request('/auth/me'),
@@ -131,6 +130,14 @@ export const qmsApi = {
     return request(`/tasks${qs ? `?${qs}` : ''}`);
   },
   listMasterReferences: () => request('/tasks/master-references'),
+  createMasterReference: (body) =>
+    request('/tasks/master-references', { method: 'POST', body: JSON.stringify(body) }),
+  updateMasterReference: (id, body) =>
+    request(`/tasks/master-references/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteMasterReference: (id) =>
+    request(`/tasks/master-references/${id}`, { method: 'DELETE' }),
+  updateMasterFormatVars: (body) =>
+    request('/tasks/master-references/format-vars', { method: 'PUT', body: JSON.stringify(body) }),
   listAssignees: () => request('/tasks/assignees'),
   createTask: (body) =>
     request('/tasks', { method: 'POST', body: JSON.stringify(body) }),
@@ -223,17 +230,61 @@ export const qmsApi = {
   listAnnouncements: () => request('/announcements'),
   createAnnouncement: (body) =>
     request('/announcements', { method: 'POST', body: JSON.stringify(body) }),
+  updateAnnouncement: (id, body) =>
+    request(`/announcements/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   acknowledgeAnnouncement: (id) =>
     request(`/announcements/${id}/acknowledge`, { method: 'POST' }),
   toggleAnnouncementStatus: (id, body) =>
     request(`/announcements/${id}/status`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteAnnouncement: (id) =>
     request(`/announcements/${id}`, { method: 'DELETE' }),
-  listAuditLogs: (params = {}) => {
-    const clean = Object.fromEntries(
-      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
-    );
-    const qs = new URLSearchParams(clean).toString();
-    return request(`/audit-logs${qs ? `?${qs}` : ''}`);
+  getAutomationOverview: () => request('/automation/overview'),
+  getAutomationSettings: () => request('/automation/settings'),
+  updateAutomationSettings: (body) =>
+    request('/automation/settings', { method: 'PUT', body: JSON.stringify(body) }),
+  getDriveAuthUrl: () => request('/automation/drive/auth-url'),
+  disconnectDrive: () => request('/automation/drive/disconnect', { method: 'POST' }),
+  testDriveConnection: () => request('/automation/drive/test', { method: 'POST' }),
+  listDriveFolders: (parentId = 'root') =>
+    request(`/automation/drive/folders?parentId=${encodeURIComponent(parentId || 'root')}`),
+  selectDriveRootFolder: (body) =>
+    request('/automation/drive/folder', { method: 'PUT', body: JSON.stringify(body) }),
+  runAutomationNow: (body = {}) =>
+    request('/automation/run', { method: 'POST', body: JSON.stringify(body) }),
+  runAutomationForDate: (reportDate, options = {}) =>
+    request('/automation/run-date', {
+      method: 'POST',
+      body: JSON.stringify({ reportDate, ...options }),
+    }),
+  retryAutomationExecution: (id, body = {}) =>
+    request(`/automation/executions/${encodeURIComponent(id)}/retry`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  cancelAutomationExecution: (id) =>
+    request(`/automation/executions/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    }),
+  listAutomationExecutions: (params = {}) => {
+    const searchParams = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') {
+        searchParams.set(key, String(value));
+      }
+    });
+    const qs = searchParams.toString();
+    return request(`/automation/executions${qs ? `?${qs}` : ''}`);
+  },
+  getAutomationExecutionDetail: (id) =>
+    request(`/automation/executions/${encodeURIComponent(id)}`),
+  listAutomationReports: (params = {}) => {
+    const searchParams = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') {
+        searchParams.set(key, String(value));
+      }
+    });
+    const qs = searchParams.toString();
+    return request(`/automation/reports${qs ? `?${qs}` : ''}`);
   },
 };

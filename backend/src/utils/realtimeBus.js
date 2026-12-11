@@ -5,6 +5,7 @@ export function publishQmsEvent({
   action = 'updated',
   entityId = '',
   actorEmail = '',
+  data = null,
 } = {}) {
   if (sseClients.size === 0) return;
   const payload = JSON.stringify({
@@ -12,6 +13,7 @@ export function publishQmsEvent({
     action,
     entityId: entityId ? String(entityId) : '',
     actorEmail: actorEmail || '',
+    ...(data !== null && data !== undefined ? { data } : {}),
     ts: Date.now(),
   });
   const frame = `event: qms-update\ndata: ${payload}\n\n`;

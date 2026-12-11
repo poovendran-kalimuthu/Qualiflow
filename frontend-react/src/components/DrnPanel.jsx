@@ -56,7 +56,7 @@ export default function DrnPanel({
       <div className="panel-header ncr-header-bar">
         <div>
           <div className="iir-band-title">
-            <h2>Discrepant / Rejection Notes (DRN)</h2>
+            <h2>Delivery Rejection Notes (DRN)</h2>
             <span className="iir-count-tag">{drnItems.length}</span>
           </div>
           <p className="panel-subtitle">

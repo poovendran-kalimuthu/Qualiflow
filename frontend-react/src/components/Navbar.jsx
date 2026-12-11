@@ -173,12 +173,18 @@ export default function Navbar({
 
   const canViewUsers = Boolean(user?.permissions?.users?.view);
   const isAdministration = user?.role === 'Administration';
+  const canManageAutomation = ['Administration', 'QC Manager'].includes(user?.role);
+  const canManageMasters = Boolean(
+    ['Administration', 'QC Manager', 'QC Engineer', 'QC Engineer Vendor Line'].includes(
+      user?.role
+    ) || user?.permissions?.tasks?.create
+  );
   const canManageRbac = Boolean(
     user?.permissions?.rbac?.manage || user?.permissions?.rbac?.view
   );
   const canApprove = Boolean(
     user?.permissions?.approvals?.approve ??
-      ['QC Manager', 'Administration'].includes(user?.role)
+    ['QC Manager', 'Administration'].includes(user?.role)
   );
   const showApprovalsLink = canOpenApprovals !== undefined ? canOpenApprovals : canApprove;
   const canViewTraceability = Boolean(
@@ -236,27 +242,27 @@ export default function Navbar({
   const workspaceCards = [
     ...(canViewUsers
       ? [
-          {
-            id: 'users',
-            icon: 'users',
-            tone: 'indigo',
-            title: 'User Management',
-            description: 'Add, edit, assign roles, and manage user accounts',
-            action: () => onSelectSection('users'),
-          },
-        ]
+        {
+          id: 'users',
+          icon: 'users',
+          tone: 'indigo',
+          title: 'User Management',
+          description: 'Add, edit, assign roles, and manage user accounts',
+          action: () => onSelectSection('users'),
+        },
+      ]
       : []),
     ...(canManageRbac
       ? [
-          {
-            id: 'rbac',
-            icon: 'shield',
-            tone: 'cyan',
-            title: 'Access Control (RBAC)',
-            description: 'Configure role permissions for QMS modules',
-            action: () => onSelectSection('rbac'),
-          },
-        ]
+        {
+          id: 'rbac',
+          icon: 'shield',
+          tone: 'cyan',
+          title: 'Access Control (RBAC)',
+          description: 'Configure role permissions for QMS modules',
+          action: () => onSelectSection('rbac'),
+        },
+      ]
       : []),
     {
       id: 'announcements',
@@ -294,36 +300,49 @@ export default function Navbar({
       description: 'Configure your Email & Password alongside Google OAuth',
       action: () => onOpenPassword(),
     },
-    ...(canManageRbac
+    ...(canManageMasters
       ? [
-          {
-            id: 'audit-logs',
-            icon: 'shield',
-            tone: 'indigo',
-            title: 'User Audit Logs',
-            description: 'Live Socket.IO sessions, JWT login/logout history & concurrent alerts',
-            action: () => onSelectSection('audit-logs'),
-          },
-        ]
+        {
+          id: 'masters',
+          icon: 'database',
+          tone: 'indigo',
+          title: 'Masters & Format Vars',
+          description: 'Manage Vendors, Parts, Devices, Parameters & Format Variables',
+          action: () => onSelectSection('masters'),
+        },
+      ]
+      : []),
+    ...(canManageAutomation
+      ? [
+        {
+          id: 'automation',
+          icon: 'reports',
+          tone: 'indigo',
+          title: 'Automation Center',
+          description: 'Scheduled daily PDF/Excel reports & Google Drive sync',
+          action: () => onSelectSection('automation'),
+        },
+      ]
       : []),
     ...(isAdministration
       ? [
-          {
-            id: 'db-flush',
-            icon: 'database',
-            tone: 'amber',
-            title: 'Database Flush',
-            description: 'Password-verified operational wipe, selective purge & counter reset',
-            action: () => onSelectSection('db-flush'),
-          },
-        ]
+        {
+          id: 'db-flush',
+          icon: 'database',
+          tone: 'amber',
+          title: 'Database Flush',
+          description: 'Password-verified operational wipe, selective purge & counter reset',
+          action: () => onSelectSection('db-flush'),
+        },
+      ]
       : []),
   ];
 
   const isWorkspaceSection = [
     'users',
     'rbac',
-    'audit-logs',
+    'masters',
+    'automation',
     'db-flush',
     'profile',
     'announcements',
@@ -393,7 +412,7 @@ export default function Navbar({
       tone: 'indigo',
       title: 'DRN Register',
       count: drnCount,
-      description: 'Discrepant / Rejection Notes & vendor return approvals',
+      description: 'Delivery Rejection Notes & vendor return approvals',
       action: () => onSelectSection('drns'),
     },
     {
@@ -464,12 +483,11 @@ export default function Navbar({
             {isComplaintsOnly ? (
               <button
                 type="button"
-                className={`top-nav-link ${
-                  ['complaints', 'complaint-register', 'complaint-detail'].includes(activeSection) &&
+                className={`top-nav-link ${['complaints', 'complaint-register', 'complaint-detail'].includes(activeSection) &&
                   !openMenu
-                    ? 'is-active'
-                    : ''
-                }`}
+                  ? 'is-active'
+                  : ''
+                  }`}
                 onClick={() => {
                   setOpenMenu('');
                   onSelectSection('complaints');
@@ -482,107 +500,104 @@ export default function Navbar({
               </button>
             ) : (
               <>
-            <button
-              type="button"
-              className={`top-nav-link ${activeSection === 'dashboard' && !openMenu ? 'is-active' : ''}`}
-              onClick={() => {
-                setOpenMenu('');
-                onSelectSection('dashboard');
-              }}
-            >
-              <span>Dashboard</span>
-            </button>
+                <button
+                  type="button"
+                  className={`top-nav-link ${activeSection === 'dashboard' && !openMenu ? 'is-active' : ''}`}
+                  onClick={() => {
+                    setOpenMenu('');
+                    onSelectSection('dashboard');
+                  }}
+                >
+                  <span>Dashboard</span>
+                </button>
 
-            <button
-              type="button"
-              className={`top-nav-link ${
-                (activeSection === 'tasks' && !openMenu) || openMenu === 'tasks'
-                  ? 'is-open'
-                  : ''
-              }`}
-              onMouseEnter={() => setOpenMenu('tasks')}
-              onClick={() => {
-                setOpenMenu('');
-                onSelectTaskCategory('');
-                onSelectSection('tasks');
-              }}
-              aria-expanded={openMenu === 'tasks'}
-            >
-              <span>Task Manager</span>
-              <ChevronIcon open={openMenu === 'tasks'} />
-            </button>
+                <button
+                  type="button"
+                  className={`top-nav-link ${(activeSection === 'tasks' && !openMenu) || openMenu === 'tasks'
+                    ? 'is-open'
+                    : ''
+                    }`}
+                  onMouseEnter={() => setOpenMenu('tasks')}
+                  onClick={() => {
+                    setOpenMenu('');
+                    onSelectTaskCategory('');
+                    onSelectSection('tasks');
+                  }}
+                  aria-expanded={openMenu === 'tasks'}
+                >
+                  <span>Task Manager</span>
+                  <ChevronIcon open={openMenu === 'tasks'} />
+                </button>
 
-            <button
-              type="button"
-              className={`top-nav-link ${
-                (isRegisterSection && !openMenu) || openMenu === 'registers'
-                  ? 'is-open'
-                  : ''
-              }`}
-              onMouseEnter={() => setOpenMenu('registers')}
-              onClick={() => setOpenMenu((prev) => (prev === 'registers' ? '' : 'registers'))}
-              aria-expanded={openMenu === 'registers'}
-            >
-              <span>Registers</span>
-              {registersAttentionCount > 0 && (
-                <span className="nav-badge-count">{registersAttentionCount}</span>
-              )}
-              <ChevronIcon open={openMenu === 'registers'} />
-            </button>
+                <button
+                  type="button"
+                  className={`top-nav-link ${(isRegisterSection && !openMenu) || openMenu === 'registers'
+                    ? 'is-open'
+                    : ''
+                    }`}
+                  onMouseEnter={() => setOpenMenu('registers')}
+                  onClick={() => setOpenMenu((prev) => (prev === 'registers' ? '' : 'registers'))}
+                  aria-expanded={openMenu === 'registers'}
+                >
+                  <span>Registers</span>
+                  {registersAttentionCount > 0 && (
+                    <span className="nav-badge-count">{registersAttentionCount}</span>
+                  )}
+                  <ChevronIcon open={openMenu === 'registers'} />
+                </button>
 
-            {showApprovalsLink && (
-              <button
-                type="button"
-                className={`top-nav-link ${activeSection === 'approvals' && !openMenu ? 'is-active' : ''}`}
-                onClick={() => {
-                  setOpenMenu('');
-                  onSelectSection('approvals');
-                }}
-              >
-                <span>Approvals</span>
-                {approvalsCount > 0 && <span className="nav-badge-count">{approvalsCount}</span>}
-              </button>
-            )}
+                {showApprovalsLink && (
+                  <button
+                    type="button"
+                    className={`top-nav-link ${activeSection === 'approvals' && !openMenu ? 'is-active' : ''}`}
+                    onClick={() => {
+                      setOpenMenu('');
+                      onSelectSection('approvals');
+                    }}
+                  >
+                    <span>Approvals</span>
+                    {approvalsCount > 0 && <span className="nav-badge-count">{approvalsCount}</span>}
+                  </button>
+                )}
 
-            {canViewTraceability && (
-              <button
-                type="button"
-                className={`top-nav-link ${activeSection === 'traceability' && !openMenu ? 'is-active' : ''}`}
-                onClick={() => {
-                  setOpenMenu('');
-                  onSelectSection('traceability');
-                }}
-              >
-                <span>Traceability</span>
-              </button>
-            )}
+                {canViewTraceability && (
+                  <button
+                    type="button"
+                    className={`top-nav-link ${activeSection === 'traceability' && !openMenu ? 'is-active' : ''}`}
+                    onClick={() => {
+                      setOpenMenu('');
+                      onSelectSection('traceability');
+                    }}
+                  >
+                    <span>Traceability</span>
+                  </button>
+                )}
 
-            <button
-              type="button"
-              className={`top-nav-link ${activeSection === 'reports' && !openMenu ? 'is-active' : ''}`}
-              onClick={() => {
-                setOpenMenu('');
-                onSelectSection('reports');
-              }}
-            >
-              <span>Reports</span>
-            </button>
+                <button
+                  type="button"
+                  className={`top-nav-link ${activeSection === 'reports' && !openMenu ? 'is-active' : ''}`}
+                  onClick={() => {
+                    setOpenMenu('');
+                    onSelectSection('reports');
+                  }}
+                >
+                  <span>Reports</span>
+                </button>
 
-            <button
-              type="button"
-              className={`top-nav-link ${
-                openMenu === 'workspace' || (isWorkspaceSection && !openMenu) ? 'is-open' : ''
-              }`}
-              onMouseEnter={() => setOpenMenu('workspace')}
-              onClick={() => setOpenMenu((prev) => (prev === 'workspace' ? '' : 'workspace'))}
-              aria-expanded={openMenu === 'workspace'}
-            >
-              <span>More</span>
-              {workspaceAlertCount > 0 && (
-                <span className="nav-badge-count">{workspaceAlertCount}</span>
-              )}
-              <ChevronIcon open={openMenu === 'workspace'} />
-            </button>
+                <button
+                  type="button"
+                  className={`top-nav-link ${openMenu === 'workspace' || (isWorkspaceSection && !openMenu) ? 'is-open' : ''
+                    }`}
+                  onMouseEnter={() => setOpenMenu('workspace')}
+                  onClick={() => setOpenMenu((prev) => (prev === 'workspace' ? '' : 'workspace'))}
+                  aria-expanded={openMenu === 'workspace'}
+                >
+                  <span>More</span>
+                  {workspaceAlertCount > 0 && (
+                    <span className="nav-badge-count">{workspaceAlertCount}</span>
+                  )}
+                  <ChevronIcon open={openMenu === 'workspace'} />
+                </button>
               </>
             )}
           </nav>
@@ -591,14 +606,12 @@ export default function Navbar({
         <div className="top-navbar-right">
           <div
             className="top-nav-status-pill"
-            title={`API: ${health?.status} · DB: ${health?.database} · Realtime: ${
-              realtimeConnected ? 'Live SSE' : 'Polling'
-            }`}
+            title={`API: ${health?.status} · DB: ${health?.database} · Realtime: ${realtimeConnected ? 'Live SSE' : 'Polling'
+              }`}
           >
             <span
-              className={`dot ${dbConnected ? 'dot-ok' : 'dot-warn'} ${
-                loading || realtimeConnected ? 'is-pulsing' : ''
-              }`}
+              className={`dot ${dbConnected ? 'dot-ok' : 'dot-warn'} ${loading || realtimeConnected ? 'is-pulsing' : ''
+                }`}
             />
             <span>
               {loading
@@ -639,115 +652,114 @@ export default function Navbar({
       {(openMenu === 'tasks' ||
         openMenu === 'registers' ||
         openMenu === 'workspace') && (
-        <div className="mega-menu" role="region" aria-label="Navigation submenu">
-          <div className="mega-menu-body">
-            <div className="mega-menu-grid">
-              {activeMenuCards.map((card) => (
+          <div className="mega-menu" role="region" aria-label="Navigation submenu">
+            <div className="mega-menu-body">
+              <div className="mega-menu-grid">
+                {activeMenuCards.map((card) => (
+                  <button
+                    key={card.id}
+                    type="button"
+                    className={`mega-card ${activeSection === card.id ? 'is-current' : ''}`}
+                    onClick={() => {
+                      setOpenMenu('');
+                      card.action();
+                    }}
+                  >
+                    <span className={`mega-card-icon tone-${card.tone}`}>
+                      <MenuCardIcon type={card.icon} />
+                    </span>
+                    <span className="mega-card-content">
+                      <span className="mega-card-title">
+                        <span>{card.title}</span>
+                        {card.count > 0 && (
+                          <span
+                            className={`nav-badge-count ${card.badgeAlert ? '' : 'is-neutral'}`}
+                            style={{ marginLeft: 6 }}
+                          >
+                            {card.count}
+                          </span>
+                        )}
+                      </span>
+                      <span className="mega-card-desc">{card.description}</span>
+                    </span>
+                    <span className="mega-card-arrow">
+                      <ArrowUpRightIcon />
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="mega-spotlight">
+                <div className="mega-spotlight-badge">
+                  {openMenu === 'tasks'
+                    ? '3 Categories'
+                    : openMenu === 'registers'
+                      ? '7 Registers'
+                      : 'RBAC Active'}
+                </div>
+                <div className="mega-spotlight-title">
+                  {openMenu === 'tasks'
+                    ? 'Task Creation & Queue'
+                    : openMenu === 'registers'
+                      ? 'QMS Quality Registers'
+                      : 'Administration Workspace'}
+                </div>
+                <p className="mega-spotlight-text">
+                  {openMenu === 'tasks'
+                    ? 'Create Inward, Device, and Vendor-line inspection tasks.'
+                    : openMenu === 'registers'
+                      ? 'Access IIR, FIR, VIR, GRN, NCR, DRN, and Daily Work Log (DIR) registers.'
+                      : 'Manage users, designations, and RBAC roles across ikin.'}
+                </p>
                 <button
-                  key={card.id}
                   type="button"
-                  className={`mega-card ${activeSection === card.id ? 'is-current' : ''}`}
+                  className="btn-nav-primary"
+                  style={{ width: '100%' }}
                   onClick={() => {
                     setOpenMenu('');
-                    card.action();
+                    if (openMenu === 'tasks') {
+                      onSelectTaskCategory('');
+                      onSelectSection('tasks');
+                    } else if (openMenu === 'registers') {
+                      onSelectSection('dirs');
+                    } else {
+                      onSelectSection('users');
+                    }
                   }}
                 >
-                  <span className={`mega-card-icon tone-${card.tone}`}>
-                    <MenuCardIcon type={card.icon} />
-                  </span>
-                  <span className="mega-card-content">
-                    <span className="mega-card-title">
-                      <span>{card.title}</span>
-                      {card.count > 0 && (
-                        <span
-                          className={`nav-badge-count ${card.badgeAlert ? '' : 'is-neutral'}`}
-                          style={{ marginLeft: 6 }}
-                        >
-                          {card.count}
-                        </span>
-                      )}
-                    </span>
-                    <span className="mega-card-desc">{card.description}</span>
-                  </span>
-                  <span className="mega-card-arrow">
-                    <ArrowUpRightIcon />
-                  </span>
+                  {openMenu === 'tasks'
+                    ? 'Open Task Manager'
+                    : openMenu === 'registers'
+                      ? 'Open Daily Work Log (DIR)'
+                      : 'Open User Management'}
                 </button>
-              ))}
+              </div>
             </div>
 
-            <div className="mega-spotlight">
-              <div className="mega-spotlight-badge">
-                {openMenu === 'tasks'
-                  ? '3 Categories'
-                  : openMenu === 'registers'
-                    ? '7 Registers'
-                    : 'RBAC Active'}
-              </div>
-              <div className="mega-spotlight-title">
-                {openMenu === 'tasks'
-                  ? 'Task Creation & Queue'
-                  : openMenu === 'registers'
-                    ? 'QMS Quality Registers'
-                    : 'Administration Workspace'}
-              </div>
-              <p className="mega-spotlight-text">
-                {openMenu === 'tasks'
-                  ? 'Create Inward, Device, and Vendor-line inspection tasks.'
-                  : openMenu === 'registers'
-                    ? 'Access IIR, FIR, VIR, GRN, NCR, DRN, and Daily Work Log (DIR) registers.'
-                    : 'Manage users, designations, and RBAC roles across ikin.'}
-              </p>
-              <button
-                type="button"
-                className="btn-nav-primary"
-                style={{ width: '100%' }}
-                onClick={() => {
-                  setOpenMenu('');
-                  if (openMenu === 'tasks') {
+            <div className="mega-menu-footer">
+              <div className="mega-footer-links">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu('');
                     onSelectTaskCategory('');
                     onSelectSection('tasks');
-                  } else if (openMenu === 'registers') {
-                    onSelectSection('dirs');
-                  } else {
-                    onSelectSection('users');
-                  }
-                }}
-              >
-                {openMenu === 'tasks'
-                  ? 'Open Task Manager'
-                  : openMenu === 'registers'
-                    ? 'Open Daily Work Log (DIR)'
-                    : 'Open User Management'}
-              </button>
-            </div>
-          </div>
-
-          <div className="mega-menu-footer">
-            <div className="mega-footer-links">
-              <button
-                type="button"
-                onClick={() => {
-                  setOpenMenu('');
-                  onSelectTaskCategory('');
-                  onSelectSection('tasks');
-                }}
-              >
-                Task Manager
-              </button>
-              {canViewUsers && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu('');
-                    onSelectSection('users');
                   }}
                 >
-                  User Management
+                  Task Manager
                 </button>
-              )}
-              {canManageRbac && (
-                <>
+                {canViewUsers && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu('');
+                      onSelectSection('users');
+                    }}
+                  >
+                    User Management
+                  </button>
+                )}
+                {canManageRbac && (
                   <button
                     type="button"
                     onClick={() => {
@@ -757,46 +769,36 @@ export default function Navbar({
                   >
                     Access Control (RBAC)
                   </button>
+                )}
+                {isAdministration && (
                   <button
                     type="button"
                     onClick={() => {
                       setOpenMenu('');
-                      onSelectSection('audit-logs');
+                      onSelectSection('db-flush');
                     }}
                   >
-                    User Audit Logs
+                    Database Flush
                   </button>
-                </>
-              )}
-              {isAdministration && (
+                )}
                 <button
                   type="button"
                   onClick={() => {
                     setOpenMenu('');
-                    onSelectSection('db-flush');
+                    onOpenPassword();
                   }}
                 >
-                  Database Flush
+                  Account Security
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  setOpenMenu('');
-                  onOpenPassword();
-                }}
-              >
-                Account Security
-              </button>
-            </div>
-            <div className="mega-footer-cta">
-              <span>
-                Signed in as <strong>{user?.name}</strong> ({user?.role})
-              </span>
+              </div>
+              <div className="mega-footer-cta">
+                <span>
+                  Signed in as <strong>{user?.name}</strong> ({user?.role})
+                </span>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
     </header>
   );
 }

@@ -193,6 +193,65 @@ export async function acknowledgeAnnouncement(req, res, next) {
   }
 }
 
+export async function updateAnnouncement(req, res, next) {
+  try {
+    if (!canManageAnnouncements(req.user)) {
+      return res.status(403).json({
+        error: 'Only QC Manager or Administration can update announcements.',
+      });
+    }
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid announcement ID.' });
+    }
+    const existing = await Announcement.findById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Announcement not found.' });
+    }
+
+    const title = String(req.body?.title || '').trim();
+    const message = String(req.body?.message || '').trim();
+    if (!title || !message) {
+      return res.status(400).json({
+        error: 'Announcement title and message are required.',
+      });
+    }
+
+    const category = ANNOUNCEMENT_CATEGORIES.includes(req.body?.category)
+      ? req.body.category
+      : existing.category;
+    const priority = ANNOUNCEMENT_PRIORITIES.includes(req.body?.priority)
+      ? req.body.priority
+      : existing.priority;
+
+    const rawTargets = Array.isArray(req.body?.targetRoles)
+      ? req.body.targetRoles.map((r) => String(r || '').trim()).filter(Boolean)
+      : existing.targetRoles;
+    const validTargets = rawTargets.filter((r) => r === 'All' || ROLES.includes(r));
+    const targetRoles =
+      validTargets.length === 0 || validTargets.includes('All')
+        ? ['All']
+        : Array.from(new Set(validTargets));
+
+    existing.title = title;
+    existing.message = message;
+    existing.category = category;
+    existing.priority = priority;
+    existing.targetRoles = targetRoles;
+    await existing.save();
+
+    publishQmsEvent({
+      scope: 'announcements',
+      action: 'update',
+      entityId: existing._id,
+      actorEmail: normalizeEmail(req.user?.email || ''),
+    });
+
+    return res.json({ data: existing });
+  } catch (error) {
+    return next(error);
+  }
+}
+
 export async function toggleAnnouncementStatus(req, res, next) {
   try {
     if (!canManageAnnouncements(req.user)) {

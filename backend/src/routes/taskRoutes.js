@@ -1,13 +1,17 @@
 import { Router } from 'express';
 import {
   acceptTask,
+  createMasterReference,
   createTask,
+  deleteMasterReference,
   deleteTask,
   forceDeleteTasks,
   listAssignees,
   listMasterReferences,
   listTasks,
   submitTaskIir,
+  updateMasterFormatVars,
+  updateMasterReference,
   updateTask,
 } from '../controllers/taskController.js';
 import { requirePermission } from '../middleware/auth.js';
@@ -26,6 +30,10 @@ function requireAdministration(req, res, next) {
 
 router.get('/', requirePermission('tasks', 'view'), requireDatabase, listTasks);
 router.get('/master-references', requirePermission('tasks', 'view'), requireDatabase, listMasterReferences);
+router.post('/master-references', requirePermission('tasks', 'create'), requireDatabase, createMasterReference);
+router.put('/master-references/format-vars', requirePermission('tasks', 'create'), requireDatabase, updateMasterFormatVars);
+router.patch('/master-references/:id', requirePermission('tasks', 'create'), requireDatabase, updateMasterReference);
+router.delete('/master-references/:id', requirePermission('tasks', 'create'), requireDatabase, deleteMasterReference);
 router.get('/assignees', requirePermission('tasks', 'create'), requireDatabase, listAssignees);
 router.post('/', requirePermission('tasks', 'create'), requireDatabase, createTask);
 router.post('/force-delete', requireAdministration, requireDatabase, forceDeleteTasks);

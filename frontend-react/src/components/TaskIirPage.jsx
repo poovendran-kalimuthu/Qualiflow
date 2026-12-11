@@ -686,6 +686,9 @@ function getTaskSpecEntries(task) {
   if (d.inspectionDescription) entries.push(['Inspection Description', d.inspectionDescription]);
   if (d.vendorName || d.supplierName) entries.push(['Vendor Name', d.vendorName || d.supplierName]);
   if (d.partNumber) entries.push(['Part Number', d.partNumber]);
+  if (d.drawingNumber) entries.push(['Drawing Number', d.drawingNumber]);
+  if (d.revNumber) entries.push(['Rev Number', d.revNumber]);
+  if (d.mpnNumber) entries.push(['MPN Number', d.mpnNumber]);
   if (d.serialNumber) entries.push(['Serial / Unit #', d.serialNumber]);
   if (d.grnNumber || d.poOrGrnNumber) entries.push(['GRN / PO', d.grnNumber || d.poOrGrnNumber]);
   if (d.workOrderNumber) entries.push(['Prod / Work Order No', d.workOrderNumber]);
@@ -749,6 +752,9 @@ export default function TaskIirPage({
     partName: '',
     partNumber: '',
     grnNumber: '',
+    drawingNumber: '',
+    revNumber: '',
+    mpnNumber: '',
     workOrderNumber: '',
     productionOrderNumber: '',
     receivedQty: '',
@@ -871,6 +877,9 @@ export default function TaskIirPage({
       ).trim(),
       partNumber: String(task.details?.serialNumber || task.details?.partNumber || '').trim(),
       grnNumber: inheritedSplitGrn,
+      drawingNumber: String(task.details?.drawingNumber || '').trim(),
+      revNumber: String(task.details?.revNumber || '').trim(),
+      mpnNumber: String(task.details?.mpnNumber || '').trim(),
       workOrderNumber: String(task.details?.workOrderNumber || '').trim(),
       productionOrderNumber: String(task.details?.productionOrderNumber || '').trim(),
       receivedQty: String(task.details?.receivedQty ?? task.details?.sampleQty ?? '').trim(),
@@ -1109,6 +1118,18 @@ export default function TaskIirPage({
       partName: String(masterDataDraft.partName || '').trim(),
       partNumber: String(masterDataDraft.partNumber || '').trim(),
       grnNumber: String(masterDataDraft.grnNumber || '').trim(),
+      ...(task?.subCategory === 'Mechanical components Inward' ||
+      masterDataDraft.drawingNumber ||
+      masterDataDraft.revNumber
+        ? {
+            drawingNumber: String(masterDataDraft.drawingNumber || '').trim(),
+            revNumber: String(masterDataDraft.revNumber || '').trim(),
+          }
+        : {}),
+      ...(task?.subCategory === 'Electrical & Electronics components Inward' ||
+      masterDataDraft.mpnNumber
+        ? { mpnNumber: String(masterDataDraft.mpnNumber || '').trim() }
+        : {}),
       workOrderNumber: String(masterDataDraft.workOrderNumber || '').trim(),
       productionOrderNumber: String(masterDataDraft.productionOrderNumber || '').trim(),
       receivedQty: String(masterDataDraft.receivedQty || '').trim(),
@@ -3352,6 +3373,62 @@ export default function TaskIirPage({
                         setMasterDataDraft((prev) => ({ ...prev, lineContact: e.target.value }))
                       }
                       placeholder="Contact Person"
+                    />
+                  </div>
+                )}
+
+                {(task?.subCategory === 'Mechanical components Inward' ||
+                  masterDataDraft.drawingNumber ||
+                  masterDataDraft.revNumber) && (
+                  <>
+                    <div className="iir-cell-field">
+                      <label htmlFor="master-drawing-number">Drawing Number (Optional)</label>
+                      <input
+                        id="master-drawing-number"
+                        type="text"
+                        autoComplete="off"
+                        disabled={savingMasterData}
+                        value={masterDataDraft.drawingNumber}
+                        onChange={(e) =>
+                          setMasterDataDraft((prev) => ({
+                            ...prev,
+                            drawingNumber: e.target.value,
+                          }))
+                        }
+                        placeholder="e.g. DWG-2026-101"
+                      />
+                    </div>
+                    <div className="iir-cell-field">
+                      <label htmlFor="master-rev-number">Rev Number (Optional)</label>
+                      <input
+                        id="master-rev-number"
+                        type="text"
+                        autoComplete="off"
+                        disabled={savingMasterData}
+                        value={masterDataDraft.revNumber}
+                        onChange={(e) =>
+                          setMasterDataDraft((prev) => ({ ...prev, revNumber: e.target.value }))
+                        }
+                        placeholder="e.g. Rev-02"
+                      />
+                    </div>
+                  </>
+                )}
+
+                {(task?.subCategory === 'Electrical & Electronics components Inward' ||
+                  masterDataDraft.mpnNumber) && (
+                  <div className="iir-cell-field">
+                    <label htmlFor="master-mpn-number">MPN Number (Optional)</label>
+                    <input
+                      id="master-mpn-number"
+                      type="text"
+                      autoComplete="off"
+                      disabled={savingMasterData}
+                      value={masterDataDraft.mpnNumber}
+                      onChange={(e) =>
+                        setMasterDataDraft((prev) => ({ ...prev, mpnNumber: e.target.value }))
+                      }
+                      placeholder="e.g. MPN-88412-X"
                     />
                   </div>
                 )}

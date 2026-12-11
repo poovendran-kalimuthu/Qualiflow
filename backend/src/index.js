@@ -1,9 +1,7 @@
 import './config/env.js';
-import http from 'node:http';
-import app, { corsOriginChecker } from './app.js';
+import app from './app.js';
 import { connectDB } from './config/db.js';
 import { closeAllSseClients } from './utils/realtimeBus.js';
-import { initSocketServer } from './utils/socketServer.js';
 
 const PORT = Number(process.env.PORT) || 5000;
 
@@ -12,11 +10,8 @@ process.on('unhandledRejection', (err) => {
 });
 
 function startServer(attempt = 0) {
-  const server = http.createServer(app);
-  const io = initSocketServer(server, corsOriginChecker);
-
-  server.listen(PORT, () => {
-    console.log(`[ikin API] Listening on http://localhost:${PORT} (Socket.IO enabled)`);
+  const server = app.listen(PORT, () => {
+    console.log(`[ikin API] Listening on http://localhost:${PORT}`);
   });
 
   server.on('error', (err) => {
@@ -32,7 +27,6 @@ function startServer(attempt = 0) {
 
   const shutdown = () => {
     closeAllSseClients();
-    io?.close?.();
     server.close(() => process.exit(0));
     if (typeof server.closeIdleConnections === 'function') {
       server.closeIdleConnections();

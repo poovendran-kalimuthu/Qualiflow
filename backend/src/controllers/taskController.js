@@ -8,7 +8,12 @@ import {
   TASK_SUBCATEGORIES_BY_CATEGORY,
 } from '../models/Task.js';
 import { Ncr } from '../models/Ncr.js';
-import { MasterReference } from '../models/MasterReference.js';
+import {
+  DEFAULT_FORMAT_VARS,
+  MASTER_REFERENCE_TYPES,
+  MasterFormatConfig,
+  MasterReference,
+} from '../models/MasterReference.js';
 import { User } from '../models/User.js';
 import { normalizeEmail, resolveUserRole } from '../config/rbac.js';
 import { createOrUpdateNcrForTask } from './ncrController.js';
@@ -518,17 +523,24 @@ async function recordMasterReferencesFromDetails({ details = {}, virParts = [], 
 
 export async function listMasterReferences(req, res, next) {
   try {
-    const [savedRefs, taskRows] = await Promise.all([
+    const [savedRefs, taskRows, formatDoc] = await Promise.all([
       MasterReference.find().sort({ value: 1 }).lean(),
       Task.find().select('details iirReport.virParts').lean(),
+      typeof MasterFormatConfig?.findById === 'function'
+        ? MasterFormatConfig.findById('default').lean()
+        : Promise.resolve(null),
     ]);
 
     const maps = {
       vendor: new Map(),
       part: new Map(),
       device: new Map(),
+      partNumber: new Map(),
+      parameter: new Map(),
+      rejectionReason: new Map(),
     };
     const addVal = (type, rawVal) => {
+      if (!maps[type]) return false;
       const clean = String(rawVal || '').trim();
       if (!clean) return false;
       const lower = clean.toLowerCase();
@@ -543,7 +555,9 @@ export async function listMasterReferences(req, res, next) {
     for (const ref of savedRefs) {
       if (maps[ref.type]) {
         addVal(ref.type, ref.value);
-        existingKeys.add(`${ref.type}:${String(ref.normalizedValue || ref.value || '').toLowerCase()}`);
+        existingKeys.add(
+          `${ref.type}:${String(ref.normalizedValue || ref.value || '').toLowerCase()}`
+        );
       }
     }
 
@@ -579,6 +593,8 @@ export async function listMasterReferences(req, res, next) {
       queueIfMissing('part', t.details?.assemblyName);
       queueIfMissing('device', t.details?.deviceModel);
       queueIfMissing('device', t.details?.deviceName);
+      queueIfMissing('partNumber', t.details?.partNumber);
+      queueIfMissing('partNumber', t.details?.serialNumber);
       if (Array.isArray(t.iirReport?.virParts)) {
         for (const p of t.iirReport.virParts) {
           queueIfMissing('part', p?.partName);
@@ -587,18 +603,166 @@ export async function listMasterReferences(req, res, next) {
       }
     }
 
+    let finalItems = savedRefs;
     if (backfillOps.length > 0 && typeof MasterReference?.bulkWrite === 'function') {
-      MasterReference.bulkWrite(backfillOps, { ordered: false }).catch(() => {});
+      await MasterReference.bulkWrite(backfillOps, { ordered: false }).catch(() => {});
+      finalItems = await MasterReference.find().sort({ value: 1 }).lean();
     }
 
     const sortAlpha = (arr) => arr.sort((a, b) => a.localeCompare(b));
+    const formatVars = {
+      ...DEFAULT_FORMAT_VARS,
+      ...(formatDoc
+        ? {
+            companyName: formatDoc.companyName || DEFAULT_FORMAT_VARS.companyName,
+            departmentName: formatDoc.departmentName || DEFAULT_FORMAT_VARS.departmentName,
+            iirPrefix: formatDoc.iirPrefix || DEFAULT_FORMAT_VARS.iirPrefix,
+            firPrefix: formatDoc.firPrefix || DEFAULT_FORMAT_VARS.firPrefix,
+            virPrefix: formatDoc.virPrefix || DEFAULT_FORMAT_VARS.virPrefix,
+            ncrPrefix: formatDoc.ncrPrefix || DEFAULT_FORMAT_VARS.ncrPrefix,
+            drnPrefix: formatDoc.drnPrefix || DEFAULT_FORMAT_VARS.drnPrefix,
+            dirPrefix: formatDoc.dirPrefix || DEFAULT_FORMAT_VARS.dirPrefix,
+          }
+        : {}),
+    };
+
     return res.json({
       data: {
         vendors: sortAlpha(Array.from(maps.vendor.values())),
         parts: sortAlpha(Array.from(maps.part.values())),
         devices: sortAlpha(Array.from(maps.device.values())),
+        partNumbers: sortAlpha(Array.from(maps.partNumber.values())),
+        parameters: sortAlpha(Array.from(maps.parameter.values())),
+        rejectionReasons: sortAlpha(Array.from(maps.rejectionReason.values())),
+        items: finalItems,
+        formatVars,
       },
     });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function createMasterReference(req, res, next) {
+  try {
+    const type = String(req.body?.type || '').trim();
+    const value = String(req.body?.value || '').trim();
+    if (!MASTER_REFERENCE_TYPES.includes(type)) {
+      return res.status(400).json({ error: 'Invalid master reference type.' });
+    }
+    if (!value) {
+      return res.status(400).json({ error: 'Value is required.' });
+    }
+    const normalizedValue = value.toLowerCase();
+    const existing = await MasterReference.findOne({ type, normalizedValue });
+    if (existing) {
+      return res.status(409).json({ error: `"${existing.value}" already exists in this master.` });
+    }
+    const created = await MasterReference.create({
+      type,
+      value,
+      normalizedValue,
+      createdBy: normalizeEmail(req.user?.email || ''),
+    });
+    publishQmsEvent({
+      scope: 'tasks',
+      action: 'update_master_refs',
+      actorEmail: normalizeEmail(req.user?.email || ''),
+    });
+    return res.status(201).json({ data: created });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function updateMasterReference(req, res, next) {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid master reference ID.' });
+    }
+    const existing = await MasterReference.findById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Master entry not found.' });
+    }
+    const value = String(req.body?.value || '').trim();
+    if (!value) {
+      return res.status(400).json({ error: 'Value is required.' });
+    }
+    const normalizedValue = value.toLowerCase();
+    const duplicate = await MasterReference.findOne({
+      _id: { $ne: existing._id },
+      type: existing.type,
+      normalizedValue,
+    });
+    if (duplicate) {
+      return res.status(409).json({ error: `"${duplicate.value}" already exists in this master.` });
+    }
+    existing.value = value;
+    existing.normalizedValue = normalizedValue;
+    await existing.save();
+    publishQmsEvent({
+      scope: 'tasks',
+      action: 'update_master_refs',
+      actorEmail: normalizeEmail(req.user?.email || ''),
+    });
+    return res.json({ data: existing });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function deleteMasterReference(req, res, next) {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid master reference ID.' });
+    }
+    const deleted = await MasterReference.findByIdAndDelete(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Master entry not found.' });
+    }
+    publishQmsEvent({
+      scope: 'tasks',
+      action: 'update_master_refs',
+      actorEmail: normalizeEmail(req.user?.email || ''),
+    });
+    return res.json({ data: deleted });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function updateMasterFormatVars(req, res, next) {
+  try {
+    const cleanStr = (val, fallback) => {
+      const s = String(val ?? '').trim();
+      return s || fallback;
+    };
+    const cleanPrefix = (val, fallback) => {
+      const s = String(val ?? '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+      return s || fallback;
+    };
+    const payload = {
+      companyName: cleanStr(req.body?.companyName, DEFAULT_FORMAT_VARS.companyName),
+      departmentName: cleanStr(req.body?.departmentName, DEFAULT_FORMAT_VARS.departmentName),
+      iirPrefix: cleanPrefix(req.body?.iirPrefix, DEFAULT_FORMAT_VARS.iirPrefix),
+      firPrefix: cleanPrefix(req.body?.firPrefix, DEFAULT_FORMAT_VARS.firPrefix),
+      virPrefix: cleanPrefix(req.body?.virPrefix, DEFAULT_FORMAT_VARS.virPrefix),
+      ncrPrefix: cleanPrefix(req.body?.ncrPrefix, DEFAULT_FORMAT_VARS.ncrPrefix),
+      drnPrefix: cleanPrefix(req.body?.drnPrefix, DEFAULT_FORMAT_VARS.drnPrefix),
+      dirPrefix: cleanPrefix(req.body?.dirPrefix, DEFAULT_FORMAT_VARS.dirPrefix),
+      updatedBy: normalizeEmail(req.user?.email || ''),
+    };
+    const updated = await MasterFormatConfig.findOneAndUpdate(
+      { _id: 'default' },
+      { $set: payload },
+      { new: true, upsert: true }
+    );
+    publishQmsEvent({
+      scope: 'tasks',
+      action: 'update_master_refs',
+      actorEmail: normalizeEmail(req.user?.email || ''),
+    });
+    return res.json({ data: updated });
   } catch (error) {
     return next(error);
   }
@@ -624,6 +788,9 @@ export async function listTasks(req, res, next) {
         { description: regex },
         { 'details.partName': regex },
         { 'details.partNumber': regex },
+        { 'details.drawingNumber': regex },
+        { 'details.revNumber': regex },
+        { 'details.mpnNumber': regex },
         { 'details.assemblyName': regex },
         { 'details.deviceName': regex },
         { 'details.deviceModel': regex },
@@ -1389,6 +1556,9 @@ export async function submitTaskIir(req, res, next) {
 
       const hasPartName = req.body?.partName !== undefined;
       const hasPartNumber = req.body?.partNumber !== undefined;
+      const hasDrawingNumber = req.body?.drawingNumber !== undefined;
+      const hasRevNumber = req.body?.revNumber !== undefined;
+      const hasMpnNumber = req.body?.mpnNumber !== undefined;
       const hasVendorName = req.body?.vendorName !== undefined;
       const hasGrnNumber = req.body?.grnNumber !== undefined;
       const hasWorkOrder = req.body?.workOrderNumber !== undefined;
@@ -1399,6 +1569,11 @@ export async function submitTaskIir(req, res, next) {
 
       const nextPartName = hasPartName ? String(req.body.partName ?? '').trim() : '';
       const nextPartNumber = hasPartNumber ? String(req.body.partNumber ?? '').trim() : '';
+      const nextDrawingNumber = hasDrawingNumber
+        ? String(req.body.drawingNumber ?? '').trim()
+        : '';
+      const nextRevNumber = hasRevNumber ? String(req.body.revNumber ?? '').trim() : '';
+      const nextMpnNumber = hasMpnNumber ? String(req.body.mpnNumber ?? '').trim() : '';
       const nextVendorName = hasVendorName ? String(req.body.vendorName ?? '').trim() : '';
       const nextGrnNumber = hasGrnNumber ? String(req.body.grnNumber ?? '').trim() : '';
       const nextWorkOrder = hasWorkOrder ? String(req.body.workOrderNumber ?? '').trim() : '';
@@ -1436,6 +1611,15 @@ export async function submitTaskIir(req, res, next) {
         } else {
           nextDetails.partNumber = nextPartNumber;
         }
+      }
+      if (hasDrawingNumber) {
+        nextDetails.drawingNumber = nextDrawingNumber;
+      }
+      if (hasRevNumber) {
+        nextDetails.revNumber = nextRevNumber;
+      }
+      if (hasMpnNumber) {
+        nextDetails.mpnNumber = nextMpnNumber;
       }
       if (hasVendorName) {
         if (prevDetails.supplierName && !prevDetails.vendorName) {

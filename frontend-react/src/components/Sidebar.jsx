@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronsUpDown,
   ClipboardList,
+  Cloud,
   Cpu,
   Database,
   Factory,
@@ -71,9 +72,15 @@ export default function Sidebar({
 
   const canManageUsers = Boolean(user?.permissions?.users?.view);
   const isAdministration = user?.role === 'Administration';
+  const canManageAutomation = ['Administration', 'QC Manager'].includes(user?.role);
+  const canManageMasters = Boolean(
+    ['Administration', 'QC Manager', 'QC Engineer', 'QC Engineer Vendor Line'].includes(
+      user?.role
+    ) || user?.permissions?.tasks?.create
+  );
   const canApprove = Boolean(
     user?.permissions?.approvals?.approve ??
-      ['QC Manager', 'Administration'].includes(user?.role)
+    ['QC Manager', 'Administration'].includes(user?.role)
   );
   const showApprovalsLink = canOpenApprovals !== undefined ? canOpenApprovals : canApprove;
 
@@ -93,21 +100,38 @@ export default function Sidebar({
         alert: dirPendingCount > 0,
         icon: ClipboardList,
       },
+      ...(canManageMasters
+        ? [{ id: 'masters', label: 'Masters', icon: Database }]
+        : []),
     ],
-    [iirCount, firCount, virCount, grnCount, dispatchCount, ncrReviewCount, drnCount, dirPendingCount]
+    [
+      iirCount,
+      firCount,
+      virCount,
+      grnCount,
+      dispatchCount,
+      ncrReviewCount,
+      drnCount,
+      dirPendingCount,
+      canManageMasters,
+    ]
   );
 
   const userSubItems = useMemo(() => {
-    const items = [
-      { id: 'users', label: 'User Management', icon: Users },
-      { id: 'rbac', label: 'Role Permissions', icon: Shield },
-      { id: 'audit-logs', label: 'User Audit Logs', icon: ClipboardList },
-    ];
+    const items = canManageUsers
+      ? [
+        { id: 'users', label: 'User Management', icon: Users },
+        { id: 'rbac', label: 'Role Permissions', icon: Shield },
+      ]
+      : [];
+    if (canManageAutomation) {
+      items.push({ id: 'automation', label: 'Automation Center', icon: Cloud });
+    }
     if (isAdministration) {
       items.push({ id: 'db-flush', label: 'Database Flush', icon: Database });
     }
     return items;
-  }, [isAdministration]);
+  }, [canManageUsers, canManageAutomation, isAdministration]);
 
   const query = navSearch.trim().toLowerCase();
 
@@ -276,234 +300,230 @@ export default function Sidebar({
       <nav className="sidebar-nav" aria-label="QMS sections">
         {!isComplaintsOnly && (
           <>
-        <div className="sidebar-group">
-          {matchesTerm('Dashboard') && (
-            <button
-              type="button"
-              className={`sidebar-item ${activeSection === 'dashboard' ? 'active' : ''}`}
-              onClick={() => handleNavClick('dashboard')}
-              data-tooltip={collapsed ? 'Dashboard' : undefined}
-            >
-              <span className="sidebar-item-icon">
-                <LayoutGrid size={16} strokeWidth={1.85} aria-hidden="true" />
-              </span>
-              {!collapsed && <span className="sidebar-item-label">Dashboard</span>}
-            </button>
-          )}
-
-          {matchesTerm('Task Manager') && (
-            <button
-              type="button"
-              className={`sidebar-item ${activeSection === 'tasks' ? 'active' : ''} ${
-                highlightPendingTasks ? 'is-pending-highlight' : ''
-              }`.trim()}
-              onClick={() => handleNavClick('tasks')}
-              data-tooltip={
-                collapsed
-                  ? tasksCount > 0
-                    ? `Task Manager (${tasksCount} pending assigned)`
-                    : 'Task Manager'
-                  : undefined
-              }
-            >
-              <span className="sidebar-item-icon">
-                <CheckSquare size={16} strokeWidth={1.85} aria-hidden="true" />
-              </span>
-              {!collapsed && (
-                <>
-                  <span className="sidebar-item-label">Task Manager</span>
-                  {loading && tasksCount === 0 ? (
-                    <span className="skeleton-block skeleton-count" aria-hidden="true" />
-                  ) : (
-                    tasksCount > 0 && (
-                      <span
-                        className={`sidebar-item-count ${highlightPendingTasks ? 'is-alert' : ''}`}
-                      >
-                        {tasksCount}
-                      </span>
-                    )
-                  )}
-                </>
-              )}
-            </button>
-          )}
-
-          {showApprovalsLink && matchesTerm('Approvals') && (
-            <button
-              type="button"
-              className={`sidebar-item ${activeSection === 'approvals' ? 'active' : ''}`}
-              onClick={() => handleNavClick('approvals')}
-              data-tooltip={
-                collapsed
-                  ? approvalsCount > 0
-                    ? `Approvals (${approvalsCount})`
-                    : 'Approvals'
-                  : undefined
-              }
-            >
-              <span className="sidebar-item-icon">
-                <ShieldCheck size={16} strokeWidth={1.85} aria-hidden="true" />
-              </span>
-              {!collapsed && (
-                <>
-                  <span className="sidebar-item-label">Approvals</span>
-                  {approvalsCount > 0 && (
-                    <span className="sidebar-item-count is-alert">{approvalsCount}</span>
-                  )}
-                </>
-              )}
-            </button>
-          )}
-
-          {canApprove && matchesTerm('Traceability') && (
-            <button
-              type="button"
-              className={`sidebar-item ${activeSection === 'traceability' ? 'active' : ''}`}
-              onClick={() => handleNavClick('traceability')}
-              data-tooltip={collapsed ? 'Traceability' : undefined}
-            >
-              <span className="sidebar-item-icon">
-                <GitBranch size={16} strokeWidth={1.85} aria-hidden="true" />
-              </span>
-              {!collapsed && <span className="sidebar-item-label">Traceability</span>}
-            </button>
-          )}
-
-          {matchesTerm('Reports') && (
-            <button
-              type="button"
-              className={`sidebar-item ${activeSection === 'reports' ? 'active' : ''}`}
-              onClick={() => handleNavClick('reports')}
-              data-tooltip={collapsed ? 'Reports' : undefined}
-            >
-              <span className="sidebar-item-icon">
-                <FileBarChart2 size={16} strokeWidth={1.85} aria-hidden="true" />
-              </span>
-              {!collapsed && <span className="sidebar-item-label">Reports</span>}
-            </button>
-          )}
-        </div>
-
-        {/* Section Divider */}
-        {collapsed ? (
-          <div className="sidebar-dot-sep" aria-hidden="true">
-            <MoreHorizontal size={14} strokeWidth={2} />
-          </div>
-        ) : (
-          <hr className="sidebar-divider" />
-        )}
-
-        {/* Collapsible Registers Accordion / Flyout */}
-        {(filteredRegisterItems.length > 0 || !query) && (
-          <div
-            className="sidebar-group sidebar-submenu-wrap"
-            onMouseLeave={() => {
-              if (collapsed && openFlyout === 'registers') setOpenFlyout('');
-            }}
-          >
-            {collapsed ? (
-              <>
+            <div className="sidebar-group">
+              {matchesTerm('Dashboard') && (
                 <button
                   type="button"
-                  className={`sidebar-item ${isRegisterSection ? 'active' : ''}`}
-                  onClick={() =>
-                    setOpenFlyout((prev) => (prev === 'registers' ? '' : 'registers'))
-                  }
-                  onMouseEnter={() => setOpenFlyout('registers')}
-                  aria-expanded={openFlyout === 'registers'}
-                  data-tooltip={openFlyout === 'registers' ? undefined : 'Registers'}
+                  className={`sidebar-item ${activeSection === 'dashboard' ? 'active' : ''}`}
+                  onClick={() => handleNavClick('dashboard')}
+                  data-tooltip={collapsed ? 'Dashboard' : undefined}
                 >
                   <span className="sidebar-item-icon">
-                    <FileCheck2 size={16} strokeWidth={1.85} aria-hidden="true" />
+                    <LayoutGrid size={16} strokeWidth={1.85} aria-hidden="true" />
                   </span>
+                  {!collapsed && <span className="sidebar-item-label">Dashboard</span>}
                 </button>
+              )}
 
-                {openFlyout === 'registers' && (
-                  <div className="sidebar-flyout" role="menu" aria-label="Registers menu">
-                    <div className="sidebar-flyout-heading">Registers</div>
-                    {registerItems.map((item) => {
-                      const ItemIcon = item.icon;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          className={`sidebar-flyout-item ${
-                            activeSection === item.id ? 'active' : ''
-                          }`}
-                          onClick={() => handleNavClick(item.id)}
-                        >
-                          <ItemIcon size={14} strokeWidth={1.8} aria-hidden="true" />
-                          <span style={{ flex: 1, textAlign: 'left' }}>{item.label}</span>
-                          {item.count > 0 && (
-                            <span
-                              className={`sidebar-item-count ${item.alert ? 'is-alert' : ''}`}
-                            >
-                              {item.count}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </>
-            ) : (
-              <>
+              {matchesTerm('Task Manager') && (
                 <button
                   type="button"
-                  className={`sidebar-section-trigger ${registersExpanded || query ? 'is-open' : ''}`}
-                  onClick={() => setRegistersExpanded((prev) => !prev)}
-                  aria-expanded={registersExpanded || Boolean(query)}
+                  className={`sidebar-item ${activeSection === 'tasks' ? 'active' : ''} ${highlightPendingTasks ? 'is-pending-highlight' : ''
+                    }`.trim()}
+                  onClick={() => handleNavClick('tasks')}
+                  data-tooltip={
+                    collapsed
+                      ? tasksCount > 0
+                        ? `Task Manager (${tasksCount} pending assigned)`
+                        : 'Task Manager'
+                      : undefined
+                  }
                 >
-                  <ChevronDown size={13} strokeWidth={2.2} className="sidebar-section-chev" aria-hidden="true" />
-                  <span className="sidebar-section-title">Registers</span>
-                  {registersAttentionCount > 0 && (
-                    <span className="sidebar-item-count is-alert">{registersAttentionCount}</span>
-                  )}
-                  <span className="sidebar-section-box" aria-hidden="true">
-                    <Plus size={11} strokeWidth={2.2} />
+                  <span className="sidebar-item-icon">
+                    <CheckSquare size={16} strokeWidth={1.85} aria-hidden="true" />
                   </span>
-                </button>
-
-                <div
-                  className={`sidebar-accordion ${
-                    registersExpanded || query ? 'is-expanded' : ''
-                  }`}
-                >
-                  <div className="sidebar-accordion-inner">
-                    <div className="sidebar-sublist">
-                      {filteredRegisterItems.map((item) => {
-                        const ItemIcon = item.icon;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            className={`sidebar-subitem ${
-                              activeSection === item.id ? 'active' : ''
-                            }`}
-                            onClick={() => handleNavClick(item.id)}
+                  {!collapsed && (
+                    <>
+                      <span className="sidebar-item-label">Task Manager</span>
+                      {loading && tasksCount === 0 ? (
+                        <span className="skeleton-block skeleton-count" aria-hidden="true" />
+                      ) : (
+                        tasksCount > 0 && (
+                          <span
+                            className={`sidebar-item-count ${highlightPendingTasks ? 'is-alert' : ''}`}
                           >
-                            <span className="sidebar-subicon">
-                              <ItemIcon size={14} strokeWidth={1.8} aria-hidden="true" />
-                            </span>
-                            <span className="sidebar-item-label">{item.label}</span>
-                            {item.count > 0 && (
-                              <span
-                                className={`sidebar-item-count ${item.alert ? 'is-alert' : ''}`}
-                              >
-                                {item.count}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-              </>
+                            {tasksCount}
+                          </span>
+                        )
+                      )}
+                    </>
+                  )}
+                </button>
+              )}
+
+              {showApprovalsLink && matchesTerm('Approvals') && (
+                <button
+                  type="button"
+                  className={`sidebar-item ${activeSection === 'approvals' ? 'active' : ''}`}
+                  onClick={() => handleNavClick('approvals')}
+                  data-tooltip={
+                    collapsed
+                      ? approvalsCount > 0
+                        ? `Approvals (${approvalsCount})`
+                        : 'Approvals'
+                      : undefined
+                  }
+                >
+                  <span className="sidebar-item-icon">
+                    <ShieldCheck size={16} strokeWidth={1.85} aria-hidden="true" />
+                  </span>
+                  {!collapsed && (
+                    <>
+                      <span className="sidebar-item-label">Approvals</span>
+                      {approvalsCount > 0 && (
+                        <span className="sidebar-item-count is-alert">{approvalsCount}</span>
+                      )}
+                    </>
+                  )}
+                </button>
+              )}
+
+              {canApprove && matchesTerm('Traceability') && (
+                <button
+                  type="button"
+                  className={`sidebar-item ${activeSection === 'traceability' ? 'active' : ''}`}
+                  onClick={() => handleNavClick('traceability')}
+                  data-tooltip={collapsed ? 'Traceability' : undefined}
+                >
+                  <span className="sidebar-item-icon">
+                    <GitBranch size={16} strokeWidth={1.85} aria-hidden="true" />
+                  </span>
+                  {!collapsed && <span className="sidebar-item-label">Traceability</span>}
+                </button>
+              )}
+
+              {matchesTerm('Reports') && (
+                <button
+                  type="button"
+                  className={`sidebar-item ${activeSection === 'reports' ? 'active' : ''}`}
+                  onClick={() => handleNavClick('reports')}
+                  data-tooltip={collapsed ? 'Reports' : undefined}
+                >
+                  <span className="sidebar-item-icon">
+                    <FileBarChart2 size={16} strokeWidth={1.85} aria-hidden="true" />
+                  </span>
+                  {!collapsed && <span className="sidebar-item-label">Reports</span>}
+                </button>
+              )}
+            </div>
+
+            {/* Section Divider */}
+            {collapsed ? (
+              <div className="sidebar-dot-sep" aria-hidden="true">
+                <MoreHorizontal size={14} strokeWidth={2} />
+              </div>
+            ) : (
+              <hr className="sidebar-divider" />
             )}
-          </div>
-        )}
+
+            {/* Collapsible Registers Accordion / Flyout */}
+            {(filteredRegisterItems.length > 0 || !query) && (
+              <div
+                className="sidebar-group sidebar-submenu-wrap"
+                onMouseLeave={() => {
+                  if (collapsed && openFlyout === 'registers') setOpenFlyout('');
+                }}
+              >
+                {collapsed ? (
+                  <>
+                    <button
+                      type="button"
+                      className={`sidebar-item ${isRegisterSection ? 'active' : ''}`}
+                      onClick={() =>
+                        setOpenFlyout((prev) => (prev === 'registers' ? '' : 'registers'))
+                      }
+                      onMouseEnter={() => setOpenFlyout('registers')}
+                      aria-expanded={openFlyout === 'registers'}
+                      data-tooltip={openFlyout === 'registers' ? undefined : 'Registers'}
+                    >
+                      <span className="sidebar-item-icon">
+                        <FileCheck2 size={16} strokeWidth={1.85} aria-hidden="true" />
+                      </span>
+                    </button>
+
+                    {openFlyout === 'registers' && (
+                      <div className="sidebar-flyout" role="menu" aria-label="Registers menu">
+                        <div className="sidebar-flyout-heading">Registers</div>
+                        {registerItems.map((item) => {
+                          const ItemIcon = item.icon;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              className={`sidebar-flyout-item ${activeSection === item.id ? 'active' : ''
+                                }`}
+                              onClick={() => handleNavClick(item.id)}
+                            >
+                              <ItemIcon size={14} strokeWidth={1.8} aria-hidden="true" />
+                              <span style={{ flex: 1, textAlign: 'left' }}>{item.label}</span>
+                              {item.count > 0 && (
+                                <span
+                                  className={`sidebar-item-count ${item.alert ? 'is-alert' : ''}`}
+                                >
+                                  {item.count}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className={`sidebar-section-trigger ${registersExpanded || query ? 'is-open' : ''}`}
+                      onClick={() => setRegistersExpanded((prev) => !prev)}
+                      aria-expanded={registersExpanded || Boolean(query)}
+                    >
+                      <ChevronDown size={13} strokeWidth={2.2} className="sidebar-section-chev" aria-hidden="true" />
+                      <span className="sidebar-section-title">Registers</span>
+                      {registersAttentionCount > 0 && (
+                        <span className="sidebar-item-count is-alert">{registersAttentionCount}</span>
+                      )}
+                      <span className="sidebar-section-box" aria-hidden="true">
+                        <Plus size={11} strokeWidth={2.2} />
+                      </span>
+                    </button>
+
+                    <div
+                      className={`sidebar-accordion ${registersExpanded || query ? 'is-expanded' : ''
+                        }`}
+                    >
+                      <div className="sidebar-accordion-inner">
+                        <div className="sidebar-sublist">
+                          {filteredRegisterItems.map((item) => {
+                            const ItemIcon = item.icon;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                className={`sidebar-subitem ${activeSection === item.id ? 'active' : ''
+                                  }`}
+                                onClick={() => handleNavClick(item.id)}
+                              >
+                                <span className="sidebar-subicon">
+                                  <ItemIcon size={14} strokeWidth={1.8} aria-hidden="true" />
+                                </span>
+                                <span className="sidebar-item-label">{item.label}</span>
+                                {item.count > 0 && (
+                                  <span
+                                    className={`sidebar-item-count ${item.alert ? 'is-alert' : ''}`}
+                                  >
+                                    {item.count}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
           </>
         )}
 
@@ -548,7 +568,7 @@ export default function Sidebar({
         )}
 
         {/* Collapsible Users / Admin Accordion / Flyout */}
-        {canManageUsers && (filteredUserItems.length > 0 || !query) && (
+        {(canManageUsers || canManageAutomation) && (filteredUserItems.length > 0 || !query) && (
           <>
             {collapsed ? (
               <div className="sidebar-dot-sep" aria-hidden="true">
@@ -568,14 +588,13 @@ export default function Sidebar({
                 <>
                   <button
                     type="button"
-                    className={`sidebar-item ${
-                      activeSection === 'users' ||
+                    className={`sidebar-item ${activeSection === 'users' ||
                       activeSection === 'rbac' ||
-                      activeSection === 'audit-logs' ||
+                      activeSection === 'automation' ||
                       activeSection === 'db-flush'
-                        ? 'active'
-                        : ''
-                    }`}
+                      ? 'active'
+                      : ''
+                      }`}
                     onClick={() =>
                       setOpenFlyout((prev) => (prev === 'users' ? '' : 'users'))
                     }
@@ -597,9 +616,8 @@ export default function Sidebar({
                           <button
                             key={item.id}
                             type="button"
-                            className={`sidebar-flyout-item ${
-                              activeSection === item.id ? 'active' : ''
-                            }`}
+                            className={`sidebar-flyout-item ${activeSection === item.id ? 'active' : ''
+                              }`}
                             onClick={() => handleNavClick(item.id)}
                           >
                             <ItemIcon size={14} strokeWidth={1.8} aria-hidden="true" />
@@ -626,9 +644,8 @@ export default function Sidebar({
                   </button>
 
                   <div
-                    className={`sidebar-accordion ${
-                      usersExpanded || query ? 'is-expanded' : ''
-                    }`}
+                    className={`sidebar-accordion ${usersExpanded || query ? 'is-expanded' : ''
+                      }`}
                   >
                     <div className="sidebar-accordion-inner">
                       <div className="sidebar-sublist">
@@ -638,9 +655,8 @@ export default function Sidebar({
                             <button
                               key={item.id}
                               type="button"
-                              className={`sidebar-subitem ${
-                                activeSection === item.id ? 'active' : ''
-                              }`}
+                              className={`sidebar-subitem ${activeSection === item.id ? 'active' : ''
+                                }`}
                               onClick={() => handleNavClick(item.id)}
                             >
                               <span className="sidebar-subicon">
@@ -662,100 +678,100 @@ export default function Sidebar({
         {/* Quick Account / Settings Items */}
         {!isComplaintsOnly && (
           <>
-        {collapsed && (
-          <div className="sidebar-dot-sep" aria-hidden="true">
-            <MoreHorizontal size={14} strokeWidth={2} />
-          </div>
-        )}
-        {!collapsed && <hr className="sidebar-divider" />}
+            {collapsed && (
+              <div className="sidebar-dot-sep" aria-hidden="true">
+                <MoreHorizontal size={14} strokeWidth={2} />
+              </div>
+            )}
+            {!collapsed && <hr className="sidebar-divider" />}
 
-        <div className="sidebar-group">
-          {matchesTerm('Announcements') && (
-            <button
-              type="button"
-              className={`sidebar-item ${activeSection === 'announcements' ? 'active' : ''}`}
-              onClick={() => handleNavClick('announcements')}
-              data-tooltip={
-                collapsed
-                  ? announcementsCount > 0
-                    ? `Announcements (${announcementsCount})`
-                    : 'Announcements'
-                  : undefined
-              }
-            >
-              <span className="sidebar-item-icon">
-                <Megaphone size={16} strokeWidth={1.85} aria-hidden="true" />
-              </span>
-              {!collapsed && (
-                <>
-                  <span className="sidebar-item-label">Announcements</span>
-                  {announcementsCount > 0 && (
-                    <span className="sidebar-item-count is-alert">{announcementsCount}</span>
+            <div className="sidebar-group">
+              {matchesTerm('Announcements') && (
+                <button
+                  type="button"
+                  className={`sidebar-item ${activeSection === 'announcements' ? 'active' : ''}`}
+                  onClick={() => handleNavClick('announcements')}
+                  data-tooltip={
+                    collapsed
+                      ? announcementsCount > 0
+                        ? `Announcements (${announcementsCount})`
+                        : 'Announcements'
+                      : undefined
+                  }
+                >
+                  <span className="sidebar-item-icon">
+                    <Megaphone size={16} strokeWidth={1.85} aria-hidden="true" />
+                  </span>
+                  {!collapsed && (
+                    <>
+                      <span className="sidebar-item-label">Announcements</span>
+                      {announcementsCount > 0 && (
+                        <span className="sidebar-item-count is-alert">{announcementsCount}</span>
+                      )}
+                    </>
                   )}
-                </>
+                </button>
               )}
-            </button>
-          )}
 
-          {matchesTerm('Support') && (
-            <button
-              type="button"
-              className={`sidebar-item ${activeSection === 'support' ? 'active' : ''}`}
-              onClick={() => handleNavClick('support')}
-              data-tooltip={
-                collapsed
-                  ? supportCount > 0
-                    ? `Support (${supportCount})`
-                    : 'Support'
-                  : undefined
-              }
-            >
-              <span className="sidebar-item-icon">
-                <LifeBuoy size={16} strokeWidth={1.85} aria-hidden="true" />
-              </span>
-              {!collapsed && (
-                <>
-                  <span className="sidebar-item-label">Support</span>
-                  {supportCount > 0 && (
-                    <span className="sidebar-item-count is-alert">{supportCount}</span>
+              {matchesTerm('Support') && (
+                <button
+                  type="button"
+                  className={`sidebar-item ${activeSection === 'support' ? 'active' : ''}`}
+                  onClick={() => handleNavClick('support')}
+                  data-tooltip={
+                    collapsed
+                      ? supportCount > 0
+                        ? `Support (${supportCount})`
+                        : 'Support'
+                      : undefined
+                  }
+                >
+                  <span className="sidebar-item-icon">
+                    <LifeBuoy size={16} strokeWidth={1.85} aria-hidden="true" />
+                  </span>
+                  {!collapsed && (
+                    <>
+                      <span className="sidebar-item-label">Support</span>
+                      {supportCount > 0 && (
+                        <span className="sidebar-item-count is-alert">{supportCount}</span>
+                      )}
+                    </>
                   )}
-                </>
+                </button>
               )}
-            </button>
-          )}
 
-          {matchesTerm('My Account') && (
-            <button
-              type="button"
-              className={`sidebar-item ${activeSection === 'profile' ? 'active' : ''}`}
-              onClick={() => handleNavClick('profile')}
-              data-tooltip={collapsed ? 'My Account' : undefined}
-            >
-              <span className="sidebar-item-icon">
-                <User size={16} strokeWidth={1.85} aria-hidden="true" />
-              </span>
-              {!collapsed && <span className="sidebar-item-label">My Account</span>}
-            </button>
-          )}
+              {matchesTerm('My Account') && (
+                <button
+                  type="button"
+                  className={`sidebar-item ${activeSection === 'profile' ? 'active' : ''}`}
+                  onClick={() => handleNavClick('profile')}
+                  data-tooltip={collapsed ? 'My Account' : undefined}
+                >
+                  <span className="sidebar-item-icon">
+                    <User size={16} strokeWidth={1.85} aria-hidden="true" />
+                  </span>
+                  {!collapsed && <span className="sidebar-item-label">My Account</span>}
+                </button>
+              )}
 
-          {matchesTerm('Password Settings') && (
-            <button
-              type="button"
-              className="sidebar-item"
-              onClick={() => {
-                setOpenFlyout('');
-                setProfileMenuOpen(false);
-                onOpenPassword();
-              }}
-              data-tooltip={collapsed ? 'Password Settings' : undefined}
-            >
-              <span className="sidebar-item-icon">
-                <KeyRound size={16} strokeWidth={1.85} aria-hidden="true" />
-              </span>
-              {!collapsed && <span className="sidebar-item-label">Password Settings</span>}
-            </button>
-          )}
-        </div>
+              {matchesTerm('Password Settings') && (
+                <button
+                  type="button"
+                  className="sidebar-item"
+                  onClick={() => {
+                    setOpenFlyout('');
+                    setProfileMenuOpen(false);
+                    onOpenPassword();
+                  }}
+                  data-tooltip={collapsed ? 'Password Settings' : undefined}
+                >
+                  <span className="sidebar-item-icon">
+                    <KeyRound size={16} strokeWidth={1.85} aria-hidden="true" />
+                  </span>
+                  {!collapsed && <span className="sidebar-item-label">Password Settings</span>}
+                </button>
+              )}
+            </div>
           </>
         )}
       </nav>

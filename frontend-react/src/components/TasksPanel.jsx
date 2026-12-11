@@ -317,9 +317,44 @@ const DEVICE_STREAMLINED_SUBCATEGORIES = new Set([
   'Final Visual Inspection',
 ]);
 
+const MECHANICAL_INWARD_FORM_CONFIG = {
+  ...INWARD_COMPONENT_FORM_CONFIG,
+  fields: [
+    ...INWARD_COMPONENT_FORM_CONFIG.fields,
+    {
+      key: 'drawingNumber',
+      label: 'Drawing Number',
+      type: 'text',
+      placeholder: 'e.g. DWG-2026-101',
+      required: false,
+    },
+    {
+      key: 'revNumber',
+      label: 'Rev Number',
+      type: 'text',
+      placeholder: 'e.g. Rev-02',
+      required: false,
+    },
+  ],
+};
+
+const ELECTRICAL_INWARD_FORM_CONFIG = {
+  ...INWARD_COMPONENT_FORM_CONFIG,
+  fields: [
+    ...INWARD_COMPONENT_FORM_CONFIG.fields,
+    {
+      key: 'mpnNumber',
+      label: 'MPN Number',
+      type: 'text',
+      placeholder: 'e.g. MPN-88412-X',
+      required: false,
+    },
+  ],
+};
+
 const SUBCATEGORY_FORM_CONFIG = {
-  'Mechanical components Inward': INWARD_COMPONENT_FORM_CONFIG,
-  'Electrical & Electronics components Inward': INWARD_COMPONENT_FORM_CONFIG,
+  'Mechanical components Inward': MECHANICAL_INWARD_FORM_CONFIG,
+  'Electrical & Electronics components Inward': ELECTRICAL_INWARD_FORM_CONFIG,
   'Bought - out (Consumables)': INWARD_COMPONENT_FORM_CONFIG,
   'Sub - Assembly QC': {
     showTitle: false,
@@ -1524,7 +1559,7 @@ export default function TasksPanel({
               </span>
             )}
             {task.iirReport?.drnNumber && (
-              <span className="tm-drn-badge" title="Discrepant / Rejection Note">
+              <span className="tm-drn-badge" title="Delivery Rejection Note">
                 {task.iirReport.drnNumber}
               </span>
             )}

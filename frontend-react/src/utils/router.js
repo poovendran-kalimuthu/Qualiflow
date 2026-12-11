@@ -13,10 +13,11 @@ export const ROUTE_PATHS = {
   grns: '/grns',
   dispatches: '/dispatches',
   dirs: '/dirs',
+  masters: '/masters',
+  automation: '/automation',
   complaints: '/complaints',
   users: '/users',
   rbac: '/users/roles',
-  'audit-logs': '/audit-logs',
   'db-flush': '/admin/database-flush',
   announcements: '/announcements',
   support: '/support',
@@ -82,10 +83,11 @@ export function parseAppRoute(
   else if (cleanPath === '/grns') section = 'grns';
   else if (cleanPath === '/dispatches') section = 'dispatches';
   else if (cleanPath === '/dirs') section = 'dirs';
+  else if (cleanPath === '/masters') section = 'masters';
+  else if (cleanPath === '/automation') section = 'automation';
   else if (cleanPath === '/complaints' || cleanPath === '/field-failures') section = 'complaints';
   else if (cleanPath === '/users') section = 'users';
   else if (cleanPath === '/users/roles' || cleanPath === '/rbac') section = 'rbac';
-  else if (cleanPath === '/audit-logs') section = 'audit-logs';
   else if (cleanPath === '/admin/database-flush' || cleanPath === '/database-flush') section = 'db-flush';
   else if (cleanPath === '/announcements') section = 'announcements';
   else if (cleanPath === '/support') section = 'support';
@@ -205,6 +207,10 @@ export function getPageTitle(section, taskCategory = '') {
       return 'Dispatch Register — ikin QMS';
     case 'dirs':
       return 'Daily Work Log (DIR) — ikin QMS';
+    case 'masters':
+      return 'Masters & Formatting Variables — ikin QMS';
+    case 'automation':
+      return 'Automation Center — ikin QMS';
     case 'complaints':
       return 'Field Failure & Complaint Management — ikin QMS';
     case 'complaint-register':
@@ -215,8 +221,6 @@ export function getPageTitle(section, taskCategory = '') {
       return 'User Management — ikin QMS';
     case 'rbac':
       return 'Role Permissions — ikin QMS';
-    case 'audit-logs':
-      return 'User Audit Logs — ikin QMS';
     case 'db-flush':
       return 'Database Flush — ikin QMS';
     case 'profile':

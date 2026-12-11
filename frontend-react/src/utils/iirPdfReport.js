@@ -697,6 +697,30 @@ function drawCapaTable(doc, startY, record) {
   return (doc.lastAutoTable?.finalY || startY) + 3;
 }
 
+function drawPostCapaQuantitySummary(doc, startY, sectionPrefix, record) {
+  const summary = getConditionalApprovalSummary({ ncr: record });
+  const receivedQty = Number(record?.receivedQty ?? 0);
+  const recoveredAfterCapa =
+    Number(summary.conditionallyApprovedQty || 0) +
+    Number(summary.deviationAcceptedQty || 0) +
+    Number(summary.movedToIirQty || 0);
+  const finalAccepted = Number(summary.finalAcceptedQty ?? record?.acceptedQty ?? 0);
+  const finalRejected = Number(
+    summary.hasDrnIssued
+      ? summary.rejectedToDrnQty || record?.rejectedQty || 0
+      : summary.remainingRejectedQty ?? record?.rejectedQty ?? 0
+  );
+
+  let y = drawSectionBanner(doc, startY, sectionPrefix, 'Final Quantity Summary After CAPA');
+  y = drawQuantityRuledStrip(doc, y, [
+    { label: 'Received Qty', value: receivedQty, tone: 'neutral' },
+    { label: 'Approved After CAPA', value: recoveredAfterCapa, tone: 'pass' },
+    { label: 'Final Accepted Qty', value: finalAccepted, tone: 'pass' },
+    { label: 'Final Rejected (DRN)', value: finalRejected, tone: 'fail' },
+  ]);
+  return y;
+}
+
 function drawTwoColumnNotesTable(doc, startY, leftHeading, rightHeading, leftText, rightText) {
   autoTable(doc, {
     startY,
@@ -735,11 +759,17 @@ function drawConditionalApprovalSection(doc, startY, condSummary, sectionNumberL
       tone: 'pass',
     },
     { label: 'Updated Accepted', value: condSummary.finalAcceptedQty, tone: 'pass' },
-    {
-      label: 'Remaining Rejected',
-      value: condSummary.remainingRejectedQty,
-      tone: condSummary.remainingRejectedQty > 0 ? 'fail' : 'neutral',
-    },
+    condSummary.hasDrnIssued && condSummary.rejectedToDrnQty > 0
+      ? {
+          label: 'Rejected (DRN)',
+          value: condSummary.rejectedToDrnQty,
+          tone: 'fail',
+        }
+      : {
+          label: 'Remaining Rejected',
+          value: condSummary.remainingRejectedQty,
+          tone: condSummary.remainingRejectedQty > 0 ? 'fail' : 'neutral',
+        },
   ]);
 
   if (Array.isArray(condSummary.approvals) && condSummary.approvals.length > 0) {
@@ -1251,19 +1281,19 @@ export function downloadNcrPdfReport(ncr, options = {}) {
     ['GRN Status', ncr.grnClosed ? 'Closed' : 'Open (In Review)'],
   ]);
 
-  y = drawSectionBanner(doc, y, '02.', 'Lot & Rejected Quantity Summary');
+  const ncrCondSummary = getConditionalApprovalSummary({ ncr });
+  y = drawSectionBanner(doc, y, '02.', 'Inspector Lot & Quantity Summary');
   y = drawQuantityRuledStrip(doc, y, [
     { label: 'Received Qty', value: ncr.receivedQty ?? 0, tone: 'neutral' },
     { label: 'Sampled Qty', value: ncr.sampledQty ?? 0, tone: 'neutral' },
-    { label: 'Accepted', value: ncr.acceptedQty ?? 0, tone: 'pass' },
-    { label: 'Rejected (NCR)', value: ncr.rejectedQty ?? 0, tone: 'fail' },
+    { label: 'Inspector Accepted', value: ncrCondSummary.inspectorAcceptedQty ?? ncr.acceptedQty ?? 0, tone: 'pass' },
+    { label: 'Inspector Rejected', value: ncrCondSummary.inspectorRejectedQty ?? ncr.rejectedQty ?? 0, tone: 'fail' },
   ]);
 
   y = drawSectionBanner(doc, y, '03.', 'Itemized Rejection Reasons');
   y = drawRejectionsTable(doc, y, ncr.rejections, 'No itemized rejection reasons recorded.');
 
   let nextSection = 4;
-  const ncrCondSummary = getConditionalApprovalSummary({ ncr });
   if (ncrCondSummary.hasConditionalApproval) {
     y = drawConditionalApprovalSection(doc, y, ncrCondSummary, `0${nextSection}.`, 'ncr');
     nextSection += 1;
@@ -1275,6 +1305,9 @@ export function downloadNcrPdfReport(ncr, options = {}) {
     nextSection += 1;
     y = drawCapaTable(doc, y, ncr);
   }
+
+  y = drawPostCapaQuantitySummary(doc, y, `0${nextSection}.`, ncr);
+  nextSection += 1;
 
   y = drawSectionBanner(
     doc,
@@ -1327,7 +1360,7 @@ export function downloadDrnPdfReport(drn, options = {}) {
 
   const isDrnApproved = drn.drnStatus === 'Approved' || Boolean(drn.grnClosed);
   let y = drawControlledQmsHeader(doc, {
-    bannerTitle: 'Discrepant / Rejection Note (DRN)',
+    bannerTitle: 'Delivery Rejection Note (DRN)',
     titleLine: (drn.title || 'Material Rejection Note').replace(/^NCR\s*[—-]\s*/i, 'DRN - '),
     subTitleLine: '',
     formatNo: 'QMS-DRN',
@@ -1365,12 +1398,13 @@ export function downloadDrnPdfReport(drn, options = {}) {
     ['GRN Status', drn.grnClosed ? 'Closed' : 'Open'],
   ]);
 
-  y = drawSectionBanner(doc, y, '02.', 'Lot & Rejected Quantity Summary');
+  const drnCondSummary = getConditionalApprovalSummary({ ncr: drn });
+  y = drawSectionBanner(doc, y, '02.', 'Inspector Lot & Quantity Summary');
   y = drawQuantityRuledStrip(doc, y, [
     { label: 'Received Qty', value: drn.receivedQty ?? 0, tone: 'neutral' },
     { label: 'Sampled Qty', value: drn.sampledQty ?? 0, tone: 'neutral' },
-    { label: 'Accepted', value: drn.acceptedQty ?? 0, tone: 'pass' },
-    { label: 'Rejected (DRN)', value: drn.rejectedQty ?? 0, tone: 'fail' },
+    { label: 'Inspector Accepted', value: drnCondSummary.inspectorAcceptedQty ?? drn.acceptedQty ?? 0, tone: 'pass' },
+    { label: 'Inspector Rejected', value: drnCondSummary.inspectorRejectedQty ?? drn.rejectedQty ?? 0, tone: 'fail' },
   ]);
 
   y = drawSectionBanner(doc, y, '03.', 'Rejected Material Reasons');
@@ -1378,6 +1412,8 @@ export function downloadDrnPdfReport(drn, options = {}) {
 
   y = drawSectionBanner(doc, y, '04.', 'CAPA (Corrective & Preventive Action)');
   y = drawCapaTable(doc, y, drn);
+
+  y = drawPostCapaQuantitySummary(doc, y, '05.', drn);
 
   drawSignatureGrid(
     doc,

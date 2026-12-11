@@ -1,0 +1,76 @@
+name: Daily QMS Reports Automation
+
+on:
+  schedule:
+    # 12:05 AM IST (UTC+5:30) = 18:35 UTC every day
+    - cron: '35 18 * * *'
+    # Periodic 15-minute tick to support custom execution times configured in Automation Center and recover missed runs
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+    inputs:
+      reportDate:
+        description: 'Optional YYYY-MM-DD override (defaults to yesterday IST)'
+        required: false
+        type: string
+      force:
+        description: 'Force regeneration even if reports already ran for that date'
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  trigger-qms-automation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Wake Render backend and trigger QMS automation
+        shell: bash
+        env:
+          RENDER_API_URL: ${{ secrets.RENDER_API_URL }}
+          AUTOMATION_CRON_SECRET: ${{ secrets.AUTOMATION_CRON_SECRET }}
+          INPUT_REPORT_DATE: ${{ github.event.inputs.reportDate }}
+          INPUT_FORCE: ${{ github.event.inputs.force }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${RENDER_API_URL:-}" ] || [ -z "${AUTOMATION_CRON_SECRET:-}" ]; then
+            echo "Missing RENDER_API_URL or AUTOMATION_CRON_SECRET repository secret."
+            exit 1
+          fi
+
+          BASE_URL="${RENDER_API_URL%/}"
+
+          # Wake Render free/sleepable service cleanly before posting automation trigger
+          echo "Checking backend health at ${BASE_URL}/api/health ..."
+          for attempt in 1 2 3 4 5; do
+            if curl -fsS --max-time 30 "${BASE_URL}/api/health" >/dev/null; then
+              echo "Backend is awake."
+              break
+            fi
+            echo "Attempt ${attempt}: backend waking up, retrying in 10s..."
+            sleep 10
+          done
+
+          PAYLOAD="{}"
+          if [ -n "${INPUT_REPORT_DATE:-}" ]; then
+            PAYLOAD="{\"reportDate\":\"${INPUT_REPORT_DATE}\",\"force\":${INPUT_FORCE:-false}}"
+          elif [ "${INPUT_FORCE:-false}" = "true" ]; then
+            PAYLOAD="{\"force\":true}"
+          fi
+
+          RESPONSE_FILE=$(mktemp)
+          HTTP_CODE=$(curl -sS -o "${RESPONSE_FILE}" -w "%{http_code}" \
+            --max-time 180 \
+            -X POST "${BASE_URL}/api/automation/cron/trigger" \
+            -H "Content-Type: application/json" \
+            -H "x-automation-secret: ${AUTOMATION_CRON_SECRET}" \
+            -d "${PAYLOAD}")
+
+          echo "HTTP ${HTTP_CODE}"
+          cat "${RESPONSE_FILE}"
+          echo ""
+
+          if [ "${HTTP_CODE}" -lt 200 ] || [ "${HTTP_CODE}" -ge 300 ]; then
+            echo "Automation trigger failed with status ${HTTP_CODE}"
+            exit 1
+          fi
