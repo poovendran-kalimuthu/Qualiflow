@@ -188,6 +188,7 @@ export default function App() {
       'tasks',
       'task-iir',
       'iirs',
+      'firs',
       'dirs',
       'profile',
       'announcements',
@@ -510,6 +511,7 @@ export default function App() {
         'tasks',
         'task-iir',
         'iirs',
+        'firs',
         'dirs',
         'profile',
         'announcements',
@@ -1039,6 +1041,15 @@ export default function App() {
       isInspectionRecord(item) &&
       item.status !== 'Complete'
   ).length;
+  const scopedFirCount = inspectorScopedTasks.filter(
+    (item) => item.category === 'Device Inspection' && isInspectionRecord(item)
+  ).length;
+  const scopedFirPendingCount = inspectorScopedTasks.filter(
+    (item) =>
+      item.category === 'Device Inspection' &&
+      isInspectionRecord(item) &&
+      item.status !== 'Complete'
+  ).length;
   const pendingAssignedForInspectorCount = isInspectorRole
     ? tasks.filter(
       (item) =>
@@ -1200,6 +1211,7 @@ export default function App() {
           'tasks',
           'task-iir',
           'iirs',
+          'firs',
           'dirs',
           'profile',
           'announcements',
@@ -1260,7 +1272,7 @@ export default function App() {
           ncrReviewCount={ncrReviewCount}
           drnCount={drnCount}
           iirCount={isInspectorLimited ? scopedIirCount : iirCount}
-          firCount={firCount}
+          firCount={isInspectorLimited ? scopedFirCount : firCount}
           virCount={virCount}
           grnCount={grnCount}
           dispatchCount={dispatchCount}
@@ -1295,7 +1307,7 @@ export default function App() {
             ncrReviewCount={ncrReviewCount}
             drnCount={drnPendingCount}
             iirCount={isInspectorLimited ? scopedIirPendingCount : iirPendingCount}
-            firCount={firPendingCount}
+            firCount={isInspectorLimited ? scopedFirPendingCount : firPendingCount}
             virCount={virPendingCount}
             grnCount={grnPendingCount}
             dispatchCount={dispatchCount}
@@ -1687,8 +1699,8 @@ export default function App() {
             {currentSection === 'firs' && (
               <div key="firs" className="section-transition">
                 <IirRegisterPanel
-                  tasks={tasks}
-                  ncrs={ncrs}
+                  tasks={inspectorScopedTasks}
+                  ncrs={isInspectorLimited ? [] : ncrs}
                   loading={loading}
                   categoryMode="fir"
                   onOpenIir={(taskItem) =>

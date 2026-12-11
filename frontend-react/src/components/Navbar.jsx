@@ -448,7 +448,7 @@ export default function Navbar({
   ];
 
   const registerCards = allRegisterCards.filter((card) =>
-    isInspectorLimited ? ['iirs', 'dirs'].includes(card.id) : true
+    isInspectorLimited ? ['iirs', 'firs', 'dirs'].includes(card.id) : true
   );
 
   const isRegisterSection = [

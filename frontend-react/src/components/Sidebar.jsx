@@ -90,6 +90,7 @@ export default function Sidebar({
     if (isInspectorLimited) {
       return [
         { id: 'iirs', label: 'IIR Register', count: iirCount, icon: FileCheck2 },
+        { id: 'firs', label: 'FIR Register', count: firCount, icon: Cpu },
         {
           id: 'dirs',
           label: 'DIR Register',
