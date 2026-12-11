@@ -27,20 +27,38 @@ const allowedOrigins = (process.env.CORS_ORIGINS || 'http://localhost:5173')
   .map((origin) => origin.trim().replace(/\/+$/, ''))
   .filter(Boolean);
 
+for (const extraEnv of [process.env.MCP_PUBLIC_BASE_URL, process.env.RENDER_EXTERNAL_URL]) {
+  const clean = String(extraEnv || '').trim().replace(/\/+$/, '');
+  if (clean && !allowedOrigins.includes(clean)) {
+    allowedOrigins.push(clean);
+  }
+}
+
 const DEV_LAN_ORIGIN_RE =
   /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/i;
 
 app.use(
-  cors({
-    origin(origin, callback) {
-      const normalized = origin ? origin.replace(/\/+$/, '') : '';
-      const isDevLan =
-        process.env.NODE_ENV !== 'production' && DEV_LAN_ORIGIN_RE.test(normalized);
-      if (!origin || allowedOrigins.includes(normalized) || isDevLan) {
-        return callback(null, true);
-      }
-      return callback(new Error(`Origin ${origin} not allowed by CORS`));
-    },
+  cors((req, callback) => {
+    const origin = req.headers.origin ? String(req.headers.origin).replace(/\/+$/, '') : '';
+    const protoHeader = String(req.headers['x-forwarded-proto'] || '')
+      .split(',')[0]
+      .trim();
+    const host = req.get('host');
+    const sameOrigin = host ? `${protoHeader || req.protocol || 'https'}://${host}` : '';
+    const isDevLan =
+      process.env.NODE_ENV !== 'production' && DEV_LAN_ORIGIN_RE.test(origin);
+    const isAllowed =
+      !origin ||
+      allowedOrigins.includes(origin) ||
+      (sameOrigin && origin === sameOrigin) ||
+      origin === 'https://chatgpt.com' ||
+      origin === 'https://chat.openai.com' ||
+      isDevLan;
+
+    if (isAllowed) {
+      return callback(null, { origin: true });
+    }
+    return callback(new Error(`Origin ${origin} not allowed by CORS`));
   })
 );
 app.use(express.json());
