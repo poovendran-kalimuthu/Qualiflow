@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getEventsStreamUrl, getStoredToken, qmsApi, setStoredToken } from './api/client.js';
 import { buildAppUrl, getPageTitle, parseAppRoute } from './utils/router.js';
-import { canApproveSubmittedIir, isTaskAssignee } from './utils/taskAccess.js';
+import { canApproveSubmittedIir, isTaskAssigned, isTaskAssignee } from './utils/taskAccess.js';
 import {
   getTaskReleaseMeta,
   isOrderOrGrnRegisterTask,
@@ -1063,7 +1063,7 @@ export default function App() {
   const currentUserEmail = String(user?.email || '').trim().toLowerCase();
   const isInspectorRole = ['QC Inspector', 'Tester'].includes(user?.role);
   const inspectorScopedTasks = isInspectorLimited
-    ? tasks.filter((t) => isTaskAssignee(t, user))
+    ? tasks.filter((t) => isTaskAssignee(t, user) || !isTaskAssigned(t))
     : isQcEngineerLimited
       ? tasks.filter((t) => ['Inward Inspection', 'Device Inspection'].includes(t.category))
       : isVendorEngineerLimited

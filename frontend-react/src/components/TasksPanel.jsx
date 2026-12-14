@@ -1,21 +1,25 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   CircuitBoard,
   ClipboardCheck,
   Clock,
   Cog,
+  Columns3,
   Cpu,
   Eye,
   Factory,
   FileCheck2,
   FileDown,
   Flag,
+  FolderTree,
   Layers,
+  LayoutGrid,
   Lock,
   MoreHorizontal,
   Package,
@@ -40,6 +44,7 @@ import { buildDraftKey, clearDraft, readDraft, writeDraft } from '../utils/draft
 import { reportAlert } from '../utils/toastBus.js';
 import { downloadIirPdfReport } from '../utils/iirPdfReport.js';
 import { getTaskOverview } from '../utils/taskTimeline.js';
+import { useSlidingTabIndicator } from '../utils/animations.js';
 import {
   canAssignerDeleteTask,
   canUserWorkOnTask,
@@ -682,6 +687,13 @@ export default function TasksPanel({
   const [modalError, setModalError] = useState('');
 
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('All');
+  const [categoryFilter, setCategoryFilter] = useState('All');
+  const [priorityFilter, setPriorityFilter] = useState('All');
+  const [assigneeFilter, setAssigneeFilter] = useState('All');
+  const [assignmentScope, setAssignmentScope] = useState('All');
+  const [viewMode, setViewMode] = useState('grid');
+  const statusTabsRef = useRef(null);
   const [openCardMenuId, setOpenCardMenuId] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [splitEnabled, setSplitEnabled] = useState(false);
@@ -827,15 +839,70 @@ export default function TasksPanel({
   const visibleItems = useMemo(
     () =>
       isQcInspectorOnly
-        ? items.filter((task) => isTaskAssignee(task, currentUser))
+        ? items.filter((task) => isTaskAssignee(task, currentUser) || !isTaskAssigned(task))
         : items,
     [items, isQcInspectorOnly, currentUser]
   );
 
-  const filtered = useMemo(() => {
+  const assigneeFilterOptions = useMemo(() => {
+    const names = new Set();
+    let hasUnassigned = false;
+    for (const task of visibleItems) {
+      if (!isTaskAssigned(task)) {
+        hasUnassigned = true;
+        continue;
+      }
+      const list = Array.isArray(task.assignedInspectors) ? task.assignedInspectors : [];
+      if (list.length > 0) {
+        for (const a of list) {
+          const n = String(a?.name || '').trim();
+          if (n && n !== 'Unassigned') names.add(n);
+        }
+      } else if (task.assignedTo && task.assignedTo !== 'Unassigned') {
+        names.add(String(task.assignedTo).trim());
+      }
+    }
+    const sorted = Array.from(names).sort((a, b) => a.localeCompare(b));
+    return ['All Assignees', ...(hasUnassigned ? ['Unassigned'] : []), ...sorted];
+  }, [visibleItems]);
+
+  const categoryFilterChoices = useMemo(() => {
+    const cats = Array.from(
+      new Set(visibleItems.map((t) => t.category).filter(Boolean))
+    );
+    return cats.map((id) => ({
+      value: id,
+      label: getCategoryDisplayLabel(id),
+    }));
+  }, [visibleItems]);
+
+  const baseFiltered = useMemo(() => {
     const term = search.trim().toLowerCase();
-    if (!term) return visibleItems;
     return visibleItems.filter((task) => {
+      if (categoryFilter !== 'All' && task.category !== categoryFilter) {
+        return false;
+      }
+      if (priorityFilter !== 'All' && (task.priority || 'Medium') !== priorityFilter) {
+        return false;
+      }
+      if (isQcInspectorOnly && assignmentScope !== 'All') {
+        const assignedToMe = isTaskAssignee(task, currentUser);
+        if (assignmentScope === 'Assigned to Me' && !assignedToMe) return false;
+        if (assignmentScope === 'Unassigned' && isTaskAssigned(task)) return false;
+      }
+      if (assigneeFilter !== 'All' && assigneeFilter !== 'All Assignees') {
+        if (assigneeFilter === 'Unassigned') {
+          if (isTaskAssigned(task)) return false;
+        } else {
+          const list = Array.isArray(task.assignedInspectors) ? task.assignedInspectors : [];
+          const matchesAssignee =
+            list.length > 0
+              ? list.some((a) => String(a?.name || '').trim() === assigneeFilter)
+              : String(task.assignedTo || '').trim() === assigneeFilter;
+          if (!matchesAssignee) return false;
+        }
+      }
+      if (!term) return true;
       const detailSummary = formatDetailsSummary(task).toLowerCase();
       const catLabel = getCategoryDisplayLabel(task.category).toLowerCase();
       return (
@@ -854,7 +921,56 @@ export default function TasksPanel({
         detailSummary.includes(term)
       );
     });
-  }, [visibleItems, search]);
+  }, [visibleItems, search, categoryFilter, priorityFilter, assigneeFilter]);
+
+  const statusCounts = useMemo(() => {
+    const counts = { All: baseFiltered.length, 'To Do': 0, 'In Progress': 0, Review: 0, Complete: 0 };
+    for (const task of baseFiltered) {
+      const st = task.status || 'To Do';
+      if (counts[st] !== undefined) counts[st] += 1;
+    }
+    return counts;
+  }, [baseFiltered]);
+
+  const filtered = useMemo(() => {
+    const statusOrder = { 'In Progress': 0, 'To Do': 1, Review: 2, Complete: 3 };
+    const priorityOrder = { High: 0, Medium: 1, Low: 2 };
+    const list =
+      statusFilter === 'All'
+        ? baseFiltered
+        : baseFiltered.filter((task) => (task.status || 'To Do') === statusFilter);
+    return [...list].sort((a, b) => {
+      if (isQcInspectorOnly) {
+        const aMine = isTaskAssignee(a, currentUser) ? 0 : 1;
+        const bMine = isTaskAssignee(b, currentUser) ? 0 : 1;
+        if (aMine !== bMine) return aMine - bMine;
+      }
+      const sDiff = (statusOrder[a.status || 'To Do'] ?? 9) - (statusOrder[b.status || 'To Do'] ?? 9);
+      if (sDiff !== 0) return sDiff;
+      const pDiff = (priorityOrder[a.priority || 'Medium'] ?? 9) - (priorityOrder[b.priority || 'Medium'] ?? 9);
+      if (pDiff !== 0) return pDiff;
+      return new Date(b.createdAt || 0) - new Date(a.createdAt || 0);
+    });
+  }, [baseFiltered, statusFilter, isQcInspectorOnly, currentUser]);
+
+  const hasActiveFilters =
+    statusFilter !== 'All' ||
+    categoryFilter !== 'All' ||
+    priorityFilter !== 'All' ||
+    (isQcInspectorOnly && assignmentScope !== 'All') ||
+    (assigneeFilter !== 'All' && assigneeFilter !== 'All Assignees') ||
+    search.trim().length > 0;
+
+  function resetAllFilters() {
+    setSearch('');
+    setStatusFilter('All');
+    setCategoryFilter('All');
+    setPriorityFilter('All');
+    setAssignmentScope('All');
+    setAssigneeFilter('All');
+  }
+
+  const statusTabIndicator = useSlidingTabIndicator(statusTabsRef, statusFilter);
 
   const teamAvatars = useMemo(() => {
     if (users.length > 0) {
@@ -1933,21 +2049,177 @@ export default function TasksPanel({
         );
       })()}
 
-      {/* Flat Cards Grid (With Priority & Status) */}
+      {/* Task Manager Filters & Hierarchy Controls */}
+      <div className="tm-filter-bar" role="region" aria-label="Task Manager filters and view options">
+        <div
+          ref={statusTabsRef}
+          className="ncr-filter-row qms-sliding-tablist"
+          role="tablist"
+          aria-label="Filter tasks by status"
+          style={{ marginBottom: 0 }}
+        >
+          {['All', ...TASK_STAGES].map((st) => {
+            const active = statusFilter === st;
+            const colMeta = KANBAN_COLUMNS.find((c) => c.id === st);
+            return (
+              <button
+                key={st}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`ncr-filter-tab ${active ? 'is-active' : ''}`}
+                onClick={() => setStatusFilter(st)}
+              >
+                <span>{colMeta ? colMeta.label : 'All Tasks'}</span>
+                <span className="ncr-filter-count">{statusCounts[st] ?? 0}</span>
+              </button>
+            );
+          })}
+          {statusTabIndicator.ready && (
+            <span
+              className="qms-tab-indicator"
+              aria-hidden="true"
+              style={{
+                width: `${statusTabIndicator.width}px`,
+                transform: `translate3d(${statusTabIndicator.left}px, ${statusTabIndicator.top}px, 0)`,
+              }}
+            />
+          )}
+        </div>
+
+        <div className="tm-filter-toolbar">
+          <div className="tm-filter-selects">
+            {categoryFilterChoices.length > 1 && (
+              <div className="tm-filter-select-item">
+                <CustomSelect
+                  ariaLabel="Filter by category"
+                  value={categoryFilter}
+                  options={[
+                    { value: 'All', label: 'All Categories' },
+                    ...categoryFilterChoices,
+                  ]}
+                  onChange={(val) => setCategoryFilter(val || 'All')}
+                />
+              </div>
+            )}
+
+            <div className="tm-filter-select-item">
+              <CustomSelect
+                ariaLabel="Filter by priority"
+                value={priorityFilter}
+                options={[
+                  { value: 'All', label: 'All Priorities' },
+                  { value: 'High', label: 'High Priority' },
+                  { value: 'Medium', label: 'Medium Priority' },
+                  { value: 'Low', label: 'Low Priority' },
+                ]}
+                onChange={(val) => setPriorityFilter(val || 'All')}
+              />
+            </div>
+
+            {isQcInspectorOnly ? (
+              <div className="tm-filter-select-item">
+                <CustomSelect
+                  ariaLabel="Filter by assignment"
+                  value={assignmentScope}
+                  options={[
+                    { value: 'All', label: 'My Tasks & Unassigned' },
+                    { value: 'Assigned to Me', label: 'Assigned to Me' },
+                    { value: 'Unassigned', label: 'Unassigned' },
+                  ]}
+                  onChange={(val) => setAssignmentScope(val || 'All')}
+                />
+              </div>
+            ) : (
+              assigneeFilterOptions.length > 1 && (
+                <div className="tm-filter-select-item">
+                  <CustomSelect
+                    ariaLabel="Filter by assignee"
+                    value={assigneeFilter === 'All' ? 'All Assignees' : assigneeFilter}
+                    options={assigneeFilterOptions}
+                    inlineSearch
+                    onChange={(val) =>
+                      setAssigneeFilter(!val || val === 'All Assignees' ? 'All' : val)
+                    }
+                  />
+                </div>
+              )
+            )}
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                className="btn btn-ghost tm-btn-icon"
+                onClick={resetAllFilters}
+              >
+                <RotateCcw size={13} strokeWidth={1.85} aria-hidden="true" />
+                <span>Reset Filters</span>
+              </button>
+            )}
+          </div>
+
+          <div className="tm-view-toggle" role="group" aria-label="Task view mode">
+            <button
+              type="button"
+              className={`tm-view-btn ${viewMode === 'grid' ? 'is-active' : ''}`}
+              title="List tasks prioritized by urgency and status"
+              onClick={() => setViewMode('grid')}
+            >
+              <LayoutGrid size={14} strokeWidth={1.85} aria-hidden="true" />
+              <span>List</span>
+            </button>
+            <button
+              type="button"
+              className={`tm-view-btn ${viewMode === 'board' ? 'is-active' : ''}`}
+              title="View tasks grouped by Workflow Stage columns"
+              onClick={() => setViewMode('board')}
+            >
+              <Columns3 size={14} strokeWidth={1.85} aria-hidden="true" />
+              <span>Board</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Task Views: List (User POV Priority Order) / Board */}
       {loading ? (
         <TasksSkeletonGrid count={6} />
       ) : filtered.length === 0 ? (
         <div className="empty-state">
           <span>
-            {search.trim()
-              ? 'No tasks match your search.'
+            {hasActiveFilters
+              ? 'No tasks match your current filters.'
               : 'No tasks created yet. Click + New Task to create one.'}
           </span>
-          {search.trim() && (
-            <button type="button" className="btn btn-ghost" onClick={() => setSearch('')}>
-              Clear search
+          {hasActiveFilters && (
+            <button type="button" className="btn btn-ghost" onClick={resetAllFilters}>
+              Clear filters
             </button>
           )}
+        </div>
+      ) : viewMode === 'board' ? (
+        <div className="tm-kanban-board section-transition">
+          {KANBAN_COLUMNS.map((col) => {
+            const colTasks = filtered.filter((t) => (t.status || 'To Do') === col.id);
+            return (
+              <div key={col.id} className="tm-kanban-col">
+                <div className={`tm-kanban-col-head ${col.headClass}`}>
+                  <span className="tm-kanban-col-title">
+                    <span className={`kb-dot ${col.dotClass}`} aria-hidden="true" />
+                    <span>{col.label}</span>
+                  </span>
+                  <span className="iir-count-tag">{colTasks.length}</span>
+                </div>
+                <div className="tm-kanban-col-body">
+                  {colTasks.length === 0 ? (
+                    <div className="tm-kanban-empty">No {col.label.toLowerCase()} tasks</div>
+                  ) : (
+                    colTasks.map(renderTaskCard)
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       ) : (
         <div className="kb-cards-grid section-transition">
