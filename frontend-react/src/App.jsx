@@ -1868,7 +1868,7 @@ export default function App() {
               <div key="dispatches" className="section-transition">
                 <DispatchRegisterPanel
                   tasks={inspectorScopedTasks}
-                  currentUser={currentUser}
+                  currentUser={user}
                   loading={loading}
                   onApproveDispatchStatus={(taskId, partKey, body) =>
                     runMutation(
