@@ -247,8 +247,25 @@ export async function listNcrs(req, res, next) {
     if (req.query.status && NCR_STATUSES.includes(req.query.status)) {
       query.status = req.query.status;
     }
-    const items = await Ncr.find(query).sort({ createdAt: -1 });
-    return res.json({ data: items });
+    const limitNum = Number(req.query.limit || 0);
+    const hasLimit = Number.isFinite(limitNum) && limitNum > 0;
+    const clampedLimit = hasLimit ? Math.min(200, Math.max(1, Math.floor(limitNum))) : 0;
+    if (req.query.cursor) {
+      const cursorDate = new Date(req.query.cursor);
+      if (!Number.isNaN(cursorDate.getTime())) {
+        query.createdAt = { $lt: cursorDate };
+      }
+    }
+    let ncrQuery = Ncr.find(query).sort({ createdAt: -1 });
+    if (hasLimit) {
+      ncrQuery = ncrQuery.limit(clampedLimit + 1);
+    }
+    const rawItems = await ncrQuery.lean();
+    const hasMore = hasLimit && rawItems.length > clampedLimit;
+    const items = hasMore ? rawItems.slice(0, clampedLimit) : rawItems;
+    const nextCursor =
+      hasMore && items.length > 0 ? items[items.length - 1].createdAt?.toISOString?.() || null : null;
+    return res.json({ data: items, ...(hasLimit ? { nextCursor, hasMore } : {}) });
   } catch (error) {
     return next(error);
   }

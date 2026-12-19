@@ -275,7 +275,7 @@ export default function DispatchRegisterPanel({
                 aria-label={`${entry.partName} ${entry.virNumber}`}
               >
                 <div className="kb-card-top">
-                  <div className="kb-pill-group">
+                  <div className="kb-pill-group" style={{ flexWrap: 'wrap' }}>
                     <span className="tm-cat-pill">
                       <Truck size={11} strokeWidth={2} aria-hidden="true" />
                       <span>Approved for Dispatch</span>
@@ -284,7 +284,7 @@ export default function DispatchRegisterPanel({
                     {task.taskCode && <span className="kb-code-pill">{task.taskCode}</span>}
                   </div>
                   <span className={`kb-status-pill ${isDispatchApproved ? 'is-complete' : 'is-review'}`}>
-                    {bucket}
+                    {isDispatchApproved ? 'Dispatch Approved' : 'Pending Dispatch Update'}
                   </span>
                 </div>
 
@@ -357,6 +357,23 @@ export default function DispatchRegisterPanel({
                 </div>
 
                 <div className="kb-card-bottom">
+                  {canApproveDispatch && (
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
+                      <button
+                        type="button"
+                        className="kb-advance-btn is-complete"
+                        title="Update dispatch details and approve dispatch status"
+                        onClick={() => {
+                          setDispatchModalEntry(entry);
+                          setDispatchNotesInput('');
+                        }}
+                      >
+                        <CheckCircle2 size={12} strokeWidth={1.9} aria-hidden="true" />
+                        <span>Update &amp; Approve Dispatch</span>
+                      </button>
+                    </div>
+                  )}
+
                   <div className="kb-card-footer">
                     <div className="kb-assignee" title={`Dispatched by ${entry.dispatchedByName}`}>
                       <span className="kb-assignee-avatar">
@@ -366,21 +383,6 @@ export default function DispatchRegisterPanel({
                     </div>
 
                     <div className="kb-footer-right">
-                      {canApproveDispatch && (
-                        <button
-                          type="button"
-                          className="kb-advance-btn is-complete"
-                          title="Update dispatch details and approve dispatch status"
-                          onClick={() => {
-                            setDispatchModalEntry(entry);
-                            setDispatchNotesInput('');
-                          }}
-                        >
-                          <CheckCircle2 size={12} strokeWidth={1.9} aria-hidden="true" />
-                          <span>Update &amp; Approve Dispatch</span>
-                        </button>
-                      )}
-
                       <button
                         type="button"
                         className="kb-advance-btn"

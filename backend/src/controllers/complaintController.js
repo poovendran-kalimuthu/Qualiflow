@@ -119,8 +119,29 @@ export async function createComplaintProduct(req, res, next) {
 
 export async function listComplaints(req, res, next) {
   try {
-    const items = await Complaint.find({}).sort({ updatedAt: -1, createdAt: -1 });
-    return res.json({ data: items });
+    const limitNum = Number(req.query.limit || 0);
+    const hasLimit = Number.isFinite(limitNum) && limitNum > 0;
+    const clampedLimit = hasLimit ? Math.min(200, Math.max(1, Math.floor(limitNum))) : 0;
+    const query = {};
+    if (req.query.status) query.status = req.query.status;
+    if (req.query.cursor) {
+      const cursorDate = new Date(req.query.cursor);
+      if (!Number.isNaN(cursorDate.getTime())) {
+        query.updatedAt = { $lt: cursorDate };
+      }
+    }
+    let complaintQuery = Complaint.find(query).sort({ updatedAt: -1, createdAt: -1 });
+    if (hasLimit) {
+      complaintQuery = complaintQuery.limit(clampedLimit + 1);
+    }
+    const rawItems = await complaintQuery.lean();
+    const hasMore = hasLimit && rawItems.length > clampedLimit;
+    const items = hasMore ? rawItems.slice(0, clampedLimit) : rawItems;
+    const nextCursor =
+      hasMore && items.length > 0
+        ? items[items.length - 1].updatedAt?.toISOString?.() || null
+        : null;
+    return res.json({ data: items, ...(hasLimit ? { nextCursor, hasMore } : {}) });
   } catch (error) {
     return next(error);
   }

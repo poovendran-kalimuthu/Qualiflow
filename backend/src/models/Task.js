@@ -305,6 +305,12 @@ const taskSchema = new mongoose.Schema(
   }
 );
 
+taskSchema.index({ category: 1, status: 1, createdAt: -1 });
+taskSchema.index({ assignedToEmail: 1, status: 1, createdAt: -1 });
+taskSchema.index({ 'assignedInspectors.email': 1, status: 1, createdAt: -1 });
+taskSchema.index({ status: 1, updatedAt: -1 });
+taskSchema.index({ createdAt: -1 });
+
 export const Task = mongoose.model('Task', taskSchema);
 
 const iirCounterSchema = new mongoose.Schema({

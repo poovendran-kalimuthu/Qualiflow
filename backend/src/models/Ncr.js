@@ -161,6 +161,11 @@ const ncrSchema = new mongoose.Schema(
   }
 );
 
+ncrSchema.index({ status: 1, createdAt: -1 });
+ncrSchema.index({ taskId: 1 });
+ncrSchema.index({ grnClosed: 1, status: 1 });
+ncrSchema.index({ drnStatus: 1, createdAt: -1 });
+
 export const Ncr = mongoose.model('Ncr', ncrSchema);
 
 const counterSchema = new mongoose.Schema({

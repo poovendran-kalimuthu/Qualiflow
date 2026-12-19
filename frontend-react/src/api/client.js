@@ -1,3 +1,5 @@
+import { recordApiMetric } from '../utils/perfMonitor.js';
+
 function resolveApiBase(raw) {
   const trimmed = String(raw || '').trim().replace(/\/+$/, '');
   if (!trimmed) return '/api';
@@ -31,6 +33,7 @@ const OFFLINE_RETRY_DELAYS_MS = [900, 1400, 2000];
 async function request(path, options = {}, retryCount = 0) {
   const token = getStoredToken();
   const method = String(options.method || 'GET').toUpperCase();
+  const reqStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
   let response;
   try {
     response = await fetch(`${API_BASE}${path}`, {
@@ -42,12 +45,18 @@ async function request(path, options = {}, retryCount = 0) {
       ...options,
     });
   } catch (networkErr) {
+    if (networkErr?.name === 'AbortError' || options.signal?.aborted) {
+      throw networkErr;
+    }
     if (method === 'GET' && retryCount < 2) {
       await new Promise((resolve) =>
         setTimeout(resolve, OFFLINE_RETRY_DELAYS_MS[retryCount] || 1200)
       );
+      if (options.signal?.aborted) throw networkErr;
       return request(path, options, retryCount + 1);
     }
+    const dur = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - reqStart;
+    recordApiMetric({ path, method, durationMs: dur, status: 0, ok: false });
     throw networkErr;
   }
 
@@ -60,8 +69,26 @@ async function request(path, options = {}, retryCount = 0) {
     await new Promise((resolve) =>
       setTimeout(resolve, OFFLINE_RETRY_DELAYS_MS[retryCount] || 1200)
     );
+    if (options.signal?.aborted) {
+      const abortErr = new Error('Aborted');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
     return request(path, options, retryCount + 1);
   }
+
+  const dur = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - reqStart;
+  const serverTimingHeader = response.headers.get('Server-Timing') || '';
+  const serverDurMatch = /dur=([\d.]+)/.exec(serverTimingHeader);
+  const serverDurationMs = serverDurMatch ? Number(serverDurMatch[1]) : null;
+  recordApiMetric({
+    path: path.split('?')[0],
+    method,
+    durationMs: dur,
+    serverDurationMs,
+    status: response.status,
+    ok: response.ok,
+  });
 
   const rawText = await response.text().catch(() => '');
   let payload = {};
@@ -97,8 +124,8 @@ async function request(path, options = {}, retryCount = 0) {
 }
 
 export const qmsApi = {
-  getHealth: () => request('/health'),
-  getAuthConfig: () => request('/auth/config'),
+  getHealth: (reqOpts = {}) => request('/health', reqOpts),
+  getAuthConfig: (reqOpts = {}) => request('/auth/config', reqOpts),
   loginPassword: (body) =>
     request('/auth/login', { method: 'POST', body: JSON.stringify(body) }),
   loginGoogle: (payload) =>
@@ -108,9 +135,9 @@ export const qmsApi = {
     }),
   setPassword: (newPassword) =>
     request('/auth/password', { method: 'POST', body: JSON.stringify({ newPassword }) }),
-  getMe: () => request('/auth/me'),
+  getMe: (reqOpts = {}) => request('/auth/me', reqOpts),
 
-  listUsers: () => request('/users'),
+  listUsers: (reqOpts = {}) => request('/users', reqOpts),
   createUser: (body) =>
     request('/users', { method: 'POST', body: JSON.stringify(body) }),
   updateUser: (id, body) =>
@@ -120,16 +147,16 @@ export const qmsApi = {
   deleteUser: (id) =>
     request(`/users/${id}`, { method: 'DELETE' }),
 
-  getRbac: () => request('/rbac'),
+  getRbac: (reqOpts = {}) => request('/rbac', reqOpts),
   updateRbac: (permissions) =>
     request('/rbac', { method: 'PUT', body: JSON.stringify({ permissions }) }),
   resetRbac: () => request('/rbac/reset', { method: 'POST' }),
 
-  listTasks: (params = {}) => {
+  listTasks: (params = {}, reqOpts = {}) => {
     const qs = new URLSearchParams(params).toString();
-    return request(`/tasks${qs ? `?${qs}` : ''}`);
+    return request(`/tasks${qs ? `?${qs}` : ''}`, reqOpts);
   },
-  listMasterReferences: () => request('/tasks/master-references'),
+  listMasterReferences: (reqOpts = {}) => request('/tasks/master-references', reqOpts),
   createMasterReference: (body) =>
     request('/tasks/master-references', { method: 'POST', body: JSON.stringify(body) }),
   updateMasterReference: (id, body) =>
@@ -138,7 +165,7 @@ export const qmsApi = {
     request(`/tasks/master-references/${id}`, { method: 'DELETE' }),
   updateMasterFormatVars: (body) =>
     request('/tasks/master-references/format-vars', { method: 'PUT', body: JSON.stringify(body) }),
-  listAssignees: () => request('/tasks/assignees'),
+  listAssignees: (reqOpts = {}) => request('/tasks/assignees', reqOpts),
   createTask: (body) =>
     request('/tasks', { method: 'POST', body: JSON.stringify(body) }),
   updateTask: (id, body) =>
@@ -160,19 +187,25 @@ export const qmsApi = {
       body: JSON.stringify({ taskIds }),
     }),
 
-  listNcrs: (params = {}) => {
-    const qs = new URLSearchParams(params).toString();
-    return request(`/ncrs${qs ? `?${qs}` : ''}`);
+  listNcrs: (params = {}, reqOpts = {}) => {
+    const isSignalObj = params && ('signal' in params || 'headers' in params);
+    const cleanParams = isSignalObj ? {} : params;
+    const finalOpts = isSignalObj ? params : reqOpts;
+    const qs = new URLSearchParams(cleanParams).toString();
+    return request(`/ncrs${qs ? `?${qs}` : ''}`, finalOpts);
   },
   reviewNcr: (id, body) =>
     request(`/ncrs/${id}/review`, { method: 'PATCH', body: JSON.stringify(body) }),
 
-  listDirs: (params = {}) => {
+  listDirs: (params = {}, reqOpts = {}) => {
+    const isSignalObj = params && ('signal' in params || 'headers' in params);
+    const rawParams = isSignalObj ? {} : params;
+    const finalOpts = isSignalObj ? params : reqOpts;
     const clean = Object.fromEntries(
-      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+      Object.entries(rawParams).filter(([, v]) => v !== undefined && v !== null && v !== '')
     );
     const qs = new URLSearchParams(clean).toString();
-    return request(`/dirs${qs ? `?${qs}` : ''}`);
+    return request(`/dirs${qs ? `?${qs}` : ''}`, finalOpts);
   },
   listDirEligibleTasks: (params = {}) => {
     const clean = Object.fromEntries(

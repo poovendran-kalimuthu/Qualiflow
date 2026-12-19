@@ -327,5 +327,8 @@ const complaintSchema = new mongoose.Schema(
   }
 );
 
+complaintSchema.index({ status: 1, updatedAt: -1 });
+complaintSchema.index({ updatedAt: -1, createdAt: -1 });
+
 export const Complaint =
   mongoose.models.Complaint || mongoose.model('Complaint', complaintSchema);

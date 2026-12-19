@@ -1,4 +1,6 @@
-const sseClients = new Set();
+import { invalidateCachePrefix } from './memoryCache.js';
+
+const sseClients = new Map();
 
 export function publishQmsEvent({
   scope = 'workspace',
@@ -7,6 +9,15 @@ export function publishQmsEvent({
   actorEmail = '',
   data = null,
 } = {}) {
+  if (scope === 'tasks' || scope === 'masters') {
+    invalidateCachePrefix('masterRefs');
+    invalidateCachePrefix('tasksSummary');
+  } else if (scope === 'users' || scope === 'rbac') {
+    invalidateCachePrefix('assignees');
+  } else if (scope === 'workspace') {
+    invalidateCachePrefix('');
+  }
+
   if (sseClients.size === 0) return;
   const payload = JSON.stringify({
     scope,
@@ -17,7 +28,7 @@ export function publishQmsEvent({
     ts: Date.now(),
   });
   const frame = `event: qms-update\ndata: ${payload}\n\n`;
-  for (const res of sseClients) {
+  for (const [res] of sseClients.entries()) {
     try {
       res.write(frame);
     } catch {
@@ -37,7 +48,11 @@ export function registerSseClient(req, res) {
     res.flushHeaders();
   }
 
-  sseClients.add(res);
+  sseClients.set(res, {
+    email: String(req.user?.email || '').trim().toLowerCase(),
+    role: String(req.user?.role || '').trim(),
+    connectedAt: Date.now(),
+  });
   try {
     res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, ts: Date.now() })}\n\n`);
   } catch {
@@ -64,8 +79,12 @@ export function registerSseClient(req, res) {
   res.on('error', cleanup);
 }
 
+export function getSseClientCount() {
+  return sseClients.size;
+}
+
 export function closeAllSseClients() {
-  for (const res of sseClients) {
+  for (const res of sseClients.keys()) {
     try {
       res.end();
     } catch {

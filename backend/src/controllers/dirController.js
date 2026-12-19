@@ -508,7 +508,7 @@ export async function listDirs(req, res, next) {
       query.status = req.query.status;
     }
 
-    const dirs = await Dir.find(query).sort({ reportDate: -1, updatedAt: -1 });
+    const dirs = await Dir.find(query).sort({ reportDate: -1, updatedAt: -1 }).lean();
     return res.json({ count: dirs.length, data: dirs });
   } catch (error) {
     return next(error);

@@ -144,5 +144,7 @@ const dirSchema = new mongoose.Schema(
 );
 
 dirSchema.index({ staffEmail: 1, reportDate: 1 });
+dirSchema.index({ reportDate: -1, updatedAt: -1 });
+dirSchema.index({ status: 1, reportDate: -1 });
 
 export const Dir = mongoose.model('Dir', dirSchema);

@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import compression from 'compression';
 import morgan from 'morgan';
 import { requireAuth } from './middleware/auth.js';
 import authRoutes from './routes/authRoutes.js';
@@ -61,6 +62,29 @@ app.use(
     return callback(new Error(`Origin ${origin} not allowed by CORS`));
   })
 );
+app.use(
+  compression({
+    threshold: 1024,
+    filter(req, res) {
+      if (req.path.startsWith('/api/events')) return false;
+      return compression.filter(req, res);
+    },
+  })
+);
+app.use('/api', (req, res, next) => {
+  if (req.path.startsWith('/events')) return next();
+  const startNs = process.hrtime.bigint();
+  const originalWriteHead = res.writeHead;
+  res.writeHead = function timedWriteHead(...args) {
+    if (!res.headersSent) {
+      const durMs = Number(process.hrtime.bigint() - startNs) / 1e6;
+      res.setHeader('Server-Timing', `api;dur=${durMs.toFixed(1)}`);
+      res.setHeader('X-Response-Time', `${durMs.toFixed(1)}ms`);
+    }
+    return originalWriteHead.apply(this, args);
+  };
+  return next();
+});
 app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
 app.use(morgan('dev'));

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getEventsStreamUrl, getStoredToken, qmsApi, setStoredToken } from './api/client.js';
 import { buildAppUrl, getPageTitle, parseAppRoute } from './utils/router.js';
 import { canApproveSubmittedIir, isTaskAssigned, isTaskAssignee } from './utils/taskAccess.js';
@@ -7,6 +8,15 @@ import {
   isOrderOrGrnRegisterTask,
 } from './utils/releaseLabelHelpers.js';
 import { subscribeToast } from './utils/toastBus.js';
+import {
+  GC_TIMES,
+  STALE_TIMES,
+  getUserCacheScope,
+  invalidateBySseScope,
+  prefetchSectionQueries,
+  qmsQueryKey,
+} from './query/queryClient.js';
+import { recordCacheEvent, setPerfCurrentRoute } from './utils/perfMonitor.js';
 import LoginScreen from './components/LoginScreen.jsx';
 import PasswordModal from './components/PasswordModal.jsx';
 import ConfirmModal from './components/ConfirmModal.jsx';
@@ -15,49 +25,40 @@ import ToastStack from './components/ToastStack.jsx';
 import PdfPreviewModal from './components/PdfPreviewModal.jsx';
 import Navbar from './components/Navbar.jsx';
 import Sidebar from './components/Sidebar.jsx';
-import DashboardPanel from './components/DashboardPanel.jsx';
 import NotFoundPage from './components/NotFoundPage.jsx';
 import UnauthorizedPage from './components/UnauthorizedPage.jsx';
-import TasksPanel from './components/TasksPanel.jsx';
-import TaskIirPage from './components/TaskIirPage.jsx';
-import ApprovalsPanel from './components/ApprovalsPanel.jsx';
-import TraceabilityPanel from './components/TraceabilityPanel.jsx';
-import ReportsPanel from './components/ReportsPanel.jsx';
-import NcrPanel from './components/NcrPanel.jsx';
-import DrnPanel from './components/DrnPanel.jsx';
-import NcrReviewPage from './components/NcrReviewPage.jsx';
-import IirRegisterPanel from './components/IirRegisterPanel.jsx';
-import GrnRegisterPanel from './components/GrnRegisterPanel.jsx';
-import DispatchRegisterPanel from './components/DispatchRegisterPanel.jsx';
-import DirPanel from './components/DirPanel.jsx';
-import SupportPanel from './components/SupportPanel.jsx';
-import ComplaintsPanel from './components/ComplaintsPanel.jsx';
-import ComplaintRegisterPage from './components/ComplaintRegisterPage.jsx';
-import ComplaintDetailPage from './components/ComplaintDetailPage.jsx';
-import AnnouncementsPanel from './components/AnnouncementsPanel.jsx';
 import AnnouncementBlockingModal from './components/AnnouncementBlockingModal.jsx';
-import UsersPanel from './components/UsersPanel.jsx';
-import RbacMatrixPanel from './components/RbacMatrixPanel.jsx';
-import AdminFlushPanel from './components/AdminFlushPanel.jsx';
-import AiIntegrationsPanel from './components/AiIntegrationsPanel.jsx';
-import AutomationCenterPanel from './components/AutomationCenterPanel.jsx';
-import MastersPanel from './components/MastersPanel.jsx';
 import {
   DefaultLoader,
   ProfileSkeletonCards,
   SyncStatusBadge,
+  TasksSkeletonGrid,
 } from './components/SkeletonLoaders.jsx';
 
-const DEFAULT_LOADER_MIN_MS = 1400;
-
-async function waitRemainingTime(startedAt, minimumMs) {
-  if (!minimumMs || minimumMs <= 0) return;
-  const elapsed = Date.now() - startedAt;
-  const remaining = minimumMs - elapsed;
-  if (remaining > 0) {
-    await new Promise((resolve) => setTimeout(resolve, remaining));
-  }
-}
+const DashboardPanel = lazy(() => import('./components/DashboardPanel.jsx'));
+const TasksPanel = lazy(() => import('./components/TasksPanel.jsx'));
+const TaskIirPage = lazy(() => import('./components/TaskIirPage.jsx'));
+const ApprovalsPanel = lazy(() => import('./components/ApprovalsPanel.jsx'));
+const TraceabilityPanel = lazy(() => import('./components/TraceabilityPanel.jsx'));
+const ReportsPanel = lazy(() => import('./components/ReportsPanel.jsx'));
+const NcrPanel = lazy(() => import('./components/NcrPanel.jsx'));
+const DrnPanel = lazy(() => import('./components/DrnPanel.jsx'));
+const NcrReviewPage = lazy(() => import('./components/NcrReviewPage.jsx'));
+const IirRegisterPanel = lazy(() => import('./components/IirRegisterPanel.jsx'));
+const GrnRegisterPanel = lazy(() => import('./components/GrnRegisterPanel.jsx'));
+const DispatchRegisterPanel = lazy(() => import('./components/DispatchRegisterPanel.jsx'));
+const DirPanel = lazy(() => import('./components/DirPanel.jsx'));
+const SupportPanel = lazy(() => import('./components/SupportPanel.jsx'));
+const ComplaintsPanel = lazy(() => import('./components/ComplaintsPanel.jsx'));
+const ComplaintRegisterPage = lazy(() => import('./components/ComplaintRegisterPage.jsx'));
+const ComplaintDetailPage = lazy(() => import('./components/ComplaintDetailPage.jsx'));
+const AnnouncementsPanel = lazy(() => import('./components/AnnouncementsPanel.jsx'));
+const UsersPanel = lazy(() => import('./components/UsersPanel.jsx'));
+const RbacMatrixPanel = lazy(() => import('./components/RbacMatrixPanel.jsx'));
+const AdminFlushPanel = lazy(() => import('./components/AdminFlushPanel.jsx'));
+const AiIntegrationsPanel = lazy(() => import('./components/AiIntegrationsPanel.jsx'));
+const AutomationCenterPanel = lazy(() => import('./components/AutomationCenterPanel.jsx'));
+const MastersPanel = lazy(() => import('./components/MastersPanel.jsx'));
 
 export default function App() {
   const initialRoute = useRef(parseAppRoute());
@@ -92,23 +93,12 @@ export default function App() {
   const [userPage, setUserPage] = useState(initialRoute.current.userPage);
 
   const [health, setHealth] = useState({ status: 'checking', database: 'unknown' });
-  const [tasks, setTasks] = useState([]);
-  const [ncrs, setNcrs] = useState([]);
-  const [dirs, setDirs] = useState([]);
-  const [supportTickets, setSupportTickets] = useState([]);
-  const [complaints, setComplaints] = useState([]);
-  const [complaintProducts, setComplaintProducts] = useState([]);
-  const [announcements, setAnnouncements] = useState([]);
-  const [users, setUsers] = useState([]);
-  const [assignees, setAssignees] = useState([]);
-  const [rbacConfig, setRbacConfig] = useState(null);
   const [error, setError] = useState('');
   const [toasts, setToasts] = useState([]);
-  const [loading, setLoading] = useState(true);
   const [realtimeConnected, setRealtimeConnected] = useState(false);
+  const queryClient = useQueryClient();
   const timersRef = useRef(new Map());
   const lastToastRef = useRef({ key: '', at: 0 });
-  const workspaceLoadIdRef = useRef(0);
   const lastSyncAtRef = useRef(0);
   const lastMutationAtRef = useRef(0);
   const silentSyncInFlightRef = useRef(false);
@@ -116,6 +106,7 @@ export default function App() {
   const appFrameRef = useRef(null);
 
   const userId = user?.id || '';
+  const userCacheScope = getUserCacheScope(user);
   const isAdministration = user?.role === 'Administration';
   const canViewUsers = Boolean(isAdministration || user?.permissions?.users?.view);
   const canManageUsers = Boolean(isAdministration || user?.permissions?.users?.manage);
@@ -275,152 +266,173 @@ export default function App() {
     };
   }, []);
 
-  const loadWorkspace = useCallback(
-    async (
-      showRefreshToast = false,
-      { minimumMs = DEFAULT_LOADER_MIN_MS, silent = false } = {}
-    ) => {
-      if (!userId) return;
+  const dbReady = health.database === 'connected';
+  const keepPrev = (prev) => prev;
 
-      const loadId = ++workspaceLoadIdRef.current;
-      const startedAt = Date.now();
-      setError('');
-      if (!silent) {
-        setLoading(true);
+  // P0: User session & RBAC refresh
+  const meQuery = useQuery({
+    queryKey: qmsQueryKey(userCacheScope, 'me'),
+    queryFn: ({ signal }) => qmsApi.getMe({ signal }),
+    enabled: Boolean(userId) && dbReady,
+    staleTime: STALE_TIMES.me,
+    gcTime: GC_TIMES.reference,
+  });
+
+  useEffect(() => {
+    const latestUser = meQuery.data?.data?.user;
+    if (!latestUser) return;
+    setUser((prev) => {
+      if (!prev) return latestUser;
+      if (
+        prev.role === latestUser.role &&
+        JSON.stringify(prev.permissions) === JSON.stringify(latestUser.permissions) &&
+        prev.name === latestUser.name
+      ) {
+        return prev;
       }
+      return latestUser;
+    });
+  }, [meQuery.data]);
 
+  const rbacQuery = useQuery({
+    queryKey: qmsQueryKey(userCacheScope, 'rbac'),
+    queryFn: ({ signal }) => qmsApi.getRbac({ signal }),
+    enabled: Boolean(userId) && dbReady && canManageRbac,
+    staleTime: STALE_TIMES.rbac,
+    gcTime: GC_TIMES.reference,
+    placeholderData: keepPrev,
+  });
+
+  // P1: Critical operational data (Tasks & NCRs)
+  const tasksQuery = useQuery({
+    queryKey: qmsQueryKey(userCacheScope, 'tasks'),
+    queryFn: ({ signal }) => qmsApi.listTasks({}, { signal }),
+    enabled: Boolean(userId) && dbReady && canViewTasks,
+    staleTime: STALE_TIMES.tasks,
+    placeholderData: keepPrev,
+  });
+
+  const ncrsQuery = useQuery({
+    queryKey: qmsQueryKey(userCacheScope, 'ncrs'),
+    queryFn: ({ signal }) => qmsApi.listNcrs({ signal }),
+    enabled: Boolean(userId) && dbReady && canViewTasks,
+    staleTime: STALE_TIMES.ncrs,
+    placeholderData: keepPrev,
+  });
+
+  // P2: Registers, Complaints & Announcements
+  const dirsQuery = useQuery({
+    queryKey: qmsQueryKey(userCacheScope, 'dirs'),
+    queryFn: ({ signal }) => qmsApi.listDirs({ signal }),
+    enabled: Boolean(userId) && dbReady && canViewTasks,
+    staleTime: STALE_TIMES.dirs,
+    placeholderData: keepPrev,
+  });
+
+  const complaintsQuery = useQuery({
+    queryKey: qmsQueryKey(userCacheScope, 'complaints'),
+    queryFn: ({ signal }) => qmsApi.listComplaints({ signal }),
+    enabled: Boolean(userId) && dbReady,
+    staleTime: STALE_TIMES.complaints,
+    placeholderData: keepPrev,
+  });
+
+  const announcementsQuery = useQuery({
+    queryKey: qmsQueryKey(userCacheScope, 'announcements'),
+    queryFn: ({ signal }) => qmsApi.listAnnouncements({ signal }),
+    enabled: Boolean(userId) && dbReady && canViewTasks,
+    staleTime: STALE_TIMES.announcements,
+    placeholderData: keepPrev,
+  });
+
+  // P3/P4: On-demand / secondary datasets
+  const supportQuery = useQuery({
+    queryKey: qmsQueryKey(userCacheScope, 'support'),
+    queryFn: ({ signal }) => qmsApi.listSupportTickets({ signal }),
+    enabled:
+      Boolean(userId) &&
+      dbReady &&
+      canViewTasks &&
+      (activeSection === 'support' || !tasksQuery.isLoading),
+    staleTime: STALE_TIMES.support,
+    placeholderData: keepPrev,
+  });
+
+  const complaintProductsQuery = useQuery({
+    queryKey: qmsQueryKey(userCacheScope, 'complaintProducts'),
+    queryFn: ({ signal }) => qmsApi.listComplaintProducts({ signal }),
+    enabled:
+      Boolean(userId) &&
+      dbReady &&
+      ['complaints', 'complaint-register', 'complaint-detail'].includes(activeSection),
+    staleTime: STALE_TIMES.complaintProducts,
+    gcTime: GC_TIMES.reference,
+    placeholderData: keepPrev,
+  });
+
+  const usersQuery = useQuery({
+    queryKey: qmsQueryKey(userCacheScope, 'users'),
+    queryFn: ({ signal }) => qmsApi.listUsers({ signal }),
+    enabled: Boolean(userId) && dbReady && canViewTasks && canViewUsers,
+    staleTime: STALE_TIMES.users,
+    gcTime: GC_TIMES.reference,
+    placeholderData: keepPrev,
+  });
+
+  const assigneesQuery = useQuery({
+    queryKey: qmsQueryKey(userCacheScope, 'assignees'),
+    queryFn: ({ signal }) => qmsApi.listAssignees({ signal }),
+    enabled: Boolean(userId) && dbReady && canViewTasks && !canViewUsers && canCreateTasks,
+    staleTime: STALE_TIMES.assignees,
+    gcTime: GC_TIMES.reference,
+    placeholderData: keepPrev,
+  });
+
+  const tasks = tasksQuery.data?.data || [];
+  const ncrs = ncrsQuery.data?.data || [];
+  const dirs = dirsQuery.data?.data || [];
+  const supportTickets = supportQuery.data?.data || [];
+  const complaints = complaintsQuery.data?.data || [];
+  const complaintProducts = complaintProductsQuery.data?.data || [];
+  const announcements = announcementsQuery.data?.data || [];
+  const users = usersQuery.data?.data || [];
+  const assignees = assigneesQuery.data?.data || [];
+  const rbacConfig = rbacQuery.data?.data || null;
+
+  // Only show skeleton loaders on initial uncached fetch, never on background refetch
+  const loading = Boolean(
+    userId &&
+      ((health.status === 'checking' && !dbReady) ||
+        (canViewTasks
+          ? tasksQuery.isLoading && !tasksQuery.data
+          : complaintsQuery.isLoading && !complaintsQuery.data))
+  );
+
+  useEffect(() => {
+    setPerfCurrentRoute(activeSection);
+    if (userId && dbReady) {
+      prefetchSectionQueries(queryClient, userCacheScope, activeSection, {
+        canViewTasks,
+        canViewUsers,
+      });
+    }
+  }, [activeSection, userId, dbReady, queryClient, userCacheScope, canViewTasks, canViewUsers]);
+
+  const loadWorkspace = useCallback(
+    async (showRefreshToast = false, { scope = 'workspace' } = {}) => {
+      if (!userId) return;
+      setError('');
       try {
-        let healthRes = await qmsApi.getHealth();
-        if (workspaceLoadIdRef.current !== loadId) return;
-        if (healthRes.database !== 'connected') {
-          await new Promise((resolve) => setTimeout(resolve, 1000));
-          if (workspaceLoadIdRef.current !== loadId) return;
-          healthRes = await qmsApi.getHealth();
-          if (workspaceLoadIdRef.current !== loadId) return;
-        }
+        const healthRes = await qmsApi.getHealth();
         setHealth(healthRes);
-
-        let tasksRes = null;
-        let ncrsRes = null;
-        let dirsRes = null;
-        let supportRes = null;
-        let complaintsRes = null;
-        let complaintProductsRes = null;
-        let announcementsRes = null;
-        let usersRes = null;
-        let assigneesRes = null;
-        let rbacRes = null;
-        let meRes = null;
         if (healthRes.database === 'connected') {
-          const taskReq = canViewTasks
-            ? qmsApi.listTasks()
-            : Promise.resolve({ data: [] });
-          const ncrReq = canViewTasks
-            ? qmsApi.listNcrs().catch(() => ({ data: [] }))
-            : Promise.resolve({ data: [] });
-          const dirReq = canViewTasks
-            ? qmsApi.listDirs().catch(() => ({ data: [] }))
-            : Promise.resolve({ data: [] });
-          const supportReq = canViewTasks
-            ? qmsApi.listSupportTickets().catch(() => ({ data: [] }))
-            : Promise.resolve({ data: [] });
-          const complaintsReq = qmsApi.listComplaints().catch(() => ({ data: [] }));
-          const complaintProductsReq = qmsApi
-            .listComplaintProducts()
-            .catch(() => ({ data: [] }));
-          const announcementsReq = canViewTasks
-            ? qmsApi.listAnnouncements().catch(() => ({ data: [] }))
-            : Promise.resolve({ data: [] });
-          const meReq = qmsApi.getMe().catch(() => null);
-          const peopleReq =
-            !canViewTasks
-              ? Promise.resolve(null)
-              : canViewUsers
-                ? qmsApi.listUsers()
-                : canCreateTasks
-                  ? qmsApi.listAssignees()
-                  : Promise.resolve(null);
-          const rbacReq = canManageRbac ? qmsApi.getRbac().catch(() => null) : Promise.resolve(null);
-          const [tRes, nRes, dRes, sRes, cRes, cpRes, aRes, pRes, rRes, mRes] = await Promise.all([
-            taskReq,
-            ncrReq,
-            dirReq,
-            supportReq,
-            complaintsReq,
-            complaintProductsReq,
-            announcementsReq,
-            peopleReq,
-            rbacReq,
-            meReq,
-          ]);
-          tasksRes = tRes;
-          ncrsRes = nRes;
-          dirsRes = dRes;
-          supportRes = sRes;
-          complaintsRes = cRes;
-          complaintProductsRes = cpRes;
-          announcementsRes = aRes;
-          rbacRes = rRes;
-          meRes = mRes;
-          if (canViewUsers) {
-            usersRes = pRes;
-          } else if (canCreateTasks) {
-            assigneesRes = pRes;
-          }
-          if (workspaceLoadIdRef.current !== loadId) return;
-        }
-
-        if (!silent && minimumMs > 0) {
-          await waitRemainingTime(startedAt, minimumMs);
-          if (workspaceLoadIdRef.current !== loadId) return;
-        }
-
-        if (meRes?.data?.user) {
-          const latestUser = meRes.data.user;
-          setUser((prev) => {
-            if (!prev) return latestUser;
-            if (
-              prev.role === latestUser.role &&
-              JSON.stringify(prev.permissions) === JSON.stringify(latestUser.permissions) &&
-              prev.name === latestUser.name
-            ) {
-              return prev;
-            }
-            return latestUser;
+          invalidateBySseScope(queryClient, userCacheScope, scope);
+          await queryClient.refetchQueries({
+            queryKey: qmsQueryKey(userCacheScope, scope === 'workspace' ? 'tasks' : scope),
+            type: 'active',
           });
         }
-        if (tasksRes) {
-          setTasks(tasksRes.data || []);
-        }
-        if (ncrsRes) {
-          setNcrs(ncrsRes.data || []);
-        }
-        if (dirsRes) {
-          setDirs(dirsRes.data || []);
-        }
-        if (supportRes) {
-          setSupportTickets(supportRes.data || []);
-        }
-        if (complaintsRes) {
-          setComplaints(complaintsRes.data || []);
-        }
-        if (complaintProductsRes) {
-          setComplaintProducts(complaintProductsRes.data || []);
-        }
-        if (announcementsRes) {
-          setAnnouncements(announcementsRes.data || []);
-        }
-        if (usersRes) {
-          setUsers(usersRes.data || []);
-        }
-        if (assigneesRes) {
-          setAssignees(assigneesRes.data || []);
-        }
-        if (rbacRes?.data) {
-          setRbacConfig(rbacRes.data);
-        }
         lastSyncAtRef.current = Date.now();
-
         if (showRefreshToast) {
           pushToast({
             type: 'info',
@@ -429,14 +441,9 @@ export default function App() {
           });
         }
       } catch (err) {
-        if (workspaceLoadIdRef.current !== loadId) return;
         if (err.status === 401) {
           setUser(null);
           return;
-        }
-        if (!silent && minimumMs > 0) {
-          await waitRemainingTime(startedAt, minimumMs);
-          if (workspaceLoadIdRef.current !== loadId) return;
         }
         setError(err.message);
         if (!err.status || err.apiOffline) {
@@ -451,35 +458,35 @@ export default function App() {
             message: err.message,
           });
         }
-      } finally {
-        if (workspaceLoadIdRef.current === loadId && !silent) {
-          setLoading(false);
-        }
       }
     },
-    [userId, canViewUsers, canManageRbac, canCreateTasks, pushToast]
+    [userId, queryClient, userCacheScope, pushToast]
   );
 
   useEffect(() => {
     if (!userId || loading) return;
     if (health.status === 'checking' || health.database === 'connected') return;
     const retryTimer = setTimeout(() => {
-      loadWorkspace(false, { minimumMs: 0, silent: true });
+      loadWorkspace(false, { scope: 'workspace' });
     }, 4000);
     return () => clearTimeout(retryTimer);
   }, [userId, loading, health.status, health.database, loadWorkspace]);
 
-  const triggerSilentSync = useCallback(async () => {
-    if (!userId || silentSyncInFlightRef.current) return;
-    silentSyncInFlightRef.current = true;
-    try {
-      await loadWorkspace(false, { minimumMs: 0, silent: true });
-    } finally {
-      silentSyncInFlightRef.current = false;
-    }
-  }, [userId, loadWorkspace]);
+  const triggerSilentSync = useCallback(
+    async (scope = 'workspace') => {
+      if (!userId || silentSyncInFlightRef.current) return;
+      silentSyncInFlightRef.current = true;
+      try {
+        invalidateBySseScope(queryClient, userCacheScope, scope);
+        lastSyncAtRef.current = Date.now();
+      } finally {
+        silentSyncInFlightRef.current = false;
+      }
+    },
+    [userId, queryClient, userCacheScope]
+  );
 
-  // Realtime SSE stream + automatic reconnect
+  // Realtime SSE stream with targeted module invalidation + automatic reconnect
   useEffect(() => {
     if (!userId || health.database !== 'connected') {
       setRealtimeConnected(false);
@@ -492,15 +499,32 @@ export default function App() {
     }
 
     const es = new EventSource(streamUrl);
+    const pendingScopes = new Set();
     const markConnected = () => setRealtimeConnected(true);
-    const handleQmsUpdate = () => {
+    const handleQmsUpdate = (event) => {
       if (Date.now() - lastMutationAtRef.current < 450) return;
+      let eventScope = 'workspace';
+      try {
+        const parsed = event?.data ? JSON.parse(event.data) : null;
+        if (parsed?.scope) eventScope = parsed.scope;
+      } catch {
+        // Fallback to workspace invalidation
+      }
+      pendingScopes.add(eventScope);
       if (silentSyncTimerRef.current) {
         clearTimeout(silentSyncTimerRef.current);
       }
       silentSyncTimerRef.current = setTimeout(() => {
         silentSyncTimerRef.current = null;
-        triggerSilentSync();
+        const scopes = Array.from(pendingScopes);
+        pendingScopes.clear();
+        if (scopes.includes('workspace') || scopes.length === 0) {
+          triggerSilentSync('workspace');
+        } else {
+          for (const sc of scopes) {
+            triggerSilentSync(sc);
+          }
+        }
       }, 150);
     };
 
@@ -521,31 +545,34 @@ export default function App() {
     };
   }, [userId, health.database, triggerSilentSync]);
 
-  // Focus / visibility refresh + 10s fallback polling when tab is active
+  // Focus / visibility refresh + 45s fallback polling ONLY when SSE is disconnected
   useEffect(() => {
     if (!userId) return undefined;
 
     function syncOnReturn() {
       if (document.visibilityState && document.visibilityState !== 'visible') return;
-      if (Date.now() - lastSyncAtRef.current > 1500) {
-        triggerSilentSync();
+      if (Date.now() - lastSyncAtRef.current > 15_000) {
+        recordCacheEvent(false);
+        triggerSilentSync('workspace');
+      } else {
+        recordCacheEvent(true);
       }
     }
 
     window.addEventListener('focus', syncOnReturn);
     document.addEventListener('visibilitychange', syncOnReturn);
     const fallbackPoll = setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        triggerSilentSync();
+      if (!realtimeConnected && document.visibilityState === 'visible') {
+        triggerSilentSync('workspace');
       }
-    }, 10000);
+    }, 45_000);
 
     return () => {
       window.removeEventListener('focus', syncOnReturn);
       document.removeEventListener('visibilitychange', syncOnReturn);
       clearInterval(fallbackPoll);
     };
-  }, [userId, triggerSilentSync]);
+  }, [userId, realtimeConnected, triggerSilentSync]);
 
   const syncRouteState = useCallback(
     (nextState, { replace = false } = {}) => {
@@ -654,15 +681,12 @@ export default function App() {
       }
       document.title = getPageTitle(resolved.section, resolved.taskCategory);
 
-      if (
-        isSectionChange &&
-        userId &&
-        resolved.section !== 'task-iir' &&
-        resolved.section !== 'ncr-review' &&
-        resolved.section !== 'drn-review' &&
-        resolved.section !== 'complaint-detail'
-      ) {
-        loadWorkspace(false, { minimumMs: 500 });
+      if (userId) {
+        setPerfCurrentRoute(resolved.section);
+        prefetchSectionQueries(queryClient, userCacheScope, resolved.section, {
+          canViewTasks,
+          canViewUsers,
+        });
       }
     },
     [
@@ -674,7 +698,10 @@ export default function App() {
       selectedNcrId,
       selectedComplaintId,
       userId,
-      loadWorkspace,
+      queryClient,
+      userCacheScope,
+      canViewTasks,
+      canViewUsers,
     ]
   );
 
@@ -754,22 +781,21 @@ export default function App() {
     let active = true;
 
     async function bootstrapAuth() {
-      const startedAt = Date.now();
-      let authed = false;
       try {
-        const [healthRes, configRes] = await Promise.all([
+        const hasToken = Boolean(getStoredToken());
+        const [healthRes, configRes, meRes] = await Promise.all([
           qmsApi.getHealth(),
           qmsApi.getAuthConfig(),
+          hasToken
+            ? qmsApi.getMe().catch((err) => (err?.status === 401 ? null : Promise.reject(err)))
+            : Promise.resolve(null),
         ]);
         if (!active) return;
         setHealth(healthRes);
         setAuthConfig(configRes.data);
 
-        if (getStoredToken()) {
-          const meRes = await qmsApi.getMe();
-          if (!active) return;
+        if (meRes?.data?.user) {
           const authedUser = meRes.data.user;
-          authed = true;
           setUser(authedUser);
 
           const landing = resolveLandingRoute(authedUser);
@@ -796,9 +822,6 @@ export default function App() {
           setError(err.message);
         }
       } finally {
-        if (!authed) {
-          await waitRemainingTime(startedAt, DEFAULT_LOADER_MIN_MS);
-        }
         if (active) {
           setAuthChecking(false);
         }
@@ -811,15 +834,9 @@ export default function App() {
     };
   }, [resolveLandingRoute]);
 
-  useEffect(() => {
-    if (userId) {
-      loadWorkspace(false, { minimumMs: DEFAULT_LOADER_MIN_MS });
-    }
-  }, [userId, loadWorkspace]);
-
   const applyAuthenticatedUser = useCallback(
     (authedUser) => {
-      setLoading(true);
+      queryClient.clear();
       setUser(authedUser);
       const landing = resolveLandingRoute(authedUser);
       setActiveSection(landing.section);
@@ -893,16 +910,9 @@ export default function App() {
   }
 
   function handleSignOut() {
-    workspaceLoadIdRef.current += 1;
-    setLoading(false);
     setStoredToken('');
+    queryClient.clear();
     setUser(null);
-    setTasks([]);
-    setNcrs([]);
-    setDirs([]);
-    setUsers([]);
-    setAssignees([]);
-    setRbacConfig(null);
     setSelectedTaskId('');
     setSelectedTaskCategory('');
     setUserFilterRole('');
@@ -920,12 +930,16 @@ export default function App() {
     });
   }
 
-  async function runMutation(action, toastMeta, rethrow = false) {
+  async function runMutation(action, toastMeta, rethrow = false, scope = 'workspace') {
     setError('');
     try {
       const result = await action();
       lastMutationAtRef.current = Date.now();
-      await loadWorkspace(false, { silent: true, minimumMs: 0 });
+      invalidateBySseScope(queryClient, userCacheScope, scope);
+      await queryClient.refetchQueries({
+        queryKey: ['qms', userCacheScope],
+        type: 'active',
+      });
       lastMutationAtRef.current = Date.now();
       const resolvedToast =
         typeof toastMeta === 'function' ? toastMeta(result) : toastMeta;
@@ -1481,7 +1495,8 @@ export default function App() {
               </div>
             )}
 
-            {currentSection === 'dashboard' && (
+            <Suspense fallback={<TasksSkeletonGrid count={6} />}>
+              {currentSection === 'dashboard' && (
               <div key="dashboard" className="section-transition">
                 <DashboardPanel
                   user={user}
@@ -2629,6 +2644,7 @@ export default function App() {
                 </section>
               </div>
             )}
+            </Suspense>
           </main>
         </div>
 

@@ -18,6 +18,7 @@ import { User } from '../models/User.js';
 import { normalizeEmail, resolveUserRole } from '../config/rbac.js';
 import { createOrUpdateNcrForTask } from './ncrController.js';
 import { publishQmsEvent } from '../utils/realtimeBus.js';
+import { getCachedValue, setCachedValue } from '../utils/memoryCache.js';
 import {
   buildSplitGrnBlockerMessage,
   closeBatchGrnRecords,
@@ -448,7 +449,14 @@ function validateSequentialTaskStatus(currentStatus, nextStatus) {
 
 export async function listAssignees(req, res, next) {
   try {
-    const users = await User.find({}).sort({ name: 1 });
+    const cached = getCachedValue('assignees:all');
+    if (cached) {
+      return res.json({ data: cached });
+    }
+    const users = await User.find({})
+      .select('_id name email role picture')
+      .sort({ name: 1 })
+      .lean();
     const data = users.map((u) => ({
       id: u._id.toString(),
       name: u.name,
@@ -456,9 +464,10 @@ export async function listAssignees(req, res, next) {
       role: resolveUserRole(u.email, u.role),
       picture: u.picture || '',
     }));
-    res.json({ data });
+    setCachedValue('assignees:all', data, 60000);
+    return res.json({ data });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
 
@@ -510,6 +519,10 @@ async function recordMasterReferencesFromDetails({ details = {}, virParts = [], 
 
 export async function listMasterReferences(req, res, next) {
   try {
+    const cached = getCachedValue('masterRefs:all');
+    if (cached) {
+      return res.json({ data: cached });
+    }
     const [savedRefs, taskRows, formatDoc] = await Promise.all([
       MasterReference.find().sort({ value: 1 }).lean(),
       Task.find().select('details iirReport.virParts').lean(),
@@ -613,18 +626,18 @@ export async function listMasterReferences(req, res, next) {
         : {}),
     };
 
-    return res.json({
-      data: {
-        vendors: sortAlpha(Array.from(maps.vendor.values())),
-        parts: sortAlpha(Array.from(maps.part.values())),
-        devices: sortAlpha(Array.from(maps.device.values())),
-        partNumbers: sortAlpha(Array.from(maps.partNumber.values())),
-        parameters: sortAlpha(Array.from(maps.parameter.values())),
-        rejectionReasons: sortAlpha(Array.from(maps.rejectionReason.values())),
-        items: finalItems,
-        formatVars,
-      },
-    });
+    const payload = {
+      vendors: sortAlpha(Array.from(maps.vendor.values())),
+      parts: sortAlpha(Array.from(maps.part.values())),
+      devices: sortAlpha(Array.from(maps.device.values())),
+      partNumbers: sortAlpha(Array.from(maps.partNumber.values())),
+      parameters: sortAlpha(Array.from(maps.parameter.values())),
+      rejectionReasons: sortAlpha(Array.from(maps.rejectionReason.values())),
+      items: finalItems,
+      formatVars,
+    };
+    setCachedValue('masterRefs:all', payload, 60000);
+    return res.json({ data: payload });
   } catch (error) {
     return next(error);
   }
@@ -767,7 +780,14 @@ export async function listTasks(req, res, next) {
       const inspEmail = normalizeEmail(req.user?.email || '');
       query.$and = query.$and || [];
       query.$and.push({
-        $or: [{ assignedToEmail: inspEmail }, { 'assignedInspectors.email': inspEmail }],
+        $or: [
+          { assignedToEmail: inspEmail },
+          { 'assignedInspectors.email': inspEmail },
+          {
+            assignedToEmail: { $in: ['', null] },
+            $or: [{ assignedInspectors: { $exists: false } }, { assignedInspectors: { $size: 0 } }],
+          },
+        ],
       });
     } else if (req.user?.role === 'QC Engineer') {
       query.$and = query.$and || [];
@@ -811,9 +831,32 @@ export async function listTasks(req, res, next) {
       });
     }
 
-    const tasks = await Task.find(query).sort({ createdAt: -1 });
+    const limitNum = Number(req.query.limit || 0);
+    const hasLimit = Number.isFinite(limitNum) && limitNum > 0;
+    const clampedLimit = hasLimit ? Math.min(200, Math.max(1, Math.floor(limitNum))) : 0;
+    if (req.query.cursor) {
+      const cursorDate = new Date(req.query.cursor);
+      if (!Number.isNaN(cursorDate.getTime())) {
+        query.createdAt = { $lt: cursorDate };
+      }
+    }
+
+    let taskQuery = Task.find(query).sort({ createdAt: -1 });
+    if (req.query.fields === 'summary') {
+      taskQuery = taskQuery.select('-iirReport.checks.samples -activityLog');
+    }
+    if (hasLimit) {
+      taskQuery = taskQuery.limit(clampedLimit + 1);
+    }
+    const rawTasks = await taskQuery.lean();
+    const hasMore = hasLimit && rawTasks.length > clampedLimit;
+    const tasks = hasMore ? rawTasks.slice(0, clampedLimit) : rawTasks;
+    const nextCursor =
+      hasMore && tasks.length > 0 ? tasks[tasks.length - 1].createdAt?.toISOString?.() || null : null;
+
     res.json({
       data: tasks,
+      ...(hasLimit ? { nextCursor, hasMore } : {}),
       categories: TASK_CATEGORIES,
       subCategoriesByCategory: TASK_SUBCATEGORIES_BY_CATEGORY,
     });
