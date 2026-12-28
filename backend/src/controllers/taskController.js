@@ -27,6 +27,16 @@ import {
   syncSplitBatchGrn,
 } from '../utils/splitBatchGrn.js';
 
+export const GRN_NUMBER_REGEX = /^GRN-\d{1,10}$/;
+
+function normalizeGrnNumber(value = '') {
+  return String(value || '').trim().toUpperCase();
+}
+
+function isValidGrnNumber(value = '') {
+  return GRN_NUMBER_REGEX.test(normalizeGrnNumber(value));
+}
+
 function getFinancialYearCode(dateInput = new Date()) {
   const date = dateInput instanceof Date ? dateInput : new Date(dateInput || Date.now());
   const validDate = Number.isNaN(date.getTime()) ? new Date() : date;
@@ -471,61 +481,14 @@ export async function listAssignees(req, res, next) {
   }
 }
 
-async function recordMasterReferencesFromDetails({ details = {}, virParts = [], actorEmail = '' } = {}) {
-  if (typeof MasterReference?.bulkWrite !== 'function') return;
-  const ops = [];
-  const pushRef = (type, rawVal) => {
-    const clean = String(rawVal || '').trim();
-    if (!clean) return;
-    ops.push({
-      updateOne: {
-        filter: { type, normalizedValue: clean.toLowerCase() },
-        update: {
-          $setOnInsert: {
-            type,
-            value: clean,
-            normalizedValue: clean.toLowerCase(),
-            createdBy: normalizeEmail(actorEmail || ''),
-          },
-        },
-        upsert: true,
-      },
-    });
-  };
-
-  pushRef('vendor', details?.vendorName);
-  pushRef('vendor', details?.supplierName);
-  pushRef('part', details?.partName);
-  pushRef('part', details?.assemblyName);
-  pushRef('device', details?.deviceModel);
-  pushRef('device', details?.deviceName);
-
-  if (Array.isArray(virParts)) {
-    for (const part of virParts) {
-      pushRef('part', part?.partName);
-      pushRef('device', part?.deviceName);
-    }
-  }
-
-  if (ops.length === 0) return;
-  try {
-    await MasterReference.bulkWrite(ops, { ordered: false });
-  } catch (err) {
-    if (err?.code !== 11000) {
-      // Ignore duplicate key races; log unexpected persistence errors silently without blocking task flow
-    }
-  }
+async function recordMasterReferencesFromDetails() {
+  // Masters are managed exclusively in the MasterReference collection; do not auto-upsert from tasks.
 }
 
 export async function listMasterReferences(req, res, next) {
   try {
-    const cached = getCachedValue('masterRefs:all');
-    if (cached) {
-      return res.json({ data: cached });
-    }
-    const [savedRefs, taskRows, formatDoc] = await Promise.all([
+    const [savedRefs, formatDoc] = await Promise.all([
       MasterReference.find().sort({ value: 1 }).lean(),
-      Task.find().select('details iirReport.virParts').lean(),
       typeof MasterFormatConfig?.findById === 'function'
         ? MasterFormatConfig.findById('default').lean()
         : Promise.resolve(null),
@@ -551,63 +514,13 @@ export async function listMasterReferences(req, res, next) {
       return false;
     };
 
-    const existingKeys = new Set();
     for (const ref of savedRefs) {
       if (maps[ref.type]) {
         addVal(ref.type, ref.value);
-        existingKeys.add(
-          `${ref.type}:${String(ref.normalizedValue || ref.value || '').toLowerCase()}`
-        );
       }
     }
 
-    const backfillOps = [];
-    const queueIfMissing = (type, rawVal) => {
-      const clean = String(rawVal || '').trim();
-      if (!clean) return;
-      const lower = clean.toLowerCase();
-      addVal(type, clean);
-      const key = `${type}:${lower}`;
-      if (!existingKeys.has(key)) {
-        existingKeys.add(key);
-        backfillOps.push({
-          updateOne: {
-            filter: { type, normalizedValue: lower },
-            update: {
-              $setOnInsert: {
-                type,
-                value: clean,
-                normalizedValue: lower,
-              },
-            },
-            upsert: true,
-          },
-        });
-      }
-    };
-
-    for (const t of taskRows) {
-      queueIfMissing('vendor', t.details?.vendorName);
-      queueIfMissing('vendor', t.details?.supplierName);
-      queueIfMissing('part', t.details?.partName);
-      queueIfMissing('part', t.details?.assemblyName);
-      queueIfMissing('device', t.details?.deviceModel);
-      queueIfMissing('device', t.details?.deviceName);
-      queueIfMissing('partNumber', t.details?.partNumber);
-      queueIfMissing('partNumber', t.details?.serialNumber);
-      if (Array.isArray(t.iirReport?.virParts)) {
-        for (const p of t.iirReport.virParts) {
-          queueIfMissing('part', p?.partName);
-          queueIfMissing('device', p?.deviceName);
-        }
-      }
-    }
-
-    let finalItems = savedRefs;
-    if (backfillOps.length > 0 && typeof MasterReference?.bulkWrite === 'function') {
-      await MasterReference.bulkWrite(backfillOps, { ordered: false }).catch(() => {});
-      finalItems = await MasterReference.find().sort({ value: 1 }).lean();
-    }
+    const finalItems = savedRefs;
 
     const sortAlpha = (arr) => arr.sort((a, b) => a.localeCompare(b));
     const formatVars = {
@@ -636,7 +549,6 @@ export async function listMasterReferences(req, res, next) {
       items: finalItems,
       formatVars,
     };
-    setCachedValue('masterRefs:all', payload, 60000);
     return res.json({ data: payload });
   } catch (error) {
     return next(error);
@@ -1511,15 +1423,36 @@ export async function submitTaskIir(req, res, next) {
       }
       const actorEmail = normalizeEmail(req.user?.email || '');
       const actorName = String(req.user?.name || actorEmail).trim();
-      const batchGrnForClose = String(
-        req.body?.grnNumber || (await getSplitBatchGrn(existing)) || ''
-      ).trim();
+      const incomingGrnForClose = normalizeGrnNumber(req.body?.grnNumber || '');
+      const batchGrnForClose = normalizeGrnNumber(
+        incomingGrnForClose ||
+          existing.details?.grnNumber ||
+          existing.details?.poOrGrnNumber ||
+          (await getSplitBatchGrn(existing)) ||
+          ''
+      );
       const incomingProdOrderForClose = String(
         req.body?.productionOrderNumber || existing.details?.productionOrderNumber || ''
       ).trim();
       const incomingWorkOrderForClose = String(
         req.body?.workOrderNumber || existing.details?.workOrderNumber || ''
       ).trim();
+
+      if (
+        existing.category === 'Inward Inspection' &&
+        existing.subCategory !== 'Sub - Assembly QC'
+      ) {
+        if (!batchGrnForClose) {
+          return res.status(400).json({
+            error: 'GRN Number is mandatory before approving and closing this GRN.',
+          });
+        }
+        if (incomingGrnForClose && !isValidGrnNumber(incomingGrnForClose)) {
+          return res.status(400).json({
+            error: 'GRN Number must match format GRN- followed by 1 to 10 digits (e.g. GRN-000472).',
+          });
+        }
+      }
 
       if (
         existing.category === 'Device Inspection' &&
@@ -1638,7 +1571,12 @@ export async function submitTaskIir(req, res, next) {
       const nextRevNumber = hasRevNumber ? String(req.body.revNumber ?? '').trim() : '';
       const nextMpnNumber = hasMpnNumber ? String(req.body.mpnNumber ?? '').trim() : '';
       const nextVendorName = hasVendorName ? String(req.body.vendorName ?? '').trim() : '';
-      const nextGrnNumber = hasGrnNumber ? String(req.body.grnNumber ?? '').trim() : '';
+      const nextGrnNumber = hasGrnNumber ? normalizeGrnNumber(req.body.grnNumber ?? '') : '';
+      if (hasGrnNumber && nextGrnNumber && !isValidGrnNumber(nextGrnNumber)) {
+        return res.status(400).json({
+          error: 'GRN Number must match format GRN- followed by 1 to 10 digits (e.g. GRN-000472).',
+        });
+      }
       const nextWorkOrder = hasWorkOrder ? String(req.body.workOrderNumber ?? '').trim() : '';
       const nextProdOrder = hasProdOrder ? String(req.body.productionOrderNumber ?? '').trim() : '';
       const nextLineContact = hasLineContact ? String(req.body.lineContact ?? '').trim() : '';
@@ -1859,13 +1797,25 @@ export async function submitTaskIir(req, res, next) {
     const ncrNumber = String(sourceReport.ncrNumber || '').trim();
     const remarks = String(sourceReport.remarks || '').trim();
     const managerReviewNotes = String(req.body?.managerReviewNotes || '').trim();
-    const incomingGrnNumber = String(req.body?.grnNumber ?? '').trim();
-    const existingGrnNumber = String(
+    const incomingGrnNumber = normalizeGrnNumber(req.body?.grnNumber ?? '');
+    const existingGrnNumber = normalizeGrnNumber(
       existing.details?.grnNumber || existing.details?.poOrGrnNumber || ''
-    ).trim();
+    );
     const inheritedBatchGrn =
       !incomingGrnNumber && !existingGrnNumber ? await getSplitBatchGrn(existing) : '';
     const resolvedGrnNumber = incomingGrnNumber || existingGrnNumber || inheritedBatchGrn;
+    if (
+      targetAction !== 'draft' &&
+      targetAction !== 'return' &&
+      existing.category === 'Inward Inspection' &&
+      existing.subCategory !== 'Sub - Assembly QC' &&
+      resolvedGrnNumber &&
+      !isValidGrnNumber(resolvedGrnNumber)
+    ) {
+      return res.status(400).json({
+        error: 'GRN Number must match format GRN- followed by 1 to 10 digits (e.g. GRN-000472).',
+      });
+    }
     const incomingWorkOrderNumber = String(req.body?.workOrderNumber ?? '').trim();
     const resolvedWorkOrderNumber =
       incomingWorkOrderNumber || String(existing.details?.workOrderNumber || '').trim();

@@ -26,6 +26,7 @@ import { IirSkeletonSheet } from './SkeletonLoaders.jsx';
 import { TaskOverviewTimelineSection } from './TaskTimelineOverview.jsx';
 import ConditionalApprovalSection from './ConditionalApprovalSection.jsx';
 import { getConditionalApprovalSummary } from '../utils/conditionalApprovalHelpers.js';
+import { isValidGrnNumber, normalizeGrnNumber } from '../utils/releaseLabelHelpers.js';
 import { downloadIirPdfReport } from '../utils/iirPdfReport.js';
 import { reportAlert } from '../utils/toastBus.js';
 import { confirmAction } from '../utils/confirmBus.js';
@@ -794,6 +795,7 @@ export default function TaskIirPage({
   const [rejections, setRejections] = useState([]);
   const [virParts, setVirParts] = useState([]);
   const [dbMasterParts, setDbMasterParts] = useState([]);
+  const [dbMasterDevices, setDbMasterDevices] = useState([]);
   const [checks, setChecks] = useState([]);
   const [remarks, setRemarks] = useState('');
   const [managerReviewNotes, setManagerReviewNotes] = useState('');
@@ -1058,6 +1060,7 @@ export default function TaskIirPage({
       .then((res) => {
         if (!active || !res?.data) return;
         setDbMasterParts(Array.isArray(res.data.parts) ? res.data.parts : []);
+        setDbMasterDevices(Array.isArray(res.data.devices) ? res.data.devices : []);
       })
       .catch(() => {});
     return () => {
@@ -1067,23 +1070,25 @@ export default function TaskIirPage({
 
   const virPartNameSuggestions = useMemo(() => {
     const seen = new Map();
-    const pushVal = (raw) => {
+    for (const raw of dbMasterParts) {
       const clean = String(raw || '').trim();
-      if (!clean) return;
+      if (!clean) continue;
       const lower = clean.toLowerCase();
       if (!seen.has(lower)) seen.set(lower, clean);
-    };
-    dbMasterParts.forEach(pushVal);
-    tasks.forEach((t) => {
-      pushVal(t?.details?.partName);
-      pushVal(t?.details?.assemblyName);
-      if (Array.isArray(t?.iirReport?.virParts)) {
-        t.iirReport.virParts.forEach((p) => pushVal(p?.partName));
-      }
-    });
-    virParts.forEach((p) => pushVal(p?.partName));
+    }
     return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
-  }, [dbMasterParts, tasks, virParts]);
+  }, [dbMasterParts]);
+
+  const virDeviceNameSuggestions = useMemo(() => {
+    const seen = new Map();
+    for (const raw of dbMasterDevices) {
+      const clean = String(raw || '').trim();
+      if (!clean) continue;
+      const lower = clean.toLowerCase();
+      if (!seen.has(lower)) seen.set(lower, clean);
+    }
+    return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
+  }, [dbMasterDevices]);
   const isNcrEligible = !isDeviceFir && !isVendorVir;
   const reportDocCode = isDeviceFir
     ? 'FIR'
@@ -1211,7 +1216,7 @@ export default function TaskIirPage({
       vendorName: String(masterDataDraft.vendorName || '').trim(),
       partName: String(masterDataDraft.partName || '').trim(),
       partNumber: String(masterDataDraft.partNumber || '').trim(),
-      grnNumber: String(masterDataDraft.grnNumber || '').trim(),
+      grnNumber: normalizeGrnNumber(masterDataDraft.grnNumber || ''),
       ...(task?.subCategory === 'Mechanical components Inward' ||
       masterDataDraft.drawingNumber ||
       masterDataDraft.revNumber
@@ -1230,6 +1235,15 @@ export default function TaskIirPage({
       ...(isDeviceFir ? { deviceCategory: masterDataDraft.deviceCategory || 'New' } : {}),
       ...(isVendorVir ? { lineContact: String(masterDataDraft.lineContact || '').trim() } : {}),
     };
+
+    if (payload.grnNumber && !isValidGrnNumber(payload.grnNumber)) {
+      reportAlert(
+        setMasterDataError,
+        'GRN Number must match format GRN- followed by 1 to 10 digits (e.g. GRN-000472).',
+        'Master Data'
+      );
+      return;
+    }
 
     if (payload.receivedQty !== '') {
       const q = Number(payload.receivedQty);
@@ -2797,6 +2811,23 @@ export default function TaskIirPage({
         setFormError,
         'Enter GRN Number before approving this IIR (mandatory when GRN is missing).',
         'GRN Required'
+      );
+      requestAnimationFrame(() => {
+        document.getElementById('iir-approver-grn')?.focus();
+      });
+      return;
+    }
+    const normalizedGrn = normalizeGrnNumber(cleanGrnNumber);
+    if (
+      action !== 'draft' &&
+      action !== 'return' &&
+      normalizedGrn &&
+      !isValidGrnNumber(normalizedGrn)
+    ) {
+      reportAlert(
+        setFormError,
+        'GRN Number must match format GRN- followed by 1 to 10 digits (e.g. GRN-000472).',
+        'Invalid GRN Number'
       );
       requestAnimationFrame(() => {
         document.getElementById('iir-approver-grn')?.focus();
@@ -4391,10 +4422,10 @@ export default function TaskIirPage({
                           ariaLabel={`Part Name for Part ${pIdx + 1}`}
                           disabled={!canEditInspection}
                           value={part.partName || ''}
-                          placeholder="Select or type part name"
+                          placeholder="Select part name"
                           options={virPartNameSuggestions}
-                          allowCustom
                           inlineSearch
+                          searchable
                           advanceOnEnter
                           onChange={(val) =>
                             updateVirPartField(part.partKey, 'partName', val)
@@ -4404,15 +4435,18 @@ export default function TaskIirPage({
 
                       <div className="iir-cell-field" style={{ flex: '1 1 200px' }}>
                         <label htmlFor={`vir-device-name-${pIdx}`}>Device Name *</label>
-                        <input
+                        <CustomSelect
                           id={`vir-device-name-${pIdx}`}
-                          type="text"
-                          autoComplete="off"
+                          ariaLabel={`Device Name for Part ${pIdx + 1}`}
                           disabled={!canEditInspection}
-                          placeholder="e.g. QF-Sensor Pro v3"
                           value={part.deviceName || ''}
-                          onChange={(e) =>
-                            updateVirPartField(part.partKey, 'deviceName', e.target.value)
+                          placeholder="Select device name"
+                          options={virDeviceNameSuggestions}
+                          inlineSearch
+                          searchable
+                          advanceOnEnter
+                          onChange={(val) =>
+                            updateVirPartField(part.partKey, 'deviceName', val)
                           }
                         />
                       </div>
@@ -6103,10 +6137,10 @@ export default function TaskIirPage({
                     type="text"
                     autoComplete="off"
                     disabled={!canWork || !canApproveThisIir || (hasInitialGrn && !isInReview)}
-                    placeholder="Enter GRN Number before approving IIR (e.g. GRN-2026-041)"
+                    placeholder="Enter GRN Number before approving IIR (e.g. GRN-000472)"
                     value={grnNumber}
                     onChange={(e) => {
-                      setGrnNumber(e.target.value);
+                      setGrnNumber(normalizeGrnNumber(e.target.value));
                       if (formError) setFormError('');
                     }}
                   />

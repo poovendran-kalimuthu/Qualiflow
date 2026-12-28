@@ -8,6 +8,7 @@ import {
   isOrderOrGrnRegisterTask,
 } from './utils/releaseLabelHelpers.js';
 import { subscribeToast } from './utils/toastBus.js';
+import { confirmAction } from './utils/confirmBus.js';
 import {
   GC_TIMES,
   STALE_TIMES,
@@ -960,6 +961,28 @@ export default function App() {
     }
   }
 
+  async function handleAcceptTask(taskItem) {
+    if (!taskItem?._id) return;
+    const confirmed = await confirmAction({
+      title: 'Accept Task',
+      message: `Accept task ${taskItem.taskCode || taskItem.title || ''}? Once accepted, this task will be assigned to you and unlocked for QC inspection.`,
+      confirmLabel: 'Accept Task',
+      tone: 'primary',
+    });
+    if (!confirmed) return;
+    return runMutation(
+      () => qmsApi.acceptTask(taskItem._id),
+      (res) => ({
+        title: 'Task accepted',
+        message: res?.data?.iirNumber
+          ? `Accepted ${taskItem.taskCode} · Assigned ${res.data.iirNumber}.`
+          : `Accepted ${taskItem.taskCode}. You can now complete the inspection.`,
+      }),
+      false,
+      'tasks'
+    );
+  }
+
   async function handleConfirmAction() {
     if (!confirmState) return;
     setConfirmBusy(true);
@@ -1576,14 +1599,7 @@ export default function App() {
                       true
                     )
                   }
-                  onAccept={(taskItem) =>
-                    runMutation(() => qmsApi.acceptTask(taskItem._id), (res) => ({
-                      title: 'Task accepted',
-                      message: res?.data?.iirNumber
-                        ? `Accepted ${taskItem.taskCode} · Assigned ${res.data.iirNumber}.`
-                        : `Accepted ${taskItem.taskCode}. You can now complete the IIR.`,
-                    }))
-                  }
+                  onAccept={handleAcceptTask}
                   onDelete={(id, code) => {
                     setConfirmState({
                       title: 'Delete Task',
@@ -1658,14 +1674,7 @@ export default function App() {
                   onBack={() =>
                     syncRouteState({ section: 'tasks', taskCategory: selectedTaskCategory })
                   }
-                  onAccept={(taskItem) =>
-                    runMutation(() => qmsApi.acceptTask(taskItem._id), (res) => ({
-                      title: 'Task accepted',
-                      message: res?.data?.iirNumber
-                        ? `Accepted ${taskItem.taskCode} · Assigned ${res.data.iirNumber}.`
-                        : `Accepted ${taskItem.taskCode}. You can now complete the IIR.`,
-                    }))
-                  }
+                  onAccept={handleAcceptTask}
                   onOpenNcrs={() => syncRouteState({ section: 'ncrs' })}
                   onSaveIir={(taskId, body) =>
                     runMutation(

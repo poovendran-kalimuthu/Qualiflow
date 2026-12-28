@@ -1,3 +1,14 @@
+export const GRN_NUMBER_REGEX = /^GRN-\d{1,10}$/;
+
+export function normalizeGrnNumber(value = '') {
+  return String(value || '').trim().toUpperCase();
+}
+
+export function isValidGrnNumber(value = '') {
+  const normalized = normalizeGrnNumber(value);
+  return GRN_NUMBER_REGEX.test(normalized);
+}
+
 /**
  * Determine whether a task/NCR uses Production Order, Work Order, or GRN closure semantics
  * and provide consistent display labels across Approvals, Timelines, and Registers.

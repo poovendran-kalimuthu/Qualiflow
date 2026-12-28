@@ -16,7 +16,7 @@ import {
   getTaskOverview,
   getTaskTimeline,
 } from '../utils/taskTimeline.js';
-import { getTaskReleaseMeta } from '../utils/releaseLabelHelpers.js';
+import { getTaskReleaseMeta, normalizeGrnNumber } from '../utils/releaseLabelHelpers.js';
 
 const TONE_PILL_CLASS = {
   todo: 'kb-count-todo',
@@ -249,11 +249,15 @@ export function TaskTimelineModal({
                 placeholder={
                   releaseMeta.isOrderBased
                     ? 'Enter Production Order / Work Order No (e.g. PO-2026-308)'
-                    : 'Enter GRN Number (e.g. GRN-2026-041)'
+                    : 'Enter GRN Number (e.g. GRN-000472)'
                 }
                 value={orderNumber}
                 disabled={busy}
-                onChange={(e) => onChangeOrderNumber?.(e.target.value)}
+                onChange={(e) =>
+                  onChangeOrderNumber?.(
+                    releaseMeta.isOrderBased ? e.target.value : normalizeGrnNumber(e.target.value)
+                  )
+                }
               />
             </div>
           )}

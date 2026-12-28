@@ -44,6 +44,7 @@ import { buildDraftKey, clearDraft, readDraft, writeDraft } from '../utils/draft
 import { reportAlert } from '../utils/toastBus.js';
 import { downloadIirPdfReport } from '../utils/iirPdfReport.js';
 import { getTaskOverview } from '../utils/taskTimeline.js';
+import { isValidGrnNumber, normalizeGrnNumber } from '../utils/releaseLabelHelpers.js';
 import { useSlidingTabIndicator } from '../utils/animations.js';
 import {
   canAssignerDeleteTask,
@@ -259,7 +260,7 @@ const INWARD_COMPONENT_FORM_CONFIG = {
       key: 'grnNumber',
       label: 'GRN (Optional)',
       type: 'text',
-      placeholder: 'e.g. GRN-2026-412',
+      placeholder: 'e.g. GRN-000472',
       required: false,
     },
     {
@@ -626,6 +627,7 @@ const SUGGESTION_FIELD_KEYS = new Set([
   'supplierName',
   'partName',
   'assemblyName',
+  'partNumber',
   'deviceModel',
   'deviceName',
 ]);
@@ -692,6 +694,17 @@ export default function TasksPanel({
   const [priorityFilter, setPriorityFilter] = useState('All');
   const [assigneeFilter, setAssigneeFilter] = useState('All');
   const [assignmentScope, setAssignmentScope] = useState('All');
+  const [dateFilter, setDateFilter] = useState('All');
+  const [customDate, setCustomDate] = useState('');
+  const [sortBy, setSortBy] = useState('recent');
+  const [lastAccessedById, setLastAccessedById] = useState(() => {
+    try {
+      const raw = localStorage.getItem('qms_task_last_accessed_v1');
+      return raw ? JSON.parse(raw) || {} : {};
+    } catch {
+      return {};
+    }
+  });
   const [viewMode, setViewMode] = useState('grid');
   const statusTabsRef = useRef(null);
   const [openCardMenuId, setOpenCardMenuId] = useState('');
@@ -767,6 +780,7 @@ export default function TasksPanel({
     vendors: [],
     parts: [],
     devices: [],
+    partNumbers: [],
   });
 
   useEffect(() => {
@@ -779,6 +793,7 @@ export default function TasksPanel({
           vendors: Array.isArray(res.data.vendors) ? res.data.vendors : [],
           parts: Array.isArray(res.data.parts) ? res.data.parts : [],
           devices: Array.isArray(res.data.devices) ? res.data.devices : [],
+          partNumbers: Array.isArray(res.data.partNumbers) ? res.data.partNumbers : [],
         });
       })
       .catch(() => {});
@@ -788,9 +803,9 @@ export default function TasksPanel({
   }, [items.length]);
 
   const fieldSuggestionsByKey = useMemo(() => {
-    const mergeUnique = (baseList = [], extraList = []) => {
+    const cleanSorted = (baseList = []) => {
       const seen = new Map();
-      for (const raw of [...baseList, ...extraList]) {
+      for (const raw of baseList) {
         const clean = String(raw || '').trim();
         if (!clean) continue;
         const lower = clean.toLowerCase();
@@ -799,42 +814,20 @@ export default function TasksPanel({
       return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
     };
 
-    const vendors = mergeUnique(
-      dbMasterRefs.vendors,
-      collectUniqueSuggestions(items, [
-        (t) => t.details?.vendorName,
-        (t) => t.details?.supplierName,
-      ])
-    );
-    const parts = mergeUnique(
-      dbMasterRefs.parts,
-      collectUniqueSuggestions(items, [
-        (t) => t.details?.partName,
-        (t) => t.details?.assemblyName,
-        (t) =>
-          Array.isArray(t.iirReport?.virParts) ? t.iirReport.virParts.map((p) => p?.partName) : [],
-      ])
-    );
-    const devices = mergeUnique(
-      dbMasterRefs.devices,
-      collectUniqueSuggestions(items, [
-        (t) => t.details?.deviceModel,
-        (t) => t.details?.deviceName,
-        (t) =>
-          Array.isArray(t.iirReport?.virParts)
-            ? t.iirReport.virParts.map((p) => p?.deviceName)
-            : [],
-      ])
-    );
+    const vendors = cleanSorted(dbMasterRefs.vendors);
+    const parts = cleanSorted(dbMasterRefs.parts);
+    const devices = cleanSorted(dbMasterRefs.devices);
+    const partNumbers = cleanSorted(dbMasterRefs.partNumbers);
     return {
       vendorName: vendors,
       supplierName: vendors,
       partName: parts,
       assemblyName: parts,
+      partNumber: partNumbers,
       deviceModel: devices,
       deviceName: devices,
     };
-  }, [items, dbMasterRefs]);
+  }, [dbMasterRefs]);
 
   const visibleItems = useMemo(
     () =>
@@ -902,6 +895,41 @@ export default function TasksPanel({
           if (!matchesAssignee) return false;
         }
       }
+      if (dateFilter !== 'All') {
+        const rawDate = task.createdAt || task.updatedAt;
+        const parsed = rawDate ? new Date(rawDate) : null;
+        if (!parsed || Number.isNaN(parsed.getTime())) return false;
+        const taskDay = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+        const now = new Date();
+        const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        if (dateFilter === 'Today' && taskDay.getTime() !== todayStart.getTime()) {
+          return false;
+        }
+        if (dateFilter === 'Yesterday') {
+          const yest = new Date(todayStart);
+          yest.setDate(yest.getDate() - 1);
+          if (taskDay.getTime() !== yest.getTime()) return false;
+        }
+        if (dateFilter === 'Last 7 Days') {
+          const sevenAgo = new Date(todayStart);
+          sevenAgo.setDate(sevenAgo.getDate() - 6);
+          if (taskDay.getTime() < sevenAgo.getTime()) return false;
+        }
+        if (dateFilter === 'This Month') {
+          if (
+            parsed.getFullYear() !== now.getFullYear() ||
+            parsed.getMonth() !== now.getMonth()
+          ) {
+            return false;
+          }
+        }
+        if (dateFilter === 'Custom' && customDate) {
+          const yyyy = parsed.getFullYear();
+          const mm = String(parsed.getMonth() + 1).padStart(2, '0');
+          const dd = String(parsed.getDate()).padStart(2, '0');
+          if (`${yyyy}-${mm}-${dd}` !== customDate) return false;
+        }
+      }
       if (!term) return true;
       const detailSummary = formatDetailsSummary(task).toLowerCase();
       const catLabel = getCategoryDisplayLabel(task.category).toLowerCase();
@@ -921,7 +949,18 @@ export default function TasksPanel({
         detailSummary.includes(term)
       );
     });
-  }, [visibleItems, search, categoryFilter, priorityFilter, assigneeFilter]);
+  }, [
+    visibleItems,
+    search,
+    categoryFilter,
+    priorityFilter,
+    assigneeFilter,
+    assignmentScope,
+    isQcInspectorOnly,
+    currentUser,
+    dateFilter,
+    customDate,
+  ]);
 
   const statusCounts = useMemo(() => {
     const counts = { All: baseFiltered.length, 'To Do': 0, 'In Progress': 0, Review: 0, Complete: 0 };
@@ -935,28 +974,48 @@ export default function TasksPanel({
   const filtered = useMemo(() => {
     const statusOrder = { 'In Progress': 0, 'To Do': 1, Review: 2, Complete: 3 };
     const priorityOrder = { High: 0, Medium: 1, Low: 2 };
+    const getAccessOrCreateMs = (t) =>
+      Math.max(
+        Number(lastAccessedById[t._id] || 0),
+        new Date(t.updatedAt || 0).getTime() || 0,
+        new Date(t.createdAt || 0).getTime() || 0
+      );
     const list =
       statusFilter === 'All'
         ? baseFiltered
         : baseFiltered.filter((task) => (task.status || 'To Do') === statusFilter);
     return [...list].sort((a, b) => {
-      if (isQcInspectorOnly) {
-        const aMine = isTaskAssignee(a, currentUser) ? 0 : 1;
-        const bMine = isTaskAssignee(b, currentUser) ? 0 : 1;
-        if (aMine !== bMine) return aMine - bMine;
+      if (sortBy === 'recent') {
+        const diff = getAccessOrCreateMs(b) - getAccessOrCreateMs(a);
+        if (diff !== 0) return diff;
+      } else if (sortBy === 'newest') {
+        const diff = (new Date(b.createdAt || 0).getTime() || 0) - (new Date(a.createdAt || 0).getTime() || 0);
+        if (diff !== 0) return diff;
+      } else if (sortBy === 'oldest') {
+        const diff = (new Date(a.createdAt || 0).getTime() || 0) - (new Date(b.createdAt || 0).getTime() || 0);
+        if (diff !== 0) return diff;
+      } else if (sortBy === 'updated') {
+        const diff = (new Date(b.updatedAt || 0).getTime() || 0) - (new Date(a.updatedAt || 0).getTime() || 0);
+        if (diff !== 0) return diff;
+      } else if (sortBy === 'priority') {
+        const pDiff = (priorityOrder[a.priority || 'Medium'] ?? 9) - (priorityOrder[b.priority || 'Medium'] ?? 9);
+        if (pDiff !== 0) return pDiff;
+      } else if (sortBy === 'status') {
+        const sDiff = (statusOrder[a.status || 'To Do'] ?? 9) - (statusOrder[b.status || 'To Do'] ?? 9);
+        if (sDiff !== 0) return sDiff;
+      } else if (sortBy === 'code') {
+        const cDiff = String(a.taskCode || '').localeCompare(String(b.taskCode || ''));
+        if (cDiff !== 0) return cDiff;
       }
-      const sDiff = (statusOrder[a.status || 'To Do'] ?? 9) - (statusOrder[b.status || 'To Do'] ?? 9);
-      if (sDiff !== 0) return sDiff;
-      const pDiff = (priorityOrder[a.priority || 'Medium'] ?? 9) - (priorityOrder[b.priority || 'Medium'] ?? 9);
-      if (pDiff !== 0) return pDiff;
-      return new Date(b.createdAt || 0) - new Date(a.createdAt || 0);
+      return getAccessOrCreateMs(b) - getAccessOrCreateMs(a);
     });
-  }, [baseFiltered, statusFilter, isQcInspectorOnly, currentUser]);
+  }, [baseFiltered, statusFilter, sortBy, lastAccessedById]);
 
   const hasActiveFilters =
     statusFilter !== 'All' ||
     categoryFilter !== 'All' ||
     priorityFilter !== 'All' ||
+    dateFilter !== 'All' ||
     (isQcInspectorOnly && assignmentScope !== 'All') ||
     (assigneeFilter !== 'All' && assigneeFilter !== 'All Assignees') ||
     search.trim().length > 0;
@@ -966,8 +1025,34 @@ export default function TasksPanel({
     setStatusFilter('All');
     setCategoryFilter('All');
     setPriorityFilter('All');
+    setDateFilter('All');
+    setCustomDate('');
     setAssignmentScope('All');
     setAssigneeFilter('All');
+  }
+
+  function markTaskAccessed(taskId) {
+    if (!taskId) return;
+    const now = Date.now();
+    setLastAccessedById((prev) => {
+      const next = { ...prev, [taskId]: now };
+      try {
+        localStorage.setItem('qms_task_last_accessed_v1', JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  }
+
+  function handleOpenTaskIir(task) {
+    if (task?._id) markTaskAccessed(task._id);
+    onOpenIir?.(task);
+  }
+
+  function handleOpenTaskTimeline(task) {
+    if (task?._id) markTaskAccessed(task._id);
+    setTimelineTaskId(task?._id || '');
   }
 
   const statusTabIndicator = useSlidingTabIndicator(statusTabsRef, statusFilter);
@@ -1018,6 +1103,7 @@ export default function TasksPanel({
   }
 
   function openEditModal(task) {
+    if (task?._id) markTaskAccessed(task._id);
     const resolvedCategory = task.category || 'Inward Inspection';
     const resolvedSub = task.subCategory || getDefaultSubCategory(resolvedCategory);
     const matchedUser = users.find(
@@ -1274,6 +1360,14 @@ export default function TasksPanel({
         reportAlert(
           setModalError,
           `${field.label} is required for ${form.subCategory}.`,
+          'Task Validation'
+        );
+        return;
+      }
+      if (field.key === 'grnNumber' && rawValue && !isValidGrnNumber(rawValue)) {
+        reportAlert(
+          setModalError,
+          'GRN Number must match format GRN- followed by 1 to 10 digits (e.g. GRN-000472).',
           'Task Validation'
         );
         return;
@@ -1546,7 +1640,7 @@ export default function TasksPanel({
                       className="kb-menu-action-item"
                       onClick={() => {
                         setOpenCardMenuId('');
-                        onOpenIir?.(task);
+                        handleOpenTaskIir(task);
                       }}
                     >
                       <ClipboardCheck size={13} strokeWidth={1.75} aria-hidden="true" />
@@ -1595,7 +1689,7 @@ export default function TasksPanel({
                     className="kb-menu-action-item"
                     onClick={() => {
                       setOpenCardMenuId('');
-                      setTimelineTaskId(task._id);
+                      handleOpenTaskTimeline(task);
                     }}
                   >
                     <Clock size={13} strokeWidth={1.75} aria-hidden="true" />
@@ -1776,7 +1870,7 @@ export default function TasksPanel({
             <button
               type="button"
               className="kb-advance-btn"
-              onClick={() => setTimelineTaskId(task._id)}
+              onClick={() => handleOpenTaskTimeline(task)}
               title="View current status overview and activity timeline"
             >
               <Clock size={12} strokeWidth={1.85} aria-hidden="true" />
@@ -1787,7 +1881,7 @@ export default function TasksPanel({
               <button
                 type="button"
                 className="kb-advance-btn is-view-iir"
-                onClick={() => onOpenIir?.(task)}
+                onClick={() => handleOpenTaskIir(task)}
                 title={`View completed Inspection Report (${
                   task.category === 'Device Inspection'
                     ? 'FIR'
@@ -1826,7 +1920,7 @@ export default function TasksPanel({
               <button
                 type="button"
                 className="kb-advance-btn"
-                onClick={() => onOpenIir?.(task)}
+                onClick={() => handleOpenTaskIir(task)}
                 title={
                   task.status === 'Review'
                     ? `Open Approver Review for ${
@@ -1868,7 +1962,7 @@ export default function TasksPanel({
               <button
                 type="button"
                 className="kb-locked-pill is-pending kb-review-view-btn"
-                onClick={() => onOpenIir?.(task)}
+                onClick={() => handleOpenTaskIir(task)}
                 title={`Submitted for ${
                   (task.assignedByRole === 'QC Inspector'
                     ? task.taskApprovedByName || task.taskApprovedBy
@@ -2145,6 +2239,68 @@ export default function TasksPanel({
                 </div>
               )
             )}
+
+            <div className="tm-filter-select-item">
+              <CustomSelect
+                ariaLabel="Filter by date"
+                value={dateFilter}
+                options={[
+                  { value: 'All', label: 'All Dates' },
+                  { value: 'Today', label: 'Today' },
+                  { value: 'Yesterday', label: 'Yesterday' },
+                  { value: 'Last 7 Days', label: 'Last 7 Days' },
+                  { value: 'This Month', label: 'This Month' },
+                  { value: 'Custom', label: 'Custom Date' },
+                ]}
+                onChange={(val) => {
+                  const nextVal = val || 'All';
+                  setDateFilter(nextVal);
+                  if (nextVal === 'Custom' && !customDate) {
+                    const now = new Date();
+                    const yyyy = now.getFullYear();
+                    const mm = String(now.getMonth() + 1).padStart(2, '0');
+                    const dd = String(now.getDate()).padStart(2, '0');
+                    setCustomDate(`${yyyy}-${mm}-${dd}`);
+                  }
+                }}
+              />
+            </div>
+
+            {dateFilter === 'Custom' && (
+              <div className="tm-filter-select-item" style={{ minWidth: 150 }}>
+                <input
+                  type="date"
+                  aria-label="Custom task date"
+                  value={customDate}
+                  onChange={(e) => setCustomDate(e.target.value)}
+                  style={{
+                    height: 36,
+                    padding: '0 10px',
+                    borderRadius: 8,
+                    border: '1px solid #cbd5e1',
+                    fontSize: '0.82rem',
+                    background: '#ffffff',
+                  }}
+                />
+              </div>
+            )}
+
+            <div className="tm-filter-select-item">
+              <CustomSelect
+                ariaLabel="Sort tasks by"
+                value={sortBy}
+                options={[
+                  { value: 'recent', label: 'Sort: Last Accessed / Created' },
+                  { value: 'newest', label: 'Sort: Newest Created' },
+                  { value: 'oldest', label: 'Sort: Oldest Created' },
+                  { value: 'updated', label: 'Sort: Recently Updated' },
+                  { value: 'priority', label: 'Sort: Priority (High → Low)' },
+                  { value: 'status', label: 'Sort: Workflow Stage' },
+                  { value: 'code', label: 'Sort: Task Code (A → Z)' },
+                ]}
+                onChange={(val) => setSortBy(val || 'recent')}
+              />
+            </div>
 
             {hasActiveFilters && (
               <button
@@ -2559,7 +2715,6 @@ export default function TasksPanel({
                         placeholder={field.placeholder}
                         value={form.details?.[field.key] ?? ''}
                         options={fieldSuggestionsByKey[field.key] || []}
-                        allowCustom
                         inlineSearch
                         searchable
                         advanceOnEnter
@@ -2574,7 +2729,12 @@ export default function TasksPanel({
                         autoComplete="off"
                         placeholder={field.placeholder}
                         value={form.details?.[field.key] ?? ''}
-                        onChange={(e) => updateDetailField(field.key, e.target.value)}
+                        onChange={(e) =>
+                          updateDetailField(
+                            field.key,
+                            field.key === 'grnNumber' ? normalizeGrnNumber(e.target.value) : e.target.value
+                          )
+                        }
                         required={field.required}
                       />
                     )}

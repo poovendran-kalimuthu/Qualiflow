@@ -33,7 +33,12 @@ import {
   validateConditionalQty,
 } from '../utils/capaHelpers.js';
 import { canApproveSubmittedIir, isTaskAssigner } from '../utils/taskAccess.js';
-import { getApprovalsReleaseTabMeta, getTaskReleaseMeta } from '../utils/releaseLabelHelpers.js';
+import {
+  getApprovalsReleaseTabMeta,
+  getTaskReleaseMeta,
+  isValidGrnNumber,
+  normalizeGrnNumber,
+} from '../utils/releaseLabelHelpers.js';
 import { useSlidingTabIndicator } from '../utils/animations.js';
 import { notifyError } from '../utils/toastBus.js';
 
@@ -519,6 +524,49 @@ export default function ApprovalsPanel({
 
   async function handleTaskDecision(task, decision) {
     if (!task || busyTaskId) return;
+    const meta = getTaskReleaseMeta(task);
+    const enteredOrderNo =
+      decision === 'close_grn'
+        ? (meta.isOrderBased
+            ? String(releaseOrderNoById[task._id] ?? meta.refNumber ?? '').trim()
+            : normalizeGrnNumber(releaseOrderNoById[task._id] ?? meta.refNumber ?? ''))
+        : '';
+
+    if (decision === 'close_grn') {
+      if (meta.isOrderBased && !enteredOrderNo) {
+        notifyError(
+          'Enter Production Order / Work Order No before closing this FIR / Order.',
+          'Order Number Required'
+        );
+        requestAnimationFrame(() => {
+          document.getElementById('verify-modal-order-ref')?.focus();
+        });
+        return;
+      }
+      if (!meta.isOrderBased) {
+        if (!enteredOrderNo) {
+          notifyError(
+            'Enter GRN Number before approving and closing this GRN.',
+            'GRN Number Required'
+          );
+          requestAnimationFrame(() => {
+            document.getElementById('verify-modal-order-ref')?.focus();
+          });
+          return;
+        }
+        if (!meta.refNumber && !isValidGrnNumber(enteredOrderNo)) {
+          notifyError(
+            'GRN Number must match format GRN- followed by 1 to 10 digits (e.g. GRN-000472).',
+            'Invalid GRN Number'
+          );
+          requestAnimationFrame(() => {
+            document.getElementById('verify-modal-order-ref')?.focus();
+          });
+          return;
+        }
+      }
+    }
+
     const confirmed = await confirmAction({
       title:
         decision === 'approve'
@@ -551,20 +599,6 @@ export default function ApprovalsPanel({
       if (decision === 'approve') {
         await onApproveTask?.(task, notes);
       } else if (decision === 'close_grn') {
-        const meta = getTaskReleaseMeta(task);
-        const enteredOrderNo = String(
-          releaseOrderNoById[task._id] ?? meta.refNumber ?? ''
-        ).trim();
-        if (meta.isOrderBased && !enteredOrderNo) {
-          notifyError(
-            'Enter Production Order / Work Order No before closing this FIR / Order.',
-            'Order Number Required'
-          );
-          requestAnimationFrame(() => {
-            document.getElementById('verify-modal-order-ref')?.focus();
-          });
-          return;
-        }
         await onReleaseGrn?.(task, notes, enteredOrderNo);
       } else {
         await onReturnTask?.(task, notes);
