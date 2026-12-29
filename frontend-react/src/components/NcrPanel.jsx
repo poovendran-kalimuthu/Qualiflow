@@ -1,6 +1,11 @@
-import { useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Search } from 'lucide-react';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
+import {
+  REGISTER_PAGE_SIZE,
+  RegisterPagination,
+  useRealtimeRegisterSync,
+} from './RegisterPagination.jsx';
 import { downloadDrnPdfReport, downloadNcrPdfReport } from '../utils/iirPdfReport.js';
 import { QualityRecordCard } from './QualityRecordCard.jsx';
 import { notifyError } from '../utils/toastBus.js';
@@ -29,6 +34,8 @@ export default function NcrPanel({
   items = [],
   currentUser,
   loading = false,
+  syncing = false,
+  onSync,
   onReviewNcr,
   onOpenLinkedIir,
   onOpenDrns,
@@ -36,6 +43,8 @@ export default function NcrPanel({
 }) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
+  const [currentPage, setCurrentPage] = useState(1);
+  const { isSyncing, triggerSync } = useRealtimeRegisterSync(onSync);
   const [openMenuId, setOpenMenuId] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [capaDrafts, setCapaDrafts] = useState({});
@@ -90,6 +99,17 @@ export default function NcrPanel({
   const reviewPendingCount = items.filter((item) =>
     ['Review', 'Pending Approval'].includes(item.status)
   ).length;
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [statusFilter, search]);
+
+  const paginatedItems = useMemo(() => {
+    const totalPages = Math.max(1, Math.ceil(filtered.length / REGISTER_PAGE_SIZE));
+    const safePage = Math.min(currentPage, totalPages);
+    const start = (safePage - 1) * REGISTER_PAGE_SIZE;
+    return filtered.slice(start, start + REGISTER_PAGE_SIZE);
+  }, [filtered, currentPage]);
 
   function updateCapaField(ncr, rowIdx, field, value) {
     if (!ncr) return;
@@ -168,66 +188,77 @@ export default function NcrPanel({
   }
 
   return (
-    <section className="panel" aria-label="NCR Register">
-      <div className="panel-header ncr-header-bar">
-        <div>
-          <div className="iir-band-title">
-            <h2>Non-Conformance Reports (NCR)</h2>
-            <span className="iir-count-tag">{items.length}</span>
-            {reviewPendingCount > 0 && (
-              <span className="iir-balance-pill is-warn">
-                {reviewPendingCount} pending QC Manager review
-              </span>
-            )}
-          </div>
-          <p className="panel-subtitle">
-            QC Engineers add CAPA and submit completed NCRs for approval. QC Managers approve NCR
-            dispositions, release IIR/DRN, or close GRNs.
-          </p>
-        </div>
-
-        <div className="kb-header-right">
-          {loading && <SyncStatusBadge label="Syncing NCRs..." />}
-
-          <div className="kb-search-box">
-            <span className="kb-search-icon" aria-hidden="true">
-              <Search size={15} strokeWidth={1.75} />
+    <section className="kb-shell" aria-label="NCR Register">
+      <div className="tm-sticky-header">
+        <div className="kb-header-bar">
+          <div className="kb-brand-title">
+            <span className="kb-brand-square" aria-hidden="true">
+              <AlertTriangle size={18} strokeWidth={2} color="#ffffff" />
             </span>
-            <input
-              type="search"
-              autoComplete="off"
-              aria-label="Search NCRs"
-              placeholder="Search NCR, DRN, IIR, CAPA..."
-              value={search}
-              disabled={loading}
-              onChange={(e) => setSearch(e.target.value)}
-            />
+            <div className="tm-header-copy">
+              <div className="tm-header-title-row">
+                <h1>Non-Conformance Reports (NCR)</h1>
+                <span className="tm-header-count-pill">{items.length}</span>
+                {reviewPendingCount > 0 && (
+                  <span className="iir-balance-pill is-warn">
+                    {reviewPendingCount} pending QC Manager review
+                  </span>
+                )}
+                {(loading || syncing || isSyncing) && (
+                  <SyncStatusBadge label="Syncing..." />
+                )}
+              </div>
+              <p className="tm-header-subtitle">
+                QC Engineers add CAPA and submit completed NCRs for approval. QC Managers approve
+                NCR dispositions, release IIR/DRN, or close GRNs.
+              </p>
+            </div>
           </div>
+
+          <div className="kb-header-right">
+            <div className="kb-search-box">
+              <span className="kb-search-icon" aria-hidden="true">
+                <Search size={15} strokeWidth={1.75} />
+              </span>
+              <input
+                type="search"
+                autoComplete="off"
+                aria-label="Search NCRs"
+                placeholder="Search NCR, DRN, IIR, CAPA..."
+                value={search}
+                disabled={loading}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="ncr-filter-row" role="tablist" aria-label="Filter NCRs by status" style={{ marginBottom: 0 }}>
+          {NCR_STATUS_FILTERS.map((st) => {
+            const active = statusFilter === st;
+            const count =
+              st === 'All' ? items.length : items.filter((item) => item.status === st).length;
+            return (
+              <button
+                key={st}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`ncr-filter-tab ${active ? 'is-active' : ''}`}
+                onClick={() => {
+                  setStatusFilter(st);
+                  triggerSync();
+                }}
+              >
+                <span>{st}</span>
+                <span className="ncr-filter-count">{count}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      <div className="ncr-filter-row" role="tablist" aria-label="Filter NCRs by status">
-        {NCR_STATUS_FILTERS.map((st) => {
-          const active = statusFilter === st;
-          const count =
-            st === 'All' ? items.length : items.filter((item) => item.status === st).length;
-          return (
-            <button
-              key={st}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              className={`ncr-filter-tab ${active ? 'is-active' : ''}`}
-              onClick={() => setStatusFilter(st)}
-            >
-              <span>{st}</span>
-              <span className="ncr-filter-count">{count}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {loading ? (
+      {loading || isSyncing ? (
         <TasksSkeletonGrid count={6} label="Loading NCRs" />
       ) : filtered.length === 0 ? (
         <div className="empty-state">
@@ -239,7 +270,7 @@ export default function NcrPanel({
         </div>
       ) : (
         <div className="kb-cards-grid section-transition">
-          {filtered.map((ncr) => (
+          {paginatedItems.map((ncr) => (
             <QualityRecordCard
               key={ncr._id}
               mode="ncr"
@@ -259,6 +290,17 @@ export default function NcrPanel({
         </div>
       )}
 
+      {!loading && !isSyncing && (
+        <RegisterPagination
+          totalItems={filtered.length}
+          currentPage={currentPage}
+          itemLabel="NCRs"
+          onPageChange={(page) => {
+            setCurrentPage(page);
+            triggerSync();
+          }}
+        />
+      )}
     </section>
   );
 }

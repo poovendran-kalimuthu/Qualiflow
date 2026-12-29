@@ -138,6 +138,8 @@ export default function CustomSelect({
   dataOptional = false,
   disabled = false,
   triggerClassName = '',
+  menuClassName = '',
+  triggerPrefix = '',
   defaultOpen = false,
   onChange,
   onClose,
@@ -573,7 +575,11 @@ export default function CustomSelect({
           }}
         >
           <span className={`custom-select-value ${displayLabel ? '' : 'is-placeholder'}`}>
-            {displayLabel || placeholder}
+            {displayLabel
+              ? triggerPrefix
+                ? `${triggerPrefix} ${displayLabel}`
+                : displayLabel
+              : placeholder}
           </span>
           <ChevronDown
             size={15}
@@ -589,7 +595,7 @@ export default function CustomSelect({
         createPortal(
           <div
             ref={menuRef}
-            className="custom-select-menu"
+            className={`custom-select-menu ${menuClassName}`.trim()}
             style={menuStyle}
             onMouseDown={(e) => {
               if ((isInline || multiple) && !e.target.closest('.custom-select-search-input')) {

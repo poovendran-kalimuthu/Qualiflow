@@ -1,28 +1,71 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Building2,
   Check,
+  Cpu,
   Database,
+  FileDown,
+  Package,
   Pencil,
   Plus,
   RotateCcw,
   Save,
   Search,
+  Settings2,
+  SlidersHorizontal,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { qmsApi } from '../api/client.js';
 import { confirmAction } from '../utils/confirmBus.js';
-import { notifyToast, reportAlert } from '../utils/toastBus.js';
+import { notifyToast } from '../utils/toastBus.js';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
 
 const MASTER_TABS = [
-  { id: 'vendor', label: 'Vendor Names', placeholder: 'e.g. Sri Kalaivani Industries' },
-  { id: 'part', label: 'Part Names', placeholder: 'e.g. IGLR3 Gear Shield' },
-  { id: 'device', label: 'Device / Model Names', placeholder: 'e.g. IBS R9 Plus' },
-  { id: 'partNumber', label: 'Part Numbers', placeholder: 'e.g. RM-000087' },
-  { id: 'parameter', label: 'Parameters', placeholder: 'e.g. Outer Diameter / Visual Check' },
-  { id: 'rejectionReason', label: 'Rejection Reasons', placeholder: 'e.g. Damaged in Transit / Packaging' },
-  { id: 'format', label: 'Formatting Variables', placeholder: '' },
+  {
+    id: 'vendor',
+    label: 'Vendor Names',
+    singular: 'Vendor Name',
+    placeholder: 'e.g. Sri Kalaivani Industries',
+    icon: Building2,
+  },
+  {
+    id: 'part',
+    label: 'Parts (Name & No.)',
+    singular: 'Part',
+    placeholder: 'e.g. IGLR3 Gear Shield',
+    icon: Package,
+  },
+  {
+    id: 'device',
+    label: 'Device / Model Names',
+    singular: 'Device / Model Name',
+    placeholder: 'e.g. IBS R9 Plus',
+    icon: Cpu,
+  },
+  {
+    id: 'parameter',
+    label: 'Parameters',
+    singular: 'Parameter',
+    placeholder: 'e.g. Outer Diameter / Visual Check',
+    icon: SlidersHorizontal,
+  },
+  {
+    id: 'rejectionReason',
+    label: 'Rejection Reasons',
+    singular: 'Rejection Reason',
+    placeholder: 'e.g. Damaged in Transit / Packaging',
+    icon: AlertTriangle,
+  },
+  {
+    id: 'format',
+    label: 'Formatting Variables',
+    singular: 'Formatting Variables',
+    placeholder: '',
+    icon: Settings2,
+  },
 ];
 
 const DEFAULT_FORMAT_VARS = {
@@ -42,11 +85,14 @@ export default function MastersPanel({ currentUser }) {
   const [items, setItems] = useState([]);
   const [formatVars, setFormatVars] = useState(DEFAULT_FORMAT_VARS);
   const [search, setSearch] = useState('');
+  const [partFilter, setPartFilter] = useState('all'); // 'all' | 'mapped' | 'missing'
   const [newValue, setNewValue] = useState('');
+  const [newLinkedValue, setNewLinkedValue] = useState('');
   const [editingId, setEditingId] = useState('');
   const [editingValue, setEditingValue] = useState('');
+  const [editingLinkedValue, setEditingLinkedValue] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const excelInputRef = useRef(null);
 
   const canManageMasters = Boolean(
     ['Administration', 'QC Manager', 'QC Engineer', 'QC Engineer Vendor Line'].includes(
@@ -54,22 +100,32 @@ export default function MastersPanel({ currentUser }) {
     ) || currentUser?.permissions?.tasks?.create
   );
 
-  const loadMasters = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const res = await qmsApi.listMasterReferences();
-      const data = res?.data || {};
-      setItems(Array.isArray(data.items) ? data.items : []);
-      if (data.formatVars) {
-        setFormatVars({ ...DEFAULT_FORMAT_VARS, ...data.formatVars });
-      }
-    } catch (err) {
-      reportAlert(setError, err.message || 'Failed to load masters.', 'Masters');
-    } finally {
-      setLoading(false);
-    }
+  const showErrorToast = useCallback((message, title = 'Masters') => {
+    notifyToast({
+      type: 'error',
+      title,
+      message: message || 'Something went wrong.',
+    });
   }, []);
+
+  const loadMasters = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!silent) setLoading(true);
+      try {
+        const res = await qmsApi.listMasterReferences();
+        const data = res?.data || {};
+        setItems(Array.isArray(data.items) ? data.items : []);
+        if (data.formatVars) {
+          setFormatVars({ ...DEFAULT_FORMAT_VARS, ...data.formatVars });
+        }
+      } catch (err) {
+        showErrorToast(err.message || 'Failed to load masters.');
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [showErrorToast]
+  );
 
   useEffect(() => {
     loadMasters();
@@ -88,13 +144,39 @@ export default function MastersPanel({ currentUser }) {
     return counts;
   }, [items]);
 
+  const partMappingStats = useMemo(() => {
+    let mapped = 0;
+    let missing = 0;
+    for (const row of items) {
+      if (row.type !== 'part') continue;
+      if (String(row.linkedValue || '').trim()) {
+        mapped += 1;
+      } else {
+        missing += 1;
+      }
+    }
+    return { total: mapped + missing, mapped, missing };
+  }, [items]);
+
   const filteredItems = useMemo(() => {
     const term = search.trim().toLowerCase();
     return items
       .filter((row) => row.type === activeTab)
-      .filter((row) => !term || String(row.value || '').toLowerCase().includes(term))
+      .filter((row) => {
+        if (activeTab !== 'part') return true;
+        const hasPartNo = Boolean(String(row.linkedValue || '').trim());
+        if (partFilter === 'mapped') return hasPartNo;
+        if (partFilter === 'missing') return !hasPartNo;
+        return true;
+      })
+      .filter(
+        (row) =>
+          !term ||
+          String(row.value || '').toLowerCase().includes(term) ||
+          String(row.linkedValue || '').toLowerCase().includes(term)
+      )
       .sort((a, b) => String(a.value || '').localeCompare(String(b.value || '')));
-  }, [items, activeTab, search]);
+  }, [items, activeTab, partFilter, search]);
 
   const activeTabMeta = MASTER_TABS.find((t) => t.id === activeTab) || MASTER_TABS[0];
 
@@ -102,25 +184,36 @@ export default function MastersPanel({ currentUser }) {
     e.preventDefault();
     if (!canManageMasters || busy) return;
     const clean = newValue.trim();
+    const cleanLinked = activeTab === 'part' ? newLinkedValue.trim() : '';
     if (!clean) {
-      reportAlert(setError, `Enter a ${activeTabMeta.label.replace(/s$/, '')} value.`, 'Masters');
+      showErrorToast(`Enter a ${activeTabMeta.singular} value.`);
       return;
     }
-    setError('');
+    if (activeTab === 'part' && !cleanLinked) {
+      showErrorToast('Part No is required when adding a Part.');
+      return;
+    }
     setBusy(true);
     try {
-      const res = await qmsApi.createMasterReference({ type: activeTab, value: clean });
+      const res = await qmsApi.createMasterReference({
+        type: activeTab,
+        value: clean,
+        ...(activeTab === 'part' ? { linkedValue: cleanLinked } : {}),
+      });
       if (res?.data) {
-        setItems((prev) => [...prev, res.data]);
+        await loadMasters({ silent: true });
       }
       setNewValue('');
+      setNewLinkedValue('');
       notifyToast({
         type: 'success',
         title: 'Master Entry Added',
-        message: `Added "${clean}" to ${activeTabMeta.label}.`,
+        message: cleanLinked
+          ? `Added "${clean}" (${cleanLinked}) to ${activeTabMeta.label}.`
+          : `Added "${clean}" to ${activeTabMeta.label}.`,
       });
     } catch (err) {
-      reportAlert(setError, err.message || 'Failed to add master entry.', 'Masters');
+      showErrorToast(err.message || 'Failed to add master entry.');
     } finally {
       setBusy(false);
     }
@@ -129,26 +222,34 @@ export default function MastersPanel({ currentUser }) {
   async function handleSaveEdit(row) {
     if (!canManageMasters || busy) return;
     const clean = editingValue.trim();
+    const cleanLinked = row.type === 'part' ? editingLinkedValue.trim() : undefined;
     if (!clean) {
-      reportAlert(setError, 'Value cannot be empty.', 'Masters');
+      showErrorToast('Value cannot be empty.');
       return;
     }
-    setError('');
+    if (row.type === 'part' && !cleanLinked) {
+      showErrorToast('Part No is required for a Part entry.');
+      return;
+    }
     setBusy(true);
     try {
-      const res = await qmsApi.updateMasterReference(row._id, { value: clean });
+      const res = await qmsApi.updateMasterReference(row._id, {
+        value: clean,
+        ...(row.type === 'part' ? { linkedValue: cleanLinked } : {}),
+      });
       if (res?.data) {
-        setItems((prev) => prev.map((item) => (item._id === row._id ? res.data : item)));
+        await loadMasters({ silent: true });
       }
       setEditingId('');
       setEditingValue('');
+      setEditingLinkedValue('');
       notifyToast({
         type: 'success',
         title: 'Master Entry Updated',
-        message: `Updated entry to "${clean}".`,
+        message: cleanLinked ? `Updated "${clean}" (${cleanLinked}).` : `Updated entry to "${clean}".`,
       });
     } catch (err) {
-      reportAlert(setError, err.message || 'Failed to update master entry.', 'Masters');
+      showErrorToast(err.message || 'Failed to update master entry.');
     } finally {
       setBusy(false);
     }
@@ -163,7 +264,6 @@ export default function MastersPanel({ currentUser }) {
       tone: 'danger',
     });
     if (!confirmed) return;
-    setError('');
     setBusy(true);
     try {
       await qmsApi.deleteMasterReference(row._id);
@@ -174,10 +274,62 @@ export default function MastersPanel({ currentUser }) {
         message: `Removed "${row.value}" from ${activeTabMeta.label}.`,
       });
     } catch (err) {
-      reportAlert(setError, err.message || 'Failed to delete master entry.', 'Masters');
+      showErrorToast(err.message || 'Failed to delete master entry.');
     } finally {
       setBusy(false);
     }
+  }
+
+  async function handleImportExcelFile(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !canManageMasters || busy) return;
+    setBusy(true);
+    try {
+      const fileBase64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read selected file.'));
+        reader.readAsDataURL(file);
+      });
+      const res = await qmsApi.importMasterReferencesExcel({
+        type: activeTab,
+        fileBase64,
+        fileName: file.name,
+      });
+      const stats = res?.data || {};
+      await loadMasters({ silent: true });
+      notifyToast({
+        type: 'success',
+        title: 'Excel Import Complete',
+        message: `Imported ${stats.imported || 0}, updated ${stats.updated || 0}, skipped ${stats.skipped || 0}.`,
+      });
+    } catch (err) {
+      showErrorToast(err.message || 'Failed to import Excel file.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleDownloadSampleTemplate() {
+    const csvContent =
+      activeTab === 'part'
+        ? 'Part Name,Part No\nIGLR3 Gear Shield,RM-000087\nLatch Well IGTLR2,RM-000104\n'
+        : `${activeTabMeta.singular}\nSample Entry 1\nSample Entry 2\n`;
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `masters-${activeTab}-template.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    notifyToast({
+      type: 'info',
+      title: 'Template Downloaded',
+      message: `Downloaded sample CSV template for ${activeTabMeta.label}.`,
+    });
   }
 
   async function handleSaveFormatVars(e) {
@@ -190,7 +342,6 @@ export default function MastersPanel({ currentUser }) {
       tone: 'primary',
     });
     if (!confirmed) return;
-    setError('');
     setBusy(true);
     try {
       const res = await qmsApi.updateMasterFormatVars(formatVars);
@@ -203,7 +354,7 @@ export default function MastersPanel({ currentUser }) {
         message: 'Updated QMS formatting variables in database.',
       });
     } catch (err) {
-      reportAlert(setError, err.message || 'Failed to save formatting variables.', 'Masters');
+      showErrorToast(err.message || 'Failed to save formatting variables.');
     } finally {
       setBusy(false);
     }
@@ -219,88 +370,143 @@ export default function MastersPanel({ currentUser }) {
     });
     if (!confirmed) return;
     setFormatVars(DEFAULT_FORMAT_VARS);
+    notifyToast({
+      type: 'info',
+      title: 'Defaults Restored',
+      message: 'Click "Save Formatting Variables" to apply defaults.',
+    });
   }
 
+  const totalMasterEntries = Object.values(countsByType).reduce((acc, n) => acc + n, 0);
+
   return (
-    <section className="panel" aria-label="Masters Management">
-      <div className="panel-header ncr-header-bar">
-        <div>
-          <div className="iir-band-title">
-            <Database size={18} strokeWidth={1.85} aria-hidden="true" />
-            <h2>Masters &amp; Formatting Variables</h2>
-            <span className="iir-count-tag">{items.length}</span>
-          </div>
-          <p className="panel-subtitle">
-            Manage dropdown reference lists (Vendor Names, Part Names, Device Models, Part Numbers,
-            Parameters, Rejection Reasons) and QMS document formatting variables.
-          </p>
-        </div>
-
-        <div className="kb-header-right">
-          {loading && <SyncStatusBadge label="Syncing masters..." />}
-          {activeTab !== 'format' && (
-            <div className="kb-search-box">
-              <span className="kb-search-icon" aria-hidden="true">
-                <Search size={15} strokeWidth={1.75} />
-              </span>
-              <input
-                type="search"
-                autoComplete="off"
-                aria-label="Search master entries"
-                placeholder={`Search ${activeTabMeta.label.toLowerCase()}...`}
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
+    <section className="kb-shell" aria-label="Masters Management">
+      <div className="tm-sticky-header">
+        <div className="kb-header-bar">
+          <div className="kb-brand-title">
+            <span className="kb-brand-square" aria-hidden="true">
+              <Database size={18} strokeWidth={2} color="#ffffff" />
+            </span>
+            <div className="tm-header-copy">
+              <div className="tm-header-title-row">
+                <h1>Masters &amp; Formatting</h1>
+                <span className="tm-header-count-pill" title={`${totalMasterEntries} total entries`}>
+                  {totalMasterEntries}
+                </span>
+                {(loading || busy) && (
+                  <SyncStatusBadge label={busy ? 'Saving...' : 'Syncing masters...'} />
+                )}
+              </div>
+              <p className="tm-header-subtitle">
+                Manage dropdown lists, Part Name ↔ Part No mapping, Excel imports, and QMS document prefixes.
+              </p>
             </div>
-          )}
-        </div>
-      </div>
+          </div>
 
-      <div className="approvals-tabs" role="tablist" aria-label="Master Categories" style={{ marginBottom: 16 }}>
-        {MASTER_TABS.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === tab.id}
-            className={`approvals-tab ${activeTab === tab.id ? 'is-active' : ''}`}
-            onClick={() => {
-              setActiveTab(tab.id);
-              setEditingId('');
-              setError('');
-            }}
-          >
-            <span>{tab.label}</span>
-            {tab.id !== 'format' && (
-              <span className="approvals-tab-count">{countsByType[tab.id] ?? 0}</span>
+          <div className="kb-header-right">
+            {activeTab !== 'format' && (
+              <>
+                <div className="kb-search-box">
+                  <span className="kb-search-icon" aria-hidden="true">
+                    <Search size={15} strokeWidth={1.75} />
+                  </span>
+                  <input
+                    type="search"
+                    autoComplete="off"
+                    aria-label="Search master entries"
+                    placeholder={
+                      activeTab === 'part'
+                        ? 'Search part name or no...'
+                        : `Search ${activeTabMeta.label.toLowerCase()}...`
+                    }
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                </div>
+
+                {canManageMasters && (
+                  <>
+                    <input
+                      ref={excelInputRef}
+                      type="file"
+                      accept=".xlsx,.xls,.csv"
+                      style={{ display: 'none' }}
+                      onChange={handleImportExcelFile}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-ghost tm-btn-icon"
+                      disabled={busy}
+                      title="Download sample CSV template"
+                      onClick={handleDownloadSampleTemplate}
+                    >
+                      <FileDown size={14} strokeWidth={1.85} aria-hidden="true" />
+                      <span>Template</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost tm-btn-icon"
+                      disabled={busy}
+                      title={
+                        activeTab === 'part'
+                          ? 'Import Part Names & Part Numbers from Excel (.xlsx) or CSV'
+                          : `Import ${activeTabMeta.label} from Excel (.xlsx) or CSV`
+                      }
+                      onClick={() => excelInputRef.current?.click()}
+                    >
+                      <Upload size={14} strokeWidth={1.85} aria-hidden="true" />
+                      <span>Import Excel</span>
+                    </button>
+                  </>
+                )}
+              </>
             )}
-          </button>
-        ))}
-      </div>
-
-      {error && (
-        <div className="auth-error" role="alert" style={{ marginBottom: 12 }}>
-          {error}
+          </div>
         </div>
-      )}
+
+        <div className="mst-tabs-bar" role="tablist" aria-label="Master Categories">
+          {MASTER_TABS.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`mst-tab-pill ${active ? 'is-active' : ''}`}
+                onClick={() => {
+                  setActiveTab(tab.id);
+                  setEditingId('');
+                  setEditingLinkedValue('');
+                  setNewValue('');
+                  setNewLinkedValue('');
+                  setPartFilter('all');
+                }}
+              >
+                <Icon size={14} strokeWidth={1.9} aria-hidden="true" />
+                <span>{tab.label}</span>
+                {tab.id !== 'format' && (
+                  <span className="mst-tab-count">{countsByType[tab.id] ?? 0}</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
       {loading ? (
         <TasksSkeletonGrid count={4} label="Loading masters" />
       ) : activeTab === 'format' ? (
-        <form
-          className="iir-sheet"
-          style={{ padding: 20 }}
-          onSubmit={handleSaveFormatVars}
-          noValidate
-        >
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
-              gap: 14,
-              marginBottom: 18,
-            }}
-          >
+        <form className="mst-card" onSubmit={handleSaveFormatVars} noValidate>
+          <div className="mst-card-head">
+            <div>
+              <h3>Organization &amp; Document Prefixes</h3>
+              <p>Configure company headers and automatic numbering prefixes across QMS reports.</p>
+            </div>
+          </div>
+
+          <div className="mst-format-grid">
             <div className="iir-cell-field">
               <label htmlFor="fmt-company-name">Company Name</label>
               <input
@@ -326,7 +532,7 @@ export default function MastersPanel({ currentUser }) {
               />
             </div>
             <div className="iir-cell-field">
-              <label htmlFor="fmt-iir-prefix">IIR Number Prefix</label>
+              <label htmlFor="fmt-iir-prefix">IIR Prefix</label>
               <input
                 id="fmt-iir-prefix"
                 type="text"
@@ -338,7 +544,7 @@ export default function MastersPanel({ currentUser }) {
               />
             </div>
             <div className="iir-cell-field">
-              <label htmlFor="fmt-fir-prefix">FIR Number Prefix</label>
+              <label htmlFor="fmt-fir-prefix">FIR Prefix</label>
               <input
                 id="fmt-fir-prefix"
                 type="text"
@@ -350,7 +556,7 @@ export default function MastersPanel({ currentUser }) {
               />
             </div>
             <div className="iir-cell-field">
-              <label htmlFor="fmt-vir-prefix">VIR Number Prefix</label>
+              <label htmlFor="fmt-vir-prefix">VIR Prefix</label>
               <input
                 id="fmt-vir-prefix"
                 type="text"
@@ -362,7 +568,7 @@ export default function MastersPanel({ currentUser }) {
               />
             </div>
             <div className="iir-cell-field">
-              <label htmlFor="fmt-ncr-prefix">NCR Number Prefix</label>
+              <label htmlFor="fmt-ncr-prefix">NCR Prefix</label>
               <input
                 id="fmt-ncr-prefix"
                 type="text"
@@ -374,7 +580,7 @@ export default function MastersPanel({ currentUser }) {
               />
             </div>
             <div className="iir-cell-field">
-              <label htmlFor="fmt-drn-prefix">DRN Number Prefix</label>
+              <label htmlFor="fmt-drn-prefix">DRN Prefix</label>
               <input
                 id="fmt-drn-prefix"
                 type="text"
@@ -386,7 +592,7 @@ export default function MastersPanel({ currentUser }) {
               />
             </div>
             <div className="iir-cell-field">
-              <label htmlFor="fmt-dir-prefix">DIR Number Prefix</label>
+              <label htmlFor="fmt-dir-prefix">DIR Prefix</label>
               <input
                 id="fmt-dir-prefix"
                 type="text"
@@ -400,7 +606,7 @@ export default function MastersPanel({ currentUser }) {
           </div>
 
           {canManageMasters && (
-            <div className="ncr-review-bar" style={{ justifyContent: 'space-between', gap: 10 }}>
+            <div className="mst-card-foot">
               <button
                 type="button"
                 className="btn btn-ghost tm-btn-icon"
@@ -410,7 +616,7 @@ export default function MastersPanel({ currentUser }) {
                 <RotateCcw size={14} strokeWidth={1.85} aria-hidden="true" />
                 <span>Reset Defaults</span>
               </button>
-              <button type="submit" className="btn btn-primary tm-btn-icon" disabled={busy}>
+              <button type="submit" className="btn-kb-new" disabled={busy}>
                 <Save size={14} strokeWidth={1.85} aria-hidden="true" />
                 <span>{busy ? 'Saving...' : 'Save Formatting Variables'}</span>
               </button>
@@ -418,38 +624,86 @@ export default function MastersPanel({ currentUser }) {
           )}
         </form>
       ) : (
-        <div className="iir-sheet" style={{ padding: 18 }}>
+        <div className="mst-workspace">
           {canManageMasters && (
-            <form
-              onSubmit={handleAddEntry}
-              style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}
-            >
-              <input
-                id="masters-add-input"
-                type="text"
-                autoComplete="off"
-                style={{
-                  flex: '1 1 280px',
-                  height: 38,
-                  padding: '0 12px',
-                  border: '1px solid var(--border)',
-                  borderRadius: 8,
-                }}
-                placeholder={`Add new ${activeTabMeta.label.replace(/s$/, '')} (${activeTabMeta.placeholder})`}
-                disabled={busy}
-                value={newValue}
-                onChange={(e) => setNewValue(e.target.value)}
-              />
+            <form className="mst-add-card" onSubmit={handleAddEntry}>
+              <div className="mst-add-fields">
+                <div className="mst-add-field is-grow">
+                  <label htmlFor="masters-add-input">
+                    {activeTab === 'part' ? 'Part Name *' : `${activeTabMeta.singular} *`}
+                  </label>
+                  <input
+                    id="masters-add-input"
+                    type="text"
+                    autoComplete="off"
+                    placeholder={
+                      activeTab === 'part'
+                        ? 'e.g. IGLR3 Gear Shield'
+                        : activeTabMeta.placeholder
+                    }
+                    disabled={busy}
+                    value={newValue}
+                    onChange={(e) => setNewValue(e.target.value)}
+                  />
+                </div>
+
+                {activeTab === 'part' && (
+                  <div className="mst-add-field is-part-no">
+                    <label htmlFor="masters-add-linked-input">Part No *</label>
+                    <input
+                      id="masters-add-linked-input"
+                      type="text"
+                      autoComplete="off"
+                      placeholder="e.g. RM-000087"
+                      disabled={busy}
+                      value={newLinkedValue}
+                      onChange={(e) => setNewLinkedValue(e.target.value)}
+                    />
+                  </div>
+                )}
+              </div>
+
               <button
                 id="masters-add-btn"
                 type="submit"
-                className="btn btn-primary tm-btn-icon"
+                className="btn-kb-new"
                 disabled={busy}
               >
-                <Plus size={14} strokeWidth={2} aria-hidden="true" />
+                <Plus size={15} strokeWidth={2} aria-hidden="true" />
                 <span>Add to Master</span>
               </button>
             </form>
+          )}
+
+          {activeTab === 'part' && (
+            <div className="mst-subfilter-bar">
+              <div className="mst-subfilter-pills" role="group" aria-label="Filter parts by Part No mapping">
+                <button
+                  type="button"
+                  className={`mst-subfilter-pill ${partFilter === 'all' ? 'is-active' : ''}`}
+                  onClick={() => setPartFilter('all')}
+                >
+                  All Parts <span>{partMappingStats.total}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`mst-subfilter-pill ${partFilter === 'mapped' ? 'is-active' : ''}`}
+                  onClick={() => setPartFilter('mapped')}
+                >
+                  With Part No <span>{partMappingStats.mapped}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`mst-subfilter-pill ${partFilter === 'missing' ? 'is-active' : ''}`}
+                  onClick={() => setPartFilter('missing')}
+                >
+                  Missing Part No <span>{partMappingStats.missing}</span>
+                </button>
+              </div>
+              <span className="mst-result-meta">
+                Showing <strong>{filteredItems.length}</strong> entr{filteredItems.length === 1 ? 'y' : 'ies'}
+              </span>
+            </div>
           )}
 
           {filteredItems.length === 0 ? (
@@ -461,13 +715,14 @@ export default function MastersPanel({ currentUser }) {
               </span>
             </div>
           ) : (
-            <div style={{ overflowX: 'auto' }}>
-              <table className="dir-consolidated-table" style={{ width: '100%' }}>
+            <div className="mst-table-wrap">
+              <table className="mst-table">
                 <thead>
                   <tr>
                     <th style={{ width: 56 }}>#</th>
-                    <th>Value</th>
-                    <th style={{ width: 180 }}>Updated</th>
+                    <th>{activeTab === 'part' ? 'Part Name' : activeTabMeta.singular}</th>
+                    {activeTab === 'part' && <th style={{ width: 220 }}>Part No</th>}
+                    <th style={{ width: 140 }}>Updated</th>
                     {canManageMasters && <th style={{ width: 160, textAlign: 'right' }}>Actions</th>}
                   </tr>
                 </thead>
@@ -476,32 +731,64 @@ export default function MastersPanel({ currentUser }) {
                     const isEditing = editingId === row._id;
                     return (
                       <tr key={row._id}>
-                        <td>{idx + 1}</td>
+                        <td className="mst-td-num">{idx + 1}</td>
                         <td>
                           {isEditing ? (
                             <input
                               type="text"
                               autoComplete="off"
-                              style={{
-                                width: '100%',
-                                height: 32,
-                                padding: '0 10px',
-                                border: '1px solid #6366f1',
-                                borderRadius: 6,
-                              }}
+                              className="mst-inline-input"
                               value={editingValue}
                               onChange={(e) => setEditingValue(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleSaveEdit(row);
+                                } else if (e.key === 'Escape') {
+                                  setEditingId('');
+                                  setEditingValue('');
+                                  setEditingLinkedValue('');
+                                }
+                              }}
                             />
                           ) : (
-                            <strong>{row.value}</strong>
+                            <span className="mst-value-text">{row.value}</span>
                           )}
                         </td>
-                        <td style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>
+                        {activeTab === 'part' && (
+                          <td>
+                            {isEditing ? (
+                              <input
+                                type="text"
+                                autoComplete="off"
+                                placeholder="Part No *"
+                                className="mst-inline-input"
+                                value={editingLinkedValue}
+                                onChange={(e) => setEditingLinkedValue(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleSaveEdit(row);
+                                  } else if (e.key === 'Escape') {
+                                    setEditingId('');
+                                    setEditingValue('');
+                                    setEditingLinkedValue('');
+                                  }
+                                }}
+                              />
+                            ) : row.linkedValue ? (
+                              <span className="tm-iir-badge">{row.linkedValue}</span>
+                            ) : (
+                              <span className="mst-missing-badge">Missing Part No</span>
+                            )}
+                          </td>
+                        )}
+                        <td className="mst-td-date">
                           {row.updatedAt ? new Date(row.updatedAt).toLocaleDateString() : '—'}
                         </td>
                         {canManageMasters && (
                           <td style={{ textAlign: 'right' }}>
-                            <div style={{ display: 'inline-flex', gap: 6 }}>
+                            <div className="mst-row-actions">
                               {isEditing ? (
                                 <>
                                   <button
@@ -522,6 +809,7 @@ export default function MastersPanel({ currentUser }) {
                                     onClick={() => {
                                       setEditingId('');
                                       setEditingValue('');
+                                      setEditingLinkedValue('');
                                     }}
                                   >
                                     <X size={13} />
@@ -537,6 +825,7 @@ export default function MastersPanel({ currentUser }) {
                                     onClick={() => {
                                       setEditingId(row._id);
                                       setEditingValue(row.value || '');
+                                      setEditingLinkedValue(row.linkedValue || '');
                                     }}
                                   >
                                     <Pencil size={13} />
@@ -545,8 +834,9 @@ export default function MastersPanel({ currentUser }) {
                                   <button
                                     type="button"
                                     className="btn btn-ghost tm-btn-icon"
-                                    style={{ height: 30, padding: '0 10px', color: '#dc2626' }}
+                                    style={{ height: 30, padding: '0 9px', color: '#dc2626' }}
                                     disabled={busy}
+                                    aria-label={`Delete ${row.value}`}
                                     onClick={() => handleDeleteEntry(row)}
                                   >
                                     <Trash2 size={13} />

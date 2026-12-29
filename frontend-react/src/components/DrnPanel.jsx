@@ -1,19 +1,28 @@
-import { useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { FileX2, Search } from 'lucide-react';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
+import {
+  REGISTER_PAGE_SIZE,
+  RegisterPagination,
+  useRealtimeRegisterSync,
+} from './RegisterPagination.jsx';
 import { downloadDrnPdfReport } from '../utils/iirPdfReport.js';
 import { QualityRecordCard } from './QualityRecordCard.jsx';
 
 export default function DrnPanel({
   items = [],
   loading = false,
+  syncing = false,
+  onSync,
   onOpenLinkedIir,
   onOpenNcrRegister,
   onOpenDrnReview,
 }) {
   const [search, setSearch] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
   const [openMenuId, setOpenMenuId] = useState('');
   const [selectedId, setSelectedId] = useState('');
+  const { isSyncing, triggerSync } = useRealtimeRegisterSync(onSync);
 
   const drnItems = useMemo(
     () =>
@@ -46,46 +55,65 @@ export default function DrnPanel({
     );
   }, [drnItems, search]);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search]);
+
+  const paginatedItems = useMemo(() => {
+    const totalPages = Math.max(1, Math.ceil(filtered.length / REGISTER_PAGE_SIZE));
+    const safePage = Math.min(currentPage, totalPages);
+    const start = (safePage - 1) * REGISTER_PAGE_SIZE;
+    return filtered.slice(start, start + REGISTER_PAGE_SIZE);
+  }, [filtered, currentPage]);
+
   const selectedRecord = useMemo(
     () => drnItems.find((item) => item._id === selectedId) || null,
     [drnItems, selectedId]
   );
 
   return (
-    <section className="panel" aria-label="DRN Register">
-      <div className="panel-header ncr-header-bar">
-        <div>
-          <div className="iir-band-title">
-            <h2>Delivery Rejection Notes (DRN)</h2>
-            <span className="iir-count-tag">{drnItems.length}</span>
-          </div>
-          <p className="panel-subtitle">
-            Formal DRN records issued by the QC Manager from reviewed NCRs with CAPA and GRN
-            closure.
-          </p>
-        </div>
-
-        <div className="kb-header-right">
-          {loading && <SyncStatusBadge label="Syncing DRNs..." />}
-
-          <div className="kb-search-box">
-            <span className="kb-search-icon" aria-hidden="true">
-              <Search size={15} strokeWidth={1.75} />
+    <section className="kb-shell" aria-label="DRN Register">
+      <div className="tm-sticky-header">
+        <div className="kb-header-bar" style={{ marginBottom: 0, paddingBottom: 0, borderBottom: 'none' }}>
+          <div className="kb-brand-title">
+            <span className="kb-brand-square" aria-hidden="true">
+              <FileX2 size={18} strokeWidth={2} color="#ffffff" />
             </span>
-            <input
-              type="search"
-              autoComplete="off"
-              aria-label="Search DRNs"
-              placeholder="Search DRN, NCR, IIR, vendor..."
-              value={search}
-              disabled={loading}
-              onChange={(e) => setSearch(e.target.value)}
-            />
+            <div className="tm-header-copy">
+              <div className="tm-header-title-row">
+                <h1>Delivery Rejection Notes (DRN)</h1>
+                <span className="tm-header-count-pill">{drnItems.length}</span>
+                {(loading || syncing || isSyncing) && (
+                  <SyncStatusBadge label="Syncing..." />
+                )}
+              </div>
+              <p className="tm-header-subtitle">
+                Formal DRN records issued by the QC Manager from reviewed NCRs with CAPA and GRN
+                closure.
+              </p>
+            </div>
+          </div>
+
+          <div className="kb-header-right">
+            <div className="kb-search-box">
+              <span className="kb-search-icon" aria-hidden="true">
+                <Search size={15} strokeWidth={1.75} />
+              </span>
+              <input
+                type="search"
+                autoComplete="off"
+                aria-label="Search DRNs"
+                placeholder="Search DRN, NCR, IIR, vendor..."
+                value={search}
+                disabled={loading}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
           </div>
         </div>
       </div>
 
-      {loading ? (
+      {loading || isSyncing ? (
         <TasksSkeletonGrid count={6} label="Loading DRNs" />
       ) : filtered.length === 0 ? (
         <div className="empty-state">
@@ -97,7 +125,7 @@ export default function DrnPanel({
         </div>
       ) : (
         <div className="kb-cards-grid section-transition">
-          {filtered.map((drn) => (
+          {paginatedItems.map((drn) => (
             <QualityRecordCard
               key={drn._id}
               mode="drn"
@@ -114,6 +142,17 @@ export default function DrnPanel({
         </div>
       )}
 
+      {!loading && !isSyncing && (
+        <RegisterPagination
+          totalItems={filtered.length}
+          currentPage={currentPage}
+          itemLabel="DRNs"
+          onPageChange={(page) => {
+            setCurrentPage(page);
+            triggerSync();
+          }}
+        />
+      )}
     </section>
   );
 }

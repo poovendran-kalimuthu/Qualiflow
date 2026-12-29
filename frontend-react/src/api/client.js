@@ -159,6 +159,8 @@ export const qmsApi = {
   listMasterReferences: (reqOpts = {}) => request('/tasks/master-references', reqOpts),
   createMasterReference: (body) =>
     request('/tasks/master-references', { method: 'POST', body: JSON.stringify(body) }),
+  importMasterReferencesExcel: (body) =>
+    request('/tasks/master-references/import-excel', { method: 'POST', body: JSON.stringify(body) }),
   updateMasterReference: (id, body) =>
     request(`/tasks/master-references/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteMasterReference: (id) =>

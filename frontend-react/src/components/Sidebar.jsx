@@ -32,6 +32,7 @@ import {
   Users,
 } from 'lucide-react';
 import ikinLogo from '../assets/ikin-logo.png';
+import ikinNavbarLogo from '../assets/ikin-navbar-logo.png';
 
 function BrandMark() {
   return <img src={ikinLogo} alt="ikin" className="sidebar-brand-logo" />;
@@ -93,20 +94,7 @@ export default function Sidebar({
 
   const registerItems = useMemo(() => {
     if (isInspectorLimited) {
-      if (isVendorEngineerLimited) {
       return [
-        { id: 'virs', label: 'VIR Register', count: virCount, icon: Factory },
-        { id: 'dispatches', label: 'Dispatch Register', count: dispatchCount, icon: PackageCheck },
-        {
-          id: 'dirs',
-          label: 'DIR Register',
-          count: dirPendingCount,
-          alert: dirPendingCount > 0,
-          icon: ClipboardList,
-        },
-      ];
-    }
-    return [
         { id: 'iirs', label: 'IIR Register', count: iirCount, icon: FileCheck2 },
         { id: 'firs', label: 'FIR Register', count: firCount, icon: Cpu },
         {
@@ -181,22 +169,34 @@ export default function Sidebar({
     canManageMasters,
   ]);
 
+  const canManageRbac = Boolean(
+    isAdministration || user?.permissions?.rbac?.view || user?.permissions?.rbac?.manage
+  );
+  const canManageMcp = Boolean(isAdministration || user?.permissions?.mcp?.manage);
+  const canFlushDb = Boolean(isAdministration || user?.permissions?.admin?.flush);
+  const canOpenAutomation = Boolean(
+    canManageAutomation || user?.permissions?.automation?.manage
+  );
+
   const userSubItems = useMemo(() => {
-    const items = canManageUsers
-      ? [
-        { id: 'users', label: 'User Management', icon: Users },
-        { id: 'rbac', label: 'Role Permissions', icon: Shield },
-      ]
-      : [];
-    if (canManageAutomation) {
+    const items = [];
+    if (canManageUsers) {
+      items.push({ id: 'users', label: 'User Management', icon: Users });
+    }
+    if (canManageRbac) {
+      items.push({ id: 'rbac', label: 'Role Permissions', icon: Shield });
+    }
+    if (canOpenAutomation) {
       items.push({ id: 'automation', label: 'Automation Center', icon: Cloud });
     }
-    if (isAdministration) {
+    if (canManageMcp) {
       items.push({ id: 'ai-integrations', label: 'AI Integrations', icon: Bot });
+    }
+    if (canFlushDb) {
       items.push({ id: 'db-flush', label: 'Database Flush', icon: Database });
     }
     return items;
-  }, [canManageUsers, canManageAutomation, isAdministration]);
+  }, [canManageUsers, canManageRbac, canOpenAutomation, canManageMcp, canFlushDb]);
 
   const query = navSearch.trim().toLowerCase();
 
@@ -218,7 +218,19 @@ export default function Sidebar({
 
   const matchesTerm = (label) => !query || label.toLowerCase().includes(query);
 
-  const isRegisterSection = registerItems.some((item) => item.id === activeSection);
+  // Map detail/review sub-routes to their parent sidebar item for active highlighting
+  const effectiveActiveSection =
+    activeSection === 'task-iir'
+      ? 'tasks'
+      : activeSection === 'ncr-review'
+        ? 'ncrs'
+        : activeSection === 'drn-review'
+          ? 'drns'
+          : activeSection === 'complaint-register' || activeSection === 'complaint-detail'
+            ? 'complaints'
+            : activeSection;
+
+  const isRegisterSection = registerItems.some((item) => item.id === effectiveActiveSection);
   const registersAttentionCount = ncrReviewCount + dirPendingCount;
 
   const initials = (user?.name || 'Q')
@@ -277,26 +289,29 @@ export default function Sidebar({
       className={`sidebar ${collapsed ? 'is-collapsed' : 'is-expanded'}`}
       aria-label="Primary navigation"
     >
-      {/* Top Workspace Header (DesignHub style) */}
+      {/* Top Full-Width Brand Logo + Collapse Toggle */}
       <div className="sidebar-brand-row">
-        <div className="sidebar-brand">
-          <div
-            className="sidebar-logo-wrap"
-            onClick={() => collapsed && handleNavClick('dashboard')}
-            title={collapsed ? 'IKIN - QMS' : undefined}
+        {collapsed ? (
+          <button
+            type="button"
+            className="sidebar-brand-btn"
+            onClick={() => handleNavClick('dashboard')}
+            title="IKIN - QMS"
           >
-            <BrandMark />
-          </div>
-          {!collapsed && (
-            <div className="sidebar-brand-text">
-              <div className="sidebar-brand-title">IKIN - QMS</div>
-              <div className="sidebar-brand-sub">
-                <span className="sidebar-online-dot" aria-hidden="true" />
-                <span>{user?.role || 'Quality Workspace'}</span>
-              </div>
-            </div>
-          )}
-        </div>
+            <span className="sidebar-logo-wrap">
+              <BrandMark />
+            </span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="sidebar-full-brand-btn"
+            onClick={() => handleNavClick('dashboard')}
+            title="IKIN - QMS"
+          >
+            <img src={ikinNavbarLogo} alt="IKIN QMS" className="sidebar-full-logo" />
+          </button>
+        )}
 
         <button
           type="button"
@@ -304,7 +319,6 @@ export default function Sidebar({
           onClick={() => {
             setCollapsed((prev) => !prev);
             setOpenFlyout('');
-            setProfileMenuOpen(false);
           }}
           aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
@@ -319,46 +333,6 @@ export default function Sidebar({
             </span>
           )}
         </button>
-      </div>
-
-      {/* Quick Filter / Search Box */}
-      <div className="sidebar-search-wrap">
-        {collapsed ? (
-          <button
-            type="button"
-            className="sidebar-search-collapsed-btn"
-            onClick={handleCollapsedSearchClick}
-            data-tooltip="Search (Ctrl+K)"
-            aria-label="Search navigation"
-          >
-            <Search size={15} strokeWidth={1.85} />
-          </button>
-        ) : (
-          <div className="sidebar-search-box">
-            <Search size={14} strokeWidth={1.85} className="sidebar-search-icon" aria-hidden="true" />
-            <input
-              ref={searchInputRef}
-              type="search"
-              className="sidebar-search-input"
-              placeholder="Search..."
-              aria-label="Filter navigation items"
-              value={navSearch}
-              onChange={(e) => setNavSearch(e.target.value)}
-            />
-            {navSearch ? (
-              <button
-                type="button"
-                className="sidebar-search-clear"
-                onClick={() => setNavSearch('')}
-                aria-label="Clear filter"
-              >
-                ×
-              </button>
-            ) : (
-              <kbd className="sidebar-kbd" aria-hidden="true">⌘K</kbd>
-            )}
-          </div>
-        )}
       </div>
 
       {/* Scrollable Navigation Sections */}
@@ -383,7 +357,7 @@ export default function Sidebar({
               {matchesTerm('Task Manager') && (
                 <button
                   type="button"
-                  className={`sidebar-item ${activeSection === 'tasks' ? 'active' : ''} ${highlightPendingTasks ? 'is-pending-highlight' : ''
+                  className={`sidebar-item ${effectiveActiveSection === 'tasks' ? 'active' : ''} ${highlightPendingTasks ? 'is-pending-highlight' : ''
                     }`.trim()}
                   onClick={() => handleNavClick('tasks')}
                   data-tooltip={
@@ -515,7 +489,7 @@ export default function Sidebar({
                             <button
                               key={item.id}
                               type="button"
-                              className={`sidebar-flyout-item ${activeSection === item.id ? 'active' : ''
+                              className={`sidebar-flyout-item ${effectiveActiveSection === item.id ? 'active' : ''
                                 }`}
                               onClick={() => handleNavClick(item.id)}
                             >
@@ -564,7 +538,7 @@ export default function Sidebar({
                               <button
                                 key={item.id}
                                 type="button"
-                                className={`sidebar-subitem ${activeSection === item.id ? 'active' : ''
+                                className={`sidebar-subitem ${effectiveActiveSection === item.id ? 'active' : ''
                                   }`}
                                 onClick={() => handleNavClick(item.id)}
                               >
@@ -606,7 +580,7 @@ export default function Sidebar({
             <div className="sidebar-group">
               <button
                 type="button"
-                className={`sidebar-item ${activeSection === 'complaints' ? 'active' : ''}`}
+                className={`sidebar-item ${effectiveActiveSection === 'complaints' ? 'active' : ''}`}
                 onClick={() => handleNavClick('complaints')}
                 data-tooltip={
                   collapsed
@@ -842,158 +816,29 @@ export default function Sidebar({
         )}
       </nav>
 
-      {/* Bottom Profile Switcher / Menu (Liam Smith style) */}
-      <div
-        className="sidebar-footer"
-        onMouseLeave={() => {
-          if (collapsed && openFlyout === 'user') setOpenFlyout('');
-        }}
-      >
+      {/* Bottom User & Direct Logout */}
+      <div className="sidebar-footer">
         {collapsed ? (
-          <>
-            <button
-              type="button"
-              className="sidebar-avatar-btn"
-              onClick={() => setOpenFlyout((prev) => (prev === 'user' ? '' : 'user'))}
-              onMouseEnter={() => setOpenFlyout('user')}
-              aria-label="Account menu"
-            >
-              <span className="sidebar-avatar-wrap">
-                {user?.picture ? (
-                  <img
-                    className="sidebar-avatar"
-                    src={user.picture}
-                    alt={user.name}
-                    referrerPolicy="no-referrer"
-                  />
-                ) : (
-                  <span className="sidebar-avatar">{initials}</span>
-                )}
-                <span className="sidebar-presence-dot" aria-hidden="true" />
-              </span>
-            </button>
-
-            {openFlyout === 'user' && (
-              <div className="sidebar-flyout sidebar-flyout-user" role="menu">
-                <div className="sidebar-flyout-profile">
-                  <span className="sidebar-avatar-wrap">
-                    {user?.picture ? (
-                      <img
-                        className="sidebar-avatar"
-                        src={user.picture}
-                        alt={user.name}
-                        referrerPolicy="no-referrer"
-                      />
-                    ) : (
-                      <span className="sidebar-avatar">{initials}</span>
-                    )}
-                    <span className="sidebar-presence-dot" aria-hidden="true" />
-                  </span>
-                  <div className="sidebar-user-text">
-                    <div className="sidebar-user-name">{user?.name}</div>
-                    <div className="sidebar-user-role">Online · {user?.role}</div>
-                  </div>
-                </div>
-                <hr className="sidebar-divider" style={{ margin: '10px 0' }} />
-                <button
-                  type="button"
-                  className="sidebar-flyout-item"
-                  onClick={() => handleNavClick('profile')}
-                >
-                  <User size={14} strokeWidth={1.8} />
-                  <span>My Account</span>
-                </button>
-                <button
-                  type="button"
-                  className="sidebar-flyout-item"
-                  onClick={() => {
-                    setOpenFlyout('');
-                    onOpenPassword();
-                  }}
-                >
-                  <KeyRound size={14} strokeWidth={1.8} />
-                  <span>Password Settings</span>
-                </button>
-                <button
-                  type="button"
-                  className="sidebar-flyout-item is-danger"
-                  onClick={() => {
-                    setOpenFlyout('');
-                    onSignOut();
-                  }}
-                >
-                  <LogOut size={14} strokeWidth={1.8} />
-                  <span>Logout</span>
-                </button>
-              </div>
-            )}
-          </>
+          <button
+            type="button"
+            className="sidebar-item"
+            style={{ color: '#dc2626', justifyContent: 'center' }}
+            onClick={onSignOut}
+            aria-label="Logout"
+            data-tooltip="Logout"
+          >
+            <span className="sidebar-item-icon">
+              <LogOut size={16} strokeWidth={1.85} aria-hidden="true" />
+            </span>
+          </button>
         ) : (
           <div className="sidebar-user-wrap">
-            {profileMenuOpen && (
-              <div className="sidebar-profile-popover" role="menu" aria-label="Profile options">
-                <div className="sidebar-popover-head">
-                  <span className="sidebar-avatar-wrap">
-                    {user?.picture ? (
-                      <img
-                        className="sidebar-avatar"
-                        src={user.picture}
-                        alt={user.name}
-                        referrerPolicy="no-referrer"
-                      />
-                    ) : (
-                      <span className="sidebar-avatar">{initials}</span>
-                    )}
-                    <span className="sidebar-presence-dot" aria-hidden="true" />
-                  </span>
-                  <div className="sidebar-user-text">
-                    <div className="sidebar-user-name">{user?.name}</div>
-                    <div className="sidebar-user-role">Online · {user?.role}</div>
-                  </div>
-                </div>
-                <div className="sidebar-popover-divider" />
-                <button
-                  type="button"
-                  className="sidebar-flyout-item"
-                  onClick={() => handleNavClick('profile')}
-                >
-                  <User size={14} strokeWidth={1.8} />
-                  <span style={{ flex: 1, textAlign: 'left' }}>My Account</span>
-                  <kbd className="sidebar-kbd-sm">A</kbd>
-                </button>
-                <button
-                  type="button"
-                  className="sidebar-flyout-item"
-                  onClick={() => {
-                    setProfileMenuOpen(false);
-                    onOpenPassword();
-                  }}
-                >
-                  <KeyRound size={14} strokeWidth={1.8} />
-                  <span style={{ flex: 1, textAlign: 'left' }}>Password Settings</span>
-                  <kbd className="sidebar-kbd-sm">P</kbd>
-                </button>
-                <div className="sidebar-popover-divider" />
-                <button
-                  type="button"
-                  className="sidebar-flyout-item is-danger"
-                  onClick={() => {
-                    setProfileMenuOpen(false);
-                    onSignOut();
-                  }}
-                >
-                  <LogOut size={14} strokeWidth={1.8} />
-                  <span>Sign Out</span>
-                </button>
-              </div>
-            )}
-
             <div className="sidebar-user-row">
               <button
                 type="button"
                 className="sidebar-user-trigger"
-                onClick={() => setProfileMenuOpen((prev) => !prev)}
-                aria-expanded={profileMenuOpen}
+                onClick={() => handleNavClick('profile')}
+                title="Open My Account"
               >
                 <span className="sidebar-avatar-wrap">
                   {user?.picture ? (
@@ -1012,7 +857,6 @@ export default function Sidebar({
                   <div className="sidebar-user-name">{user?.name}</div>
                   <div className="sidebar-user-role">{user?.role}</div>
                 </div>
-                <ChevronsUpDown size={14} strokeWidth={1.8} className="sidebar-user-chev" aria-hidden="true" />
               </button>
 
               <button

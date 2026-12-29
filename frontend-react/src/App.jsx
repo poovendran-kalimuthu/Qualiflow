@@ -24,8 +24,7 @@ import ConfirmModal from './components/ConfirmModal.jsx';
 import ConfirmDialog from './components/ConfirmDialog.jsx';
 import ToastStack from './components/ToastStack.jsx';
 import PdfPreviewModal from './components/PdfPreviewModal.jsx';
-import Navbar from './components/Navbar.jsx';
-import Sidebar from './components/Sidebar.jsx';
+import WorkspaceShell from './components/WorkspaceShell.jsx';
 import NotFoundPage from './components/NotFoundPage.jsx';
 import UnauthorizedPage from './components/UnauthorizedPage.jsx';
 import AnnouncementBlockingModal from './components/AnnouncementBlockingModal.jsx';
@@ -156,116 +155,146 @@ export default function App() {
 
   useEffect(() => subscribeToast(pushToast), [pushToast]);
 
-  const resolveLandingRoute = useCallback((authedUser) => {
-    const isAdminRole = authedUser?.role === 'Administration';
-    const canViewUsersRole = Boolean(isAdminRole || authedUser?.permissions?.users?.view);
-    const canRbacRole = Boolean(
-      isAdminRole || authedUser?.permissions?.rbac?.manage || authedUser?.permissions?.rbac?.view
-    );
-    const canApproveRole = Boolean(
-      authedUser?.permissions?.approvals?.approve ??
-      ['QC Manager', 'Administration'].includes(authedUser?.role)
-    );
-    const canTraceRole = Boolean(
-      authedUser?.permissions?.traceability?.view ?? canApproveRole
-    );
-    const intended = intendedRouteRef.current;
-    intendedRouteRef.current = null;
+  const isSectionAllowedForUser = useCallback((section, targetUser) => {
+    if (!targetUser) return false;
+    if (['not-found', 'unauthorized'].includes(section)) return true;
 
-    const complaintsOnlyRole =
+    const perms = targetUser?.permissions || {};
+    const isAdminRole = targetUser?.role === 'Administration';
+    const complaintsOnly =
       ['Customer Support Manager (CSM)', 'Current Product Support Manager (CPSM)'].includes(
-        authedUser?.role
-      ) || authedUser?.permissions?.tasks?.view === false;
-    const inspectorLimitedRole = authedUser?.role === 'QC Inspector';
-    const qcEngineerLimitedRole = authedUser?.role === 'QC Engineer';
-    const vendorEngineerLimitedRole = authedUser?.role === 'QC Engineer Vendor Line';
-    const allowedComplaintSections = ['complaints', 'complaint-register', 'complaint-detail'];
-    const allowedInspectorSections = [
-      'dashboard',
-      'tasks',
-      'task-iir',
-      'iirs',
-      'firs',
-      'dirs',
-      'profile',
-      'announcements',
-      'support',
-    ];
-    const allowedQcEngineerSections = [
-      'dashboard',
-      'tasks',
-      'task-iir',
-      'approvals',
-      'traceability',
-      'reports',
-      'iirs',
-      'firs',
-      'grns',
-      'ncrs',
-      'ncr-review',
-      'drns',
-      'drn-review',
-      'dirs',
-      'profile',
-      'announcements',
-      'support',
-    ];
-    const allowedVendorEngineerSections = [
-      'dashboard',
-      'tasks',
-      'task-iir',
-      'approvals',
-      'traceability',
-      'reports',
-      'virs',
-      'dispatches',
-      'dirs',
-      'profile',
-      'announcements',
-      'support',
-    ];
+        targetUser?.role
+      ) || perms?.tasks?.view === false;
 
-    if (intended && intended.section !== 'login' && intended.section !== 'default') {
-      const denied = complaintsOnlyRole
-        ? !allowedComplaintSections.includes(intended.section) &&
-        !['not-found', 'unauthorized'].includes(intended.section)
-        : inspectorLimitedRole
-          ? !allowedInspectorSections.includes(intended.section) &&
-            !['not-found', 'unauthorized'].includes(intended.section)
-          : qcEngineerLimitedRole
-            ? !allowedQcEngineerSections.includes(intended.section) &&
-              !['not-found', 'unauthorized'].includes(intended.section)
-            : vendorEngineerLimitedRole
-              ? !allowedVendorEngineerSections.includes(intended.section) &&
-                !['not-found', 'unauthorized'].includes(intended.section)
-          : (!canViewUsersRole && intended.section === 'users') ||
-        (!canRbacRole && intended.section === 'rbac') ||
-        (authedUser?.role !== 'Administration' &&
-          (intended.section === 'db-flush' || intended.section === 'ai-integrations')) ||
-        (!['Administration', 'QC Manager'].includes(authedUser?.role) &&
-          intended.section === 'automation') ||
-        (!canTraceRole && intended.section === 'traceability');
-      return {
-        section: denied ? 'unauthorized' : intended.section,
-        taskId: intended.taskId || '',
-        ncrId: intended.ncrId || '',
-        complaintId: intended.complaintId || '',
-        taskCategory: intended.taskCategory || '',
-        userRole: intended.userRole || '',
-        userPage: intended.userPage || 1,
-      };
+    if (complaintsOnly) {
+      return ['complaints', 'complaint-register', 'complaint-detail'].includes(section);
+    }
+    if (targetUser?.role === 'QC Inspector') {
+      return [
+        'dashboard',
+        'tasks',
+        'task-iir',
+        'iirs',
+        'firs',
+        'dirs',
+        'profile',
+        'announcements',
+        'support',
+      ].includes(section);
+    }
+    if (targetUser?.role === 'QC Engineer') {
+      return [
+        'dashboard',
+        'tasks',
+        'task-iir',
+        'approvals',
+        'traceability',
+        'reports',
+        'iirs',
+        'firs',
+        'grns',
+        'ncrs',
+        'ncr-review',
+        'drns',
+        'drn-review',
+        'dirs',
+        'profile',
+        'announcements',
+        'support',
+      ].includes(section);
+    }
+    if (targetUser?.role === 'QC Engineer Vendor Line') {
+      return [
+        'dashboard',
+        'tasks',
+        'task-iir',
+        'approvals',
+        'traceability',
+        'reports',
+        'virs',
+        'dispatches',
+        'dirs',
+        'profile',
+        'announcements',
+        'support',
+      ].includes(section);
     }
 
-    return {
-      section: complaintsOnlyRole ? 'complaints' : 'dashboard',
-      taskId: '',
-      ncrId: '',
-      complaintId: '',
-      taskCategory: '',
-      userRole: '',
-      userPage: 1,
-    };
+    const canViewUsersRole = Boolean(isAdminRole || perms?.users?.view);
+    const canRbacRole = Boolean(
+      isAdminRole || perms?.rbac?.manage || perms?.rbac?.view
+    );
+    const canApproveRole = Boolean(
+      perms?.approvals?.approve ?? ['QC Manager', 'Administration'].includes(targetUser?.role)
+    );
+    const canTraceRole = Boolean(perms?.traceability?.view ?? canApproveRole);
+
+    if (section === 'users' && !canViewUsersRole) return false;
+    if (
+      section === 'rbac' &&
+      !isAdminRole &&
+      !perms?.rbac?.view &&
+      !perms?.rbac?.manage &&
+      !canRbacRole
+    ) {
+      return false;
+    }
+    if (section === 'db-flush' && !isAdminRole && !perms?.admin?.flush) {
+      return false;
+    }
+    if (section === 'ai-integrations' && !isAdminRole && !perms?.mcp?.manage) {
+      return false;
+    }
+    if (
+      section === 'automation' &&
+      !isAdminRole &&
+      !perms?.automation?.manage &&
+      targetUser?.role !== 'QC Manager'
+    ) {
+      return false;
+    }
+    if (section === 'traceability' && !canTraceRole) return false;
+
+    return true;
   }, []);
+
+  const resolveLandingRoute = useCallback(
+    (authedUser) => {
+      const intended = intendedRouteRef.current;
+      intendedRouteRef.current = null;
+
+      const complaintsOnlyRole =
+        ['Customer Support Manager (CSM)', 'Current Product Support Manager (CPSM)'].includes(
+          authedUser?.role
+        ) || authedUser?.permissions?.tasks?.view === false;
+
+      if (intended && intended.section !== 'login' && intended.section !== 'default') {
+        const allowed = isSectionAllowedForUser(intended.section, authedUser);
+        return {
+          section: allowed ? intended.section : 'unauthorized',
+          taskId: intended.taskId || '',
+          ncrId: intended.ncrId || '',
+          complaintId: intended.complaintId || '',
+          taskCategory: intended.taskCategory || '',
+          userRole: intended.userRole || '',
+          userPage: intended.userPage || 1,
+          query: intended.query || '',
+        };
+      }
+
+      return {
+        section: complaintsOnlyRole ? 'complaints' : 'dashboard',
+        taskId: '',
+        ncrId: '',
+        complaintId: '',
+        taskCategory: '',
+        userRole: '',
+        userPage: 1,
+        query: '',
+      };
+    },
+    [isSectionAllowedForUser]
+  );
 
   const dbReady = health.database === 'connected';
   const keepPrev = (prev) => prev;
@@ -400,13 +429,63 @@ export default function App() {
   const assignees = assigneesQuery.data?.data || [];
   const rbacConfig = rbacQuery.data?.data || null;
 
-  // Only show skeleton loaders on initial uncached fetch, never on background refetch
+  const [sectionTransitionSyncing, setSectionTransitionSyncing] = useState(false);
+  const sectionSyncSeqRef = useRef(0);
+
+  // Only show skeleton loaders on initial uncached fetch or active page-transition sync
   const loading = Boolean(
     userId &&
-      ((health.status === 'checking' && !dbReady) ||
+      (sectionTransitionSyncing ||
+        (health.status === 'checking' && !dbReady) ||
         (canViewTasks
           ? tasksQuery.isLoading && !tasksQuery.data
           : complaintsQuery.isLoading && !complaintsQuery.data))
+  );
+
+  const triggerSectionTransitionSync = useCallback(
+    async (section) => {
+      if (!userId || !dbReady) return;
+      const resourceMap = {
+        dashboard: canViewTasks ? ['tasks', 'ncrs', 'dirs', 'complaints'] : ['complaints'],
+        tasks: ['tasks'],
+        approvals: ['tasks', 'ncrs', 'dirs'],
+        traceability: ['tasks', 'ncrs'],
+        reports: ['tasks', 'ncrs', 'dirs'],
+        iirs: ['tasks'],
+        firs: ['tasks'],
+        virs: ['tasks'],
+        grns: ['tasks'],
+        dispatches: ['tasks'],
+        ncrs: ['ncrs', 'tasks'],
+        drns: ['ncrs', 'tasks'],
+        dirs: ['dirs'],
+        complaints: ['complaints'],
+        users: ['users'],
+        rbac: ['rbac'],
+        announcements: ['announcements'],
+        support: ['support'],
+      };
+      const resources = resourceMap[section];
+      if (!resources || resources.length === 0) return;
+
+      const seq = ++sectionSyncSeqRef.current;
+      setSectionTransitionSyncing(true);
+      try {
+        await Promise.allSettled(
+          resources.map((res) =>
+            queryClient.refetchQueries({
+              queryKey: qmsQueryKey(userCacheScope, res),
+              type: 'active',
+            })
+          )
+        );
+      } finally {
+        if (sectionSyncSeqRef.current === seq) {
+          setSectionTransitionSyncing(false);
+        }
+      }
+    },
+    [userId, dbReady, canViewTasks, queryClient, userCacheScope]
   );
 
   useEffect(() => {
@@ -577,71 +656,9 @@ export default function App() {
 
   const syncRouteState = useCallback(
     (nextState, { replace = false } = {}) => {
-      const allowedComplaintSections = ['complaints', 'complaint-register', 'complaint-detail'];
-      const allowedInspectorSections = [
-        'dashboard',
-        'tasks',
-        'task-iir',
-        'iirs',
-        'firs',
-        'dirs',
-        'profile',
-        'announcements',
-        'support',
-      ];
-      const allowedQcEngineerSections = [
-        'dashboard',
-        'tasks',
-        'task-iir',
-        'approvals',
-        'traceability',
-        'reports',
-        'iirs',
-        'firs',
-        'grns',
-        'ncrs',
-        'ncr-review',
-        'drns',
-        'drn-review',
-        'dirs',
-        'profile',
-        'announcements',
-        'support',
-      ];
-      const allowedVendorEngineerSections = [
-        'dashboard',
-        'tasks',
-        'task-iir',
-        'approvals',
-        'traceability',
-        'reports',
-        'virs',
-        'dispatches',
-        'dirs',
-        'profile',
-        'announcements',
-        'support',
-      ];
-      const targetSection =
-        (isComplaintsOnly &&
-          !allowedComplaintSections.includes(nextState.section) &&
-          !['not-found', 'unauthorized'].includes(nextState.section)) ||
-          (isInspectorLimited &&
-            !allowedInspectorSections.includes(nextState.section) &&
-            !['not-found', 'unauthorized'].includes(nextState.section)) ||
-          (isQcEngineerLimited &&
-            !allowedQcEngineerSections.includes(nextState.section) &&
-            !['not-found', 'unauthorized'].includes(nextState.section)) ||
-          (isVendorEngineerLimited &&
-            !allowedVendorEngineerSections.includes(nextState.section) &&
-            !['not-found', 'unauthorized'].includes(nextState.section)) ||
-          (!canViewUsers && nextState.section === 'users') ||
-          (!canManageRbac && nextState.section === 'rbac') ||
-          (!isAdministration &&
-          (nextState.section === 'db-flush' || nextState.section === 'ai-integrations')) ||
-          (!canManageAutomation && nextState.section === 'automation')
-          ? 'unauthorized'
-          : nextState.section;
+      const targetSection = isSectionAllowedForUser(nextState.section, user)
+        ? nextState.section
+        : 'unauthorized';
 
       const resolved = {
         section: targetSection,
@@ -669,6 +686,9 @@ export default function App() {
       setSelectedComplaintId(resolved.complaintId);
       setSelectedTaskCategory(resolved.taskCategory);
       setUserFilterRole(resolved.userRole);
+      if (isSectionChange && typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      }
       setUserPage(resolved.userPage);
 
       const nextUrl = buildAppUrl(resolved);
@@ -688,6 +708,9 @@ export default function App() {
           canViewTasks,
           canViewUsers,
         });
+        if (isSectionChange && dbReady) {
+          triggerSectionTransitionSync(resolved.section);
+        }
       }
     },
     [
@@ -699,10 +722,13 @@ export default function App() {
       selectedNcrId,
       selectedComplaintId,
       userId,
+      dbReady,
       queryClient,
       userCacheScope,
       canViewTasks,
       canViewUsers,
+      isSectionAllowedForUser,
+      triggerSectionTransitionSync,
     ]
   );
 
@@ -908,6 +934,17 @@ export default function App() {
       title: 'Password saved',
       message: res.message || 'Email & password login is now enabled.',
     });
+  }
+
+  async function handleRequestSignOut() {
+    const confirmed = await confirmAction({
+      title: 'Sign Out',
+      message: 'Are you sure you want to sign out of ikin QMS?',
+      confirmLabel: 'Sign Out',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+    handleSignOut();
   }
 
   function handleSignOut() {
@@ -1414,109 +1451,116 @@ export default function App() {
         <ToastStack toasts={toasts} onDismiss={dismissToast} />
         <PdfPreviewModal />
 
-        <Navbar
-          user={user}
-          health={health}
-          loading={loading}
-          realtimeConnected={realtimeConnected}
-          activeSection={navActiveSection}
-          ncrReviewCount={ncrReviewCount}
-          drnCount={drnCount}
-          iirCount={iirCount}
-          firCount={firCount}
-          virCount={virCount}
-          grnCount={grnCount}
-          dispatchCount={dispatchCount}
-          dirCount={dirs.length}
-          dirPendingCount={dirPendingCount}
-          approvalsCount={approvalsCount}
-          announcementsCount={announcementsPendingCount}
-          supportCount={supportPendingCount}
-          isComplaintsOnly={isComplaintsOnly}
-          complaintsPendingCount={complaintsPendingCount}
-          canOpenApprovals={canOpenApprovals}
-          onSelectSection={(sec) => syncRouteState({ section: sec })}
-          onSelectTaskCategory={(cat) =>
-            syncRouteState({ section: 'tasks', taskCategory: cat })
-          }
-          onRefresh={() => loadWorkspace(true)}
-          onOpenPassword={() => setShowPasswordModal(true)}
-          onSignOut={handleSignOut}
-        />
+        <WorkspaceShell
+          navbarProps={{
+            user,
+            health,
+            loading,
+            realtimeConnected,
+            activeSection: currentSection,
+            selectedTaskCategory,
+            selectedTask: selectedTaskId ? tasks.find((t) => t._id === selectedTaskId) || null : null,
+            selectedNcr: selectedNcrId ? ncrs.find((n) => n._id === selectedNcrId) || null : null,
+            selectedComplaint: selectedComplaintId
+              ? complaints.find((c) => c._id === selectedComplaintId) || null
+              : null,
+            ncrReviewCount,
+            drnCount,
+            iirCount,
+            firCount,
+            virCount,
+            grnCount,
+            dispatchCount,
+            dirCount: dirs.length,
+            dirPendingCount,
+            approvalsCount,
+            announcementsCount: announcementsPendingCount,
+            supportCount: supportPendingCount,
+            isComplaintsOnly,
+            complaintsPendingCount,
+            canOpenApprovals,
+            onSelectSection: (sec) => syncRouteState({ section: sec }),
+            onSelectTaskCategory: (cat) =>
+              syncRouteState({ section: 'tasks', taskCategory: cat }),
+            onRefresh: () => loadWorkspace(true),
+            onOpenPassword: () => setShowPasswordModal(true),
+            onSignOut: handleRequestSignOut,
+          }}
+          sidebarProps={{
+            user,
+            loading,
+            activeSection: navActiveSection,
+            onSelectSection: (sec) => syncRouteState({ section: sec }),
+            onOpenPassword: () => setShowPasswordModal(true),
+            onSignOut: handleRequestSignOut,
+            usersCount: users.length,
+            tasksCount: sidebarTasksCount,
+            highlightPendingTasks: isInspectorRole && pendingAssignedForInspectorCount > 0,
+            ncrReviewCount,
+            drnCount: drnPendingCount,
+            iirCount: iirPendingCount,
+            firCount: firPendingCount,
+            virCount: virPendingCount,
+            grnCount: grnPendingCount,
+            dispatchCount,
+            dirCount: dirs.length,
+            dirPendingCount,
+            approvalsCount,
+            announcementsCount: announcementsPendingCount,
+            supportCount: supportPendingCount,
+            isComplaintsOnly,
+            complaintsCount: complaintsPendingCount,
+            canOpenApprovals,
+          }}
+          banners={
+            <>
+              {error && (
+                <div className="alert" role="alert">
+                  {error}
+                </div>
+              )}
 
-        <div className="workspace-layout">
-          <Sidebar
-            user={user}
-            loading={loading}
-            activeSection={navActiveSection}
-            onSelectSection={(sec) => syncRouteState({ section: sec })}
-            onOpenPassword={() => setShowPasswordModal(true)}
-            onSignOut={handleSignOut}
-            usersCount={users.length}
-            tasksCount={sidebarTasksCount}
-            highlightPendingTasks={isInspectorRole && pendingAssignedForInspectorCount > 0}
-            ncrReviewCount={ncrReviewCount}
-            drnCount={drnPendingCount}
-            iirCount={iirPendingCount}
-            firCount={firPendingCount}
-            virCount={virPendingCount}
-            grnCount={grnPendingCount}
-            dispatchCount={dispatchCount}
-            dirCount={dirs.length}
-            dirPendingCount={dirPendingCount}
-            approvalsCount={approvalsCount}
-            announcementsCount={announcementsPendingCount}
-            supportCount={supportPendingCount}
-            isComplaintsOnly={isComplaintsOnly}
-            complaintsCount={complaintsPendingCount}
-            canOpenApprovals={canOpenApprovals}
-          />
-
-          <main className="workspace-main">
-            {error && (
-              <div className="alert" role="alert">
-                {error}
-              </div>
-            )}
-
-            {!loading && dbConnected && !user.hasPassword && (
-              <div className="notice-info" role="status">
-                <span>
-                  Enable dual login: set a password for <strong>{user.email}</strong> so you can sign in with either Google OAuth or Email/Password.
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  style={{ height: '34px' }}
-                  onClick={() => setShowPasswordModal(true)}
-                >
-                  Set Password
-                </button>
-              </div>
-            )}
-
-            {!loading && !dbConnected && (
-              <div className="alert" role="status">
-                {health.status === 'offline' || health.database === 'unreachable' ? (
+              {!loading && dbConnected && !user.hasPassword && (
+                <div className="notice-info" role="status">
                   <span>
-                    API server is not responding on <code>http://localhost:5000</code>. Start both API
-                    and frontend with <code>npm run dev</code>. Retrying automatically…
+                    Enable dual login: set a password for <strong>{user.email}</strong> so you can sign in with either Google OAuth or Email/Password.
                   </span>
-                ) : (
-                  <>
-                    MongoDB is currently <strong>{health.database}</strong>.{' '}
-                    {health.dbError ? (
-                      <span>{health.dbError} </span>
-                    ) : (
-                      <>
-                        Check <code>MONGO_URI</code> in <code>.env</code>.{' '}
-                      </>
-                    )}
-                    Retrying automatically…
-                  </>
-                )}
-              </div>
-            )}
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ height: '34px' }}
+                    onClick={() => setShowPasswordModal(true)}
+                  >
+                    Set Password
+                  </button>
+                </div>
+              )}
+
+              {!loading && !dbConnected && (
+                <div className="alert" role="status">
+                  {health.status === 'offline' || health.database === 'unreachable' ? (
+                    <span>
+                      API server is not responding on <code>http://localhost:5000</code>. Start both API
+                      and frontend with <code>npm run dev</code>. Retrying automatically…
+                    </span>
+                  ) : (
+                    <>
+                      MongoDB is currently <strong>{health.database}</strong>.{' '}
+                      {health.dbError ? (
+                        <span>{health.dbError} </span>
+                      ) : (
+                        <>
+                          Check <code>MONGO_URI</code> in <code>.env</code>.{' '}
+                        </>
+                      )}
+                      Retrying automatically…
+                    </>
+                  )}
+                </div>
+              )}
+            </>
+          }
+        >
 
             <Suspense fallback={<TasksSkeletonGrid count={6} />}>
               {currentSection === 'dashboard' && (
@@ -1569,6 +1613,8 @@ export default function App() {
                   users={canViewUsers ? users : assignees}
                   currentUser={user}
                   loading={loading}
+                  syncing={tasksQuery.isFetching}
+                  onSyncTasks={() => tasksQuery.refetch()}
                   permissions={user.permissions?.tasks}
                   initialCategory={selectedTaskCategory}
                   onCreate={(body) =>
@@ -1751,6 +1797,8 @@ export default function App() {
                   items={roleScopedNcrs}
                   currentUser={user}
                   loading={loading}
+                  syncing={ncrsQuery.isFetching}
+                  onSync={() => ncrsQuery.refetch()}
                   onOpenLinkedIir={(linkedTaskId) =>
                     syncRouteState({
                       section: 'task-iir',
@@ -1772,6 +1820,8 @@ export default function App() {
                 <DrnPanel
                   items={roleScopedNcrs}
                   loading={loading}
+                  syncing={ncrsQuery.isFetching}
+                  onSync={() => ncrsQuery.refetch()}
                   onOpenLinkedIir={(linkedTaskId) =>
                     syncRouteState({
                       section: 'task-iir',
@@ -1822,6 +1872,8 @@ export default function App() {
                   tasks={inspectorScopedTasks}
                   ncrs={roleScopedNcrs}
                   loading={loading}
+                  syncing={tasksQuery.isFetching}
+                  onSync={() => tasksQuery.refetch()}
                   categoryMode="iir"
                   onOpenIir={(taskItem) =>
                     syncRouteState({
@@ -1840,6 +1892,8 @@ export default function App() {
                   tasks={inspectorScopedTasks}
                   ncrs={roleScopedNcrs}
                   loading={loading}
+                  syncing={tasksQuery.isFetching}
+                  onSync={() => tasksQuery.refetch()}
                   categoryMode="fir"
                   onOpenIir={(taskItem) =>
                     syncRouteState({
@@ -1858,6 +1912,8 @@ export default function App() {
                   tasks={inspectorScopedTasks}
                   ncrs={roleScopedNcrs}
                   loading={loading}
+                  syncing={tasksQuery.isFetching}
+                  onSync={() => tasksQuery.refetch()}
                   categoryMode="vir"
                   onOpenIir={(taskItem) =>
                     syncRouteState({
@@ -1876,6 +1932,8 @@ export default function App() {
                   tasks={inspectorScopedTasks}
                   ncrs={roleScopedNcrs}
                   loading={loading}
+                  syncing={tasksQuery.isFetching}
+                  onSync={() => tasksQuery.refetch()}
                   onOpenIir={(taskItem) =>
                     syncRouteState({
                       section: 'task-iir',
@@ -1894,6 +1952,8 @@ export default function App() {
                   tasks={inspectorScopedTasks}
                   currentUser={user}
                   loading={loading}
+                  syncing={tasksQuery.isFetching}
+                  onSync={() => tasksQuery.refetch()}
                   onApproveDispatchStatus={(taskId, partKey, body) =>
                     runMutation(
                       () => qmsApi.approveVirPartDispatchStatus(taskId, partKey, body),
@@ -1916,94 +1976,10 @@ export default function App() {
 
             {currentSection === 'dirs' && (
               <div key="dirs" className="section-transition">
-                <DirPanel
-                  dirs={dirs}
-                  users={canViewUsers ? users : assignees}
-                  currentUser={user}
-                  loading={loading}
-                  onSaveDir={(dirId, body) =>
-                    runMutation(
-                      () => (dirId ? qmsApi.updateDir(dirId, body) : qmsApi.createDir(body)),
-                      (res) => ({
-                        title: `${res?.data?.dirNumber || 'DIR'} · ${body.action === 'submit' ? 'Submitted for Approval' : 'Draft Saved'
-                          }`,
-                        message:
-                          body.action === 'submit'
-                            ? `Submitted ${res?.data?.dirNumber || 'Daily Work Log'} for QC Manager approval.`
-                            : `Saved Daily Work Log draft for ${body.reportDate}.`,
-                      }),
-                      true
-                    )
-                  }
-                  onRequestEdit={(dirId, body) =>
-                    runMutation(
-                      () => qmsApi.requestDirEdit(dirId, body),
-                      (res) => ({
-                        title: `${res?.data?.dirNumber || 'DIR'} · Edit Requested`,
-                        message: 'Edit permission request sent to QC Manager / Administration.',
-                      }),
-                      true
-                    )
-                  }
-                  onReviewDir={handleReviewDirMutation}
-                  onDeleteDir={(dirDoc, onDone) => {
-                    if (!dirDoc?._id) return;
-                    const adminForce =
-                      user?.role === 'Administration' && dirDoc.status !== 'Draft';
-                    setConfirmState({
-                      title: adminForce
-                        ? `Force Delete ${dirDoc.dirNumber}`
-                        : `Delete ${dirDoc.dirNumber}`,
-                      message: adminForce
-                        ? `Permanently force delete ${dirDoc.dirNumber} (${dirDoc.reportDate} · ${dirDoc.staffName}, status: ${dirDoc.status})? This cannot be undone.`
-                        : `Delete Daily Inspection Report ${dirDoc.dirNumber} (${dirDoc.reportDate} · ${dirDoc.staffName})? This cannot be undone.`,
-                      confirmLabel: adminForce ? 'Force Delete DIR' : 'Delete DIR',
-                      danger: true,
-                      onConfirm: async () => {
-                        await runMutation(() => qmsApi.deleteDir(dirDoc._id), {
-                          title: adminForce
-                            ? `${dirDoc.dirNumber} Force Deleted`
-                            : `${dirDoc.dirNumber} Deleted`,
-                          message: `Removed Daily Work Log ${dirDoc.dirNumber}.`,
-                        });
-                        onDone?.();
-                      },
-                    });
-                  }}
-                  onForceDeleteDirs={
-                    user?.role === 'Administration'
-                      ? (selectedIds, onDone) => {
-                        const count = Array.isArray(selectedIds) ? selectedIds.length : 0;
-                        if (count === 0) return;
-                        const selectedNumbers = dirs
-                          .filter((d) => selectedIds.includes(d._id))
-                          .map((d) => d.dirNumber)
-                          .slice(0, 6);
-                        const suffix = count > 6 ? `, +${count - 6} more` : '';
-                        setConfirmState({
-                          title: `Force Delete ${count} DIR${count === 1 ? '' : 's'}`,
-                          message: `Permanently force delete ${count} selected Daily Inspection Report${count === 1 ? '' : 's'
-                            } (${selectedNumbers.join(', ')}${suffix}) regardless of approval status? This cannot be undone.`,
-                          confirmLabel: `Force Delete ${count} DIR${count === 1 ? '' : 's'}`,
-                          danger: true,
-                          onConfirm: async () => {
-                            await runMutation(
-                              () => qmsApi.forceDeleteDirs(selectedIds),
-                              (res) => ({
-                                title: `Force deleted ${res?.deletedCount || count} DIR${(res?.deletedCount || count) === 1 ? '' : 's'
-                                  }`,
-                                message:
-                                  res?.message ||
-                                  `Removed ${count} selected Daily Inspection Report${count === 1 ? '' : 's'
-                                  }.`,
-                              })
-                            );
-                            onDone?.();
-                          },
-                        });
-                      }
-                      : undefined
-                  }
+                <DashboardPanel
+                  ariaLabel="DIR Register Under Construction"
+                  title="Under Construction"
+                  description="The Daily Inspection / Work Log (DIR) module is currently being upgraded and is temporarily locked."
                 />
               </div>
             )}
@@ -2016,6 +1992,14 @@ export default function App() {
                   dirs={dirs}
                   currentUser={user}
                   loading={loading}
+                  syncing={tasksQuery.isFetching || ncrsQuery.isFetching || dirsQuery.isFetching}
+                  onSync={() =>
+                    Promise.allSettled([
+                      tasksQuery.refetch(),
+                      ncrsQuery.refetch(),
+                      dirsQuery.refetch(),
+                    ])
+                  }
                   onOpenIir={(taskItem) =>
                     syncRouteState({
                       section: 'task-iir',
@@ -2275,7 +2259,11 @@ export default function App() {
                     runMutation(
                       () => qmsApi.updateRbac(permissions),
                       (res) => {
-                        if (res?.data) setRbacConfig(res.data);
+                        if (res?.data) {
+                          queryClient.setQueryData(qmsQueryKey(userCacheScope, 'rbac'), {
+                            data: res.data,
+                          });
+                        }
                         return {
                           title: 'Access Control Updated',
                           message: 'Role permissions saved and synced across active sessions.',
@@ -2288,7 +2276,11 @@ export default function App() {
                     runMutation(
                       () => qmsApi.resetRbac(),
                       (res) => {
-                        if (res?.data) setRbacConfig(res.data);
+                        if (res?.data) {
+                          queryClient.setQueryData(qmsQueryKey(userCacheScope, 'rbac'), {
+                            data: res.data,
+                          });
+                        }
                         return {
                           title: 'Access Control Reset',
                           message: 'Restored default role permissions across ikin.',
@@ -2654,8 +2646,7 @@ export default function App() {
               </div>
             )}
             </Suspense>
-          </main>
-        </div>
+        </WorkspaceShell>
 
         {showPasswordModal && (
           <PasswordModal

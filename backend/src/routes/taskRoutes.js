@@ -7,6 +7,7 @@ import {
   deleteMasterReference,
   deleteTask,
   forceDeleteTasks,
+  importMasterReferencesFromExcel,
   listAssignees,
   listMasterReferences,
   listTasks,
@@ -32,6 +33,7 @@ function requireAdministration(req, res, next) {
 router.get('/', requirePermission('tasks', 'view'), requireDatabase, listTasks);
 router.get('/master-references', requirePermission('tasks', 'view'), requireDatabase, listMasterReferences);
 router.post('/master-references', requirePermission('tasks', 'create'), requireDatabase, createMasterReference);
+router.post('/master-references/import-excel', requirePermission('tasks', 'create'), requireDatabase, importMasterReferencesFromExcel);
 router.put('/master-references/format-vars', requirePermission('tasks', 'create'), requireDatabase, updateMasterFormatVars);
 router.patch('/master-references/:id', requirePermission('tasks', 'create'), requireDatabase, updateMasterReference);
 router.delete('/master-references/:id', requirePermission('tasks', 'create'), requireDatabase, deleteMasterReference);

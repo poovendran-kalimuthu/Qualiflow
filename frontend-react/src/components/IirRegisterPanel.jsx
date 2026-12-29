@@ -1,6 +1,11 @@
-import { useMemo, useState } from 'react';
-import { ClipboardCheck, Clock, FileDown, Search } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { ClipboardCheck, Clock, Cpu, Factory, FileCheck2, FileDown, Search } from 'lucide-react';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
+import {
+  REGISTER_PAGE_SIZE,
+  RegisterPagination,
+  useRealtimeRegisterSync,
+} from './RegisterPagination.jsx';
 import { TaskTimelineModal } from './TaskTimelineOverview.jsx';
 import { downloadIirPdfReport } from '../utils/iirPdfReport.js';
 import { getTaskReleaseMeta } from '../utils/releaseLabelHelpers.js';
@@ -59,13 +64,19 @@ export default function IirRegisterPanel({
   tasks = [],
   ncrs = [],
   loading = false,
+  syncing = false,
+  onSync,
   categoryMode = 'all',
   onOpenIir,
 }) {
   const modeMeta = REGISTER_MODE_META[categoryMode] || REGISTER_MODE_META.all;
   const [statusFilter, setStatusFilter] = useState('All');
   const [search, setSearch] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
   const [timelineTaskId, setTimelineTaskId] = useState('');
+  const { isSyncing, triggerSync } = useRealtimeRegisterSync(onSync);
+  const ModeIcon =
+    categoryMode === 'fir' ? Cpu : categoryMode === 'vir' ? Factory : FileCheck2;
 
   const ncrByTaskId = useMemo(() => {
     const map = new Map();
@@ -121,71 +132,93 @@ export default function IirRegisterPanel({
     });
   }, [iirItems, statusFilter, search, ncrByTaskId]);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [statusFilter, search, categoryMode]);
+
+  const paginatedItems = useMemo(() => {
+    const totalPages = Math.max(1, Math.ceil(filtered.length / REGISTER_PAGE_SIZE));
+    const safePage = Math.min(currentPage, totalPages);
+    const start = (safePage - 1) * REGISTER_PAGE_SIZE;
+    return filtered.slice(start, start + REGISTER_PAGE_SIZE);
+  }, [filtered, currentPage]);
+
   const timelineTask = useMemo(
     () => iirItems.find((t) => t._id === timelineTaskId) || null,
     [iirItems, timelineTaskId]
   );
 
   return (
-    <section className="panel" aria-label={modeMeta.ariaLabel}>
-      <div className="panel-header ncr-header-bar">
-        <div>
-          <div className="iir-band-title">
-            <h2>{modeMeta.title}</h2>
-            <span className="iir-count-tag">{iirItems.length}</span>
-            {pendingApprovalCount > 0 && (
-              <span className="iir-balance-pill is-warn">
-                {pendingApprovalCount} awaiting approval
-              </span>
-            )}
-          </div>
-          <p className="panel-subtitle">{modeMeta.subtitle}</p>
-        </div>
-
-        <div className="kb-header-right">
-          {loading && <SyncStatusBadge label="Syncing IIRs..." />}
-
-          <div className="kb-search-box">
-            <span className="kb-search-icon" aria-hidden="true">
-              <Search size={15} strokeWidth={1.75} />
+    <section className="kb-shell" aria-label={modeMeta.ariaLabel}>
+      <div className="tm-sticky-header">
+        <div className="kb-header-bar">
+          <div className="kb-brand-title">
+            <span className="kb-brand-square" aria-hidden="true">
+              <ModeIcon size={18} strokeWidth={2} color="#ffffff" />
             </span>
-            <input
-              type="search"
-              autoComplete="off"
-              aria-label="Search IIR register"
-              placeholder="Search IIR #, FIR #, VIR #, GRN, vendor..."
-              value={search}
-              disabled={loading}
-              onChange={(e) => setSearch(e.target.value)}
-            />
+            <div className="tm-header-copy">
+              <div className="tm-header-title-row">
+                <h1>{modeMeta.title}</h1>
+                <span className="tm-header-count-pill">{iirItems.length}</span>
+                {pendingApprovalCount > 0 && (
+                  <span className="iir-balance-pill is-warn">
+                    {pendingApprovalCount} awaiting approval
+                  </span>
+                )}
+                {(loading || syncing || isSyncing) && (
+                  <SyncStatusBadge label="Syncing..." />
+                )}
+              </div>
+              <p className="tm-header-subtitle">{modeMeta.subtitle}</p>
+            </div>
           </div>
+
+          <div className="kb-header-right">
+            <div className="kb-search-box">
+              <span className="kb-search-icon" aria-hidden="true">
+                <Search size={15} strokeWidth={1.75} />
+              </span>
+              <input
+                type="search"
+                autoComplete="off"
+                aria-label="Search IIR register"
+                placeholder="Search IIR #, FIR #, VIR #, GRN, vendor..."
+                value={search}
+                disabled={loading}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="ncr-filter-row" role="tablist" aria-label="Filter inspection reports by status" style={{ marginBottom: 0 }}>
+          {IIR_STATUS_FILTERS.map((st) => {
+            const active = statusFilter === st;
+            const count =
+              st === 'All'
+                ? iirItems.length
+                : iirItems.filter((item) => getIirFilterBucket(item) === st).length;
+            return (
+              <button
+                key={st}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`ncr-filter-tab ${active ? 'is-active' : ''}`}
+                onClick={() => {
+                  setStatusFilter(st);
+                  triggerSync();
+                }}
+              >
+                <span>{st}</span>
+                <span className="ncr-filter-count">{count}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      <div className="ncr-filter-row" role="tablist" aria-label="Filter inspection reports by status">
-        {IIR_STATUS_FILTERS.map((st) => {
-          const active = statusFilter === st;
-          const count =
-            st === 'All'
-              ? iirItems.length
-              : iirItems.filter((item) => getIirFilterBucket(item) === st).length;
-          return (
-            <button
-              key={st}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              className={`ncr-filter-tab ${active ? 'is-active' : ''}`}
-              onClick={() => setStatusFilter(st)}
-            >
-              <span>{st}</span>
-              <span className="ncr-filter-count">{count}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {loading ? (
+      {loading || isSyncing ? (
         <TasksSkeletonGrid count={6} label="Loading inspection reports" />
       ) : filtered.length === 0 ? (
         <div className="empty-state">
@@ -197,7 +230,7 @@ export default function IirRegisterPanel({
         </div>
       ) : (
         <div className="kb-cards-grid section-transition">
-          {filtered.map((task) => {
+          {paginatedItems.map((task) => {
             const d = task.details || {};
             const rpt = task.iirReport || {};
             const linkedNcr = ncrByTaskId.get(task._id) || null;
@@ -454,6 +487,18 @@ export default function IirRegisterPanel({
             );
           })}
         </div>
+      )}
+
+      {!loading && !isSyncing && (
+        <RegisterPagination
+          totalItems={filtered.length}
+          currentPage={currentPage}
+          itemLabel="reports"
+          onPageChange={(page) => {
+            setCurrentPage(page);
+            triggerSync();
+          }}
+        />
       )}
 
       <TaskTimelineModal

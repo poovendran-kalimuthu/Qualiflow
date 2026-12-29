@@ -35,7 +35,6 @@ const FALLBACK_CATALOG = [
     action: 'view',
     label: 'View Role Permissions',
     description: 'View the Access Control & Role Permissions matrix',
-    adminOnly: true,
   },
   {
     category: 'Users & Access',
@@ -43,7 +42,6 @@ const FALLBACK_CATALOG = [
     action: 'manage',
     label: 'Modify Role Permissions',
     description: 'Update and reset role permission policies across QMS modules',
-    adminOnly: true,
   },
   {
     category: 'Inspections & Registers',
@@ -142,8 +140,7 @@ const FALLBACK_CATALOG = [
     resource: 'complaints',
     action: 'delete',
     label: 'Delete Field Complaint Cases',
-    description: 'Permanently delete field complaint records (Administration only)',
-    adminOnly: true,
+    description: 'Permanently delete field complaint records',
   },
   {
     category: 'Complaints, Automation & System',
@@ -165,7 +162,6 @@ const FALLBACK_CATALOG = [
     action: 'manage',
     label: 'AI Integrations (ChatGPT MCP)',
     description: 'Manage ChatGPT OAuth 2.1 connectors, MCP tools, permissions, and audit logs',
-    adminOnly: true,
   },
   {
     category: 'Complaints, Automation & System',
@@ -173,7 +169,6 @@ const FALLBACK_CATALOG = [
     action: 'flush',
     label: 'Database Flush & Counter Reset',
     description: 'Password-verified operational data wipe and counter reset',
-    adminOnly: true,
   },
 ];
 

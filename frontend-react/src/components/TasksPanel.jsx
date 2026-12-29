@@ -20,6 +20,7 @@ import {
   FolderTree,
   Layers,
   LayoutGrid,
+  List,
   Lock,
   MoreHorizontal,
   Package,
@@ -243,18 +244,18 @@ const INWARD_COMPONENT_FORM_CONFIG = {
       required: true,
     },
     {
-      key: 'vendorName',
-      label: 'Vendor Name',
-      type: 'text',
-      placeholder: 'e.g. Apex Precision Metals',
-      required: true,
-    },
-    {
       key: 'partNumber',
       label: 'Part Number (Optional)',
       type: 'text',
       placeholder: 'e.g. PRT-2026-412',
       required: false,
+    },
+    {
+      key: 'vendorName',
+      label: 'Vendor Name',
+      type: 'text',
+      placeholder: 'e.g. Apex Precision Metals',
+      required: true,
     },
     {
       key: 'grnNumber',
@@ -657,6 +658,8 @@ export default function TasksPanel({
   users = [],
   currentUser = null,
   loading = false,
+  syncing = false,
+  onSyncTasks,
   permissions,
   initialCategory = '',
   onCreate,
@@ -668,6 +671,8 @@ export default function TasksPanel({
   onOpenIir,
 }) {
   const isAdmin = currentUser?.role === 'Administration';
+  const [isFilterSyncing, setIsFilterSyncing] = useState(false);
+  const filterSyncSeqRef = useRef(0);
   const [modalOpen, setModalOpen] = useState(false);
   const [modalStep, setModalStep] = useState('confirm');
   const [editingTask, setEditingTask] = useState(null);
@@ -695,8 +700,18 @@ export default function TasksPanel({
   const [assigneeFilter, setAssigneeFilter] = useState('All');
   const [assignmentScope, setAssignmentScope] = useState('All');
   const [dateFilter, setDateFilter] = useState('All');
-  const [customDate, setCustomDate] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [sortBy, setSortBy] = useState('recent');
+  const [filterModalOpen, setFilterModalOpen] = useState(false);
+  const [draftCategory, setDraftCategory] = useState('All');
+  const [draftPriority, setDraftPriority] = useState('All');
+  const [draftAssignee, setDraftAssignee] = useState('All');
+  const [draftAssignmentScope, setDraftAssignmentScope] = useState('All');
+  const [draftDate, setDraftDate] = useState('All');
+  const [draftDateFrom, setDraftDateFrom] = useState('');
+  const [draftDateTo, setDraftDateTo] = useState('');
+  const [draftSortBy, setDraftSortBy] = useState('recent');
   const [lastAccessedById, setLastAccessedById] = useState(() => {
     try {
       const raw = localStorage.getItem('qms_task_last_accessed_v1');
@@ -705,7 +720,16 @@ export default function TasksPanel({
       return {};
     }
   });
-  const [viewMode, setViewMode] = useState('grid');
+  const [viewMode, setViewMode] = useState(() => {
+    try {
+      const saved = localStorage.getItem('qms_task_view_mode_v2');
+      return ['table', 'grid', 'board'].includes(saved) ? saved : 'grid';
+    } catch {
+      return 'grid';
+    }
+  });
+  const [currentPage, setCurrentPage] = useState(1);
+  const PAGE_SIZE = 24;
   const statusTabsRef = useRef(null);
   const [openCardMenuId, setOpenCardMenuId] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -781,6 +805,7 @@ export default function TasksPanel({
     parts: [],
     devices: [],
     partNumbers: [],
+    partNumberByPart: {},
   });
 
   useEffect(() => {
@@ -794,6 +819,10 @@ export default function TasksPanel({
           parts: Array.isArray(res.data.parts) ? res.data.parts : [],
           devices: Array.isArray(res.data.devices) ? res.data.devices : [],
           partNumbers: Array.isArray(res.data.partNumbers) ? res.data.partNumbers : [],
+          partNumberByPart:
+            res.data.partNumberByPart && typeof res.data.partNumberByPart === 'object'
+              ? res.data.partNumberByPart
+              : {},
         });
       })
       .catch(() => {});
@@ -869,86 +898,100 @@ export default function TasksPanel({
     }));
   }, [visibleItems]);
 
-  const baseFiltered = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    return visibleItems.filter((task) => {
-      if (categoryFilter !== 'All' && task.category !== categoryFilter) {
+  function matchesTaskFilters(task, filters) {
+    if (filters.category !== 'All' && task.category !== filters.category) {
+      return false;
+    }
+    if (filters.priority !== 'All' && (task.priority || 'Medium') !== filters.priority) {
+      return false;
+    }
+    if (isQcInspectorOnly && filters.assignmentScope !== 'All') {
+      const assignedToMe = isTaskAssignee(task, currentUser);
+      if (filters.assignmentScope === 'Assigned to Me' && !assignedToMe) return false;
+      if (filters.assignmentScope === 'Unassigned' && isTaskAssigned(task)) return false;
+    }
+    if (filters.assignee !== 'All' && filters.assignee !== 'All Assignees') {
+      if (filters.assignee === 'Unassigned') {
+        if (isTaskAssigned(task)) return false;
+      } else {
+        const list = Array.isArray(task.assignedInspectors) ? task.assignedInspectors : [];
+        const matchesAssignee =
+          list.length > 0
+            ? list.some((a) => String(a?.name || '').trim() === filters.assignee)
+            : String(task.assignedTo || '').trim() === filters.assignee;
+        if (!matchesAssignee) return false;
+      }
+    }
+    if (filters.date !== 'All') {
+      const rawDate = task.createdAt || task.updatedAt;
+      const parsed = rawDate ? new Date(rawDate) : null;
+      if (!parsed || Number.isNaN(parsed.getTime())) return false;
+      const taskDay = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+      const now = new Date();
+      const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      if (filters.date === 'Today' && taskDay.getTime() !== todayStart.getTime()) {
         return false;
       }
-      if (priorityFilter !== 'All' && (task.priority || 'Medium') !== priorityFilter) {
-        return false;
+      if (filters.date === 'Yesterday') {
+        const yest = new Date(todayStart);
+        yest.setDate(yest.getDate() - 1);
+        if (taskDay.getTime() !== yest.getTime()) return false;
       }
-      if (isQcInspectorOnly && assignmentScope !== 'All') {
-        const assignedToMe = isTaskAssignee(task, currentUser);
-        if (assignmentScope === 'Assigned to Me' && !assignedToMe) return false;
-        if (assignmentScope === 'Unassigned' && isTaskAssigned(task)) return false;
+      if (filters.date === 'Last 7 Days') {
+        const sevenAgo = new Date(todayStart);
+        sevenAgo.setDate(sevenAgo.getDate() - 6);
+        if (taskDay.getTime() < sevenAgo.getTime()) return false;
       }
-      if (assigneeFilter !== 'All' && assigneeFilter !== 'All Assignees') {
-        if (assigneeFilter === 'Unassigned') {
-          if (isTaskAssigned(task)) return false;
-        } else {
-          const list = Array.isArray(task.assignedInspectors) ? task.assignedInspectors : [];
-          const matchesAssignee =
-            list.length > 0
-              ? list.some((a) => String(a?.name || '').trim() === assigneeFilter)
-              : String(task.assignedTo || '').trim() === assigneeFilter;
-          if (!matchesAssignee) return false;
-        }
-      }
-      if (dateFilter !== 'All') {
-        const rawDate = task.createdAt || task.updatedAt;
-        const parsed = rawDate ? new Date(rawDate) : null;
-        if (!parsed || Number.isNaN(parsed.getTime())) return false;
-        const taskDay = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
-        const now = new Date();
-        const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-        if (dateFilter === 'Today' && taskDay.getTime() !== todayStart.getTime()) {
+      if (filters.date === 'This Month') {
+        if (
+          parsed.getFullYear() !== now.getFullYear() ||
+          parsed.getMonth() !== now.getMonth()
+        ) {
           return false;
         }
-        if (dateFilter === 'Yesterday') {
-          const yest = new Date(todayStart);
-          yest.setDate(yest.getDate() - 1);
-          if (taskDay.getTime() !== yest.getTime()) return false;
-        }
-        if (dateFilter === 'Last 7 Days') {
-          const sevenAgo = new Date(todayStart);
-          sevenAgo.setDate(sevenAgo.getDate() - 6);
-          if (taskDay.getTime() < sevenAgo.getTime()) return false;
-        }
-        if (dateFilter === 'This Month') {
-          if (
-            parsed.getFullYear() !== now.getFullYear() ||
-            parsed.getMonth() !== now.getMonth()
-          ) {
-            return false;
-          }
-        }
-        if (dateFilter === 'Custom' && customDate) {
-          const yyyy = parsed.getFullYear();
-          const mm = String(parsed.getMonth() + 1).padStart(2, '0');
-          const dd = String(parsed.getDate()).padStart(2, '0');
-          if (`${yyyy}-${mm}-${dd}` !== customDate) return false;
-        }
       }
-      if (!term) return true;
-      const detailSummary = formatDetailsSummary(task).toLowerCase();
-      const catLabel = getCategoryDisplayLabel(task.category).toLowerCase();
-      return (
-        task.taskCode.toLowerCase().includes(term) ||
-        (task.iirNumber || '').toLowerCase().includes(term) ||
-        task.title.toLowerCase().includes(term) ||
-        task.category.toLowerCase().includes(term) ||
-        catLabel.includes(term) ||
-        (task.subCategory || '').toLowerCase().includes(term) ||
-        (task.assignedTo || '').toLowerCase().includes(term) ||
-        (Array.isArray(task.assignedInspectors) &&
-          task.assignedInspectors.some((a) =>
-            String(a?.name || '').toLowerCase().includes(term)
-          )) ||
-        (task.description || '').toLowerCase().includes(term) ||
-        detailSummary.includes(term)
-      );
-    });
+      if (filters.date === 'Custom') {
+        const yyyy = parsed.getFullYear();
+        const mm = String(parsed.getMonth() + 1).padStart(2, '0');
+        const dd = String(parsed.getDate()).padStart(2, '0');
+        const dayStr = `${yyyy}-${mm}-${dd}`;
+        if (filters.dateFrom && dayStr < filters.dateFrom) return false;
+        if (filters.dateTo && dayStr > filters.dateTo) return false;
+      }
+    }
+    if (!filters.term) return true;
+    const detailSummary = formatDetailsSummary(task).toLowerCase();
+    const catLabel = getCategoryDisplayLabel(task.category).toLowerCase();
+    return (
+      task.taskCode.toLowerCase().includes(filters.term) ||
+      (task.iirNumber || '').toLowerCase().includes(filters.term) ||
+      task.title.toLowerCase().includes(filters.term) ||
+      task.category.toLowerCase().includes(filters.term) ||
+      catLabel.includes(filters.term) ||
+      (task.subCategory || '').toLowerCase().includes(filters.term) ||
+      (task.assignedTo || '').toLowerCase().includes(filters.term) ||
+      (Array.isArray(task.assignedInspectors) &&
+        task.assignedInspectors.some((a) =>
+          String(a?.name || '').toLowerCase().includes(term)
+        )) ||
+      (task.description || '').toLowerCase().includes(filters.term) ||
+      detailSummary.includes(filters.term)
+    );
+  }
+
+  const baseFiltered = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    const activeFilters = {
+      category: categoryFilter,
+      priority: priorityFilter,
+      assignee: assigneeFilter,
+      assignmentScope,
+      date: dateFilter,
+      dateFrom,
+      dateTo,
+      term,
+    };
+    return visibleItems.filter((task) => matchesTaskFilters(task, activeFilters));
   }, [
     visibleItems,
     search,
@@ -959,8 +1002,52 @@ export default function TasksPanel({
     isQcInspectorOnly,
     currentUser,
     dateFilter,
-    customDate,
+    dateFrom,
+    dateTo,
   ]);
+
+  const draftMatchCount = useMemo(() => {
+    if (!filterModalOpen) return 0;
+    const term = search.trim().toLowerCase();
+    const draftFilters = {
+      category: draftCategory,
+      priority: draftPriority,
+      assignee: draftAssignee,
+      assignmentScope: draftAssignmentScope,
+      date: draftDate,
+      dateFrom: draftDateFrom,
+      dateTo: draftDateTo,
+      term,
+    };
+    return visibleItems.filter((task) => {
+      if (statusFilter !== 'All' && task.status !== statusFilter) return false;
+      return matchesTaskFilters(task, draftFilters);
+    }).length;
+  }, [
+    filterModalOpen,
+    visibleItems,
+    search,
+    statusFilter,
+    draftCategory,
+    draftPriority,
+    draftAssignee,
+    draftAssignmentScope,
+    draftDate,
+    draftDateFrom,
+    draftDateTo,
+    isQcInspectorOnly,
+    currentUser,
+  ]);
+
+  const categoryCounts = useMemo(() => {
+    const counts = { All: visibleItems.length };
+    for (const task of visibleItems) {
+      if (task.category) {
+        counts[task.category] = (counts[task.category] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [visibleItems]);
 
   const statusCounts = useMemo(() => {
     const counts = { All: baseFiltered.length, 'To Do': 0, 'In Progress': 0, Review: 0, Complete: 0 };
@@ -1011,14 +1098,135 @@ export default function TasksPanel({
     });
   }, [baseFiltered, statusFilter, sortBy, lastAccessedById]);
 
+  const activePopoverFilterCount =
+    (categoryFilter !== 'All' ? 1 : 0) +
+    (priorityFilter !== 'All' ? 1 : 0) +
+    (dateFilter !== 'All' ? 1 : 0) +
+    (isQcInspectorOnly
+      ? assignmentScope !== 'All'
+        ? 1
+        : 0
+      : assigneeFilter !== 'All' && assigneeFilter !== 'All Assignees'
+        ? 1
+        : 0);
+
   const hasActiveFilters =
     statusFilter !== 'All' ||
-    categoryFilter !== 'All' ||
-    priorityFilter !== 'All' ||
-    dateFilter !== 'All' ||
-    (isQcInspectorOnly && assignmentScope !== 'All') ||
-    (assigneeFilter !== 'All' && assigneeFilter !== 'All Assignees') ||
+    activePopoverFilterCount > 0 ||
     search.trim().length > 0;
+
+  function getPresetDateBounds(preset) {
+    const toIso = (d) => {
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      return `${yyyy}-${mm}-${dd}`;
+    };
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    if (preset === 'Today') {
+      const iso = toIso(today);
+      return { from: iso, to: iso };
+    }
+    if (preset === 'Yesterday') {
+      const yest = new Date(today);
+      yest.setDate(yest.getDate() - 1);
+      const iso = toIso(yest);
+      return { from: iso, to: iso };
+    }
+    if (preset === 'Last 7 Days') {
+      const start = new Date(today);
+      start.setDate(start.getDate() - 6);
+      return { from: toIso(start), to: toIso(today) };
+    }
+    if (preset === 'This Month') {
+      const start = new Date(now.getFullYear(), now.getMonth(), 1);
+      return { from: toIso(start), to: toIso(today) };
+    }
+    return { from: '', to: '' };
+  }
+
+  function handleSelectDraftDatePreset(preset) {
+    setDraftDate(preset);
+    if (preset === 'All') {
+      setDraftDateFrom('');
+      setDraftDateTo('');
+      return;
+    }
+    if (preset === 'Custom') {
+      if (!draftDateFrom && !draftDateTo) {
+        const bounds = getPresetDateBounds('Today');
+        setDraftDateFrom(bounds.from);
+        setDraftDateTo(bounds.to);
+      }
+      return;
+    }
+    const bounds = getPresetDateBounds(preset);
+    setDraftDateFrom(bounds.from);
+    setDraftDateTo(bounds.to);
+  }
+
+  function openFilterModal() {
+    setDraftCategory(categoryFilter);
+    setDraftPriority(priorityFilter);
+    setDraftAssignee(assigneeFilter);
+    setDraftAssignmentScope(assignmentScope);
+    setDraftDate(dateFilter);
+    if (dateFilter === 'Custom') {
+      setDraftDateFrom(dateFrom);
+      setDraftDateTo(dateTo);
+    } else if (dateFilter !== 'All') {
+      const bounds = getPresetDateBounds(dateFilter);
+      setDraftDateFrom(bounds.from);
+      setDraftDateTo(bounds.to);
+    } else {
+      setDraftDateFrom('');
+      setDraftDateTo('');
+    }
+    setDraftSortBy(sortBy);
+    setFilterModalOpen(true);
+  }
+
+  async function triggerRealtimeFilterSync() {
+    if (typeof onSyncTasks !== 'function') return;
+    const seq = ++filterSyncSeqRef.current;
+    setIsFilterSyncing(true);
+    try {
+      await onSyncTasks();
+    } catch {
+      // Query client surfaces fetch errors; clear local syncing state
+    } finally {
+      if (filterSyncSeqRef.current === seq) {
+        setIsFilterSyncing(false);
+      }
+    }
+  }
+
+  function applyFilterModal() {
+    setCategoryFilter(draftCategory);
+    setPriorityFilter(draftPriority);
+    setAssigneeFilter(draftAssignee);
+    setAssignmentScope(draftAssignmentScope);
+    const effectiveDate =
+      draftDate === 'Custom' && !draftDateFrom && !draftDateTo ? 'All' : draftDate;
+    setDateFilter(effectiveDate);
+    setDateFrom(effectiveDate === 'Custom' ? draftDateFrom : '');
+    setDateTo(effectiveDate === 'Custom' ? draftDateTo : '');
+    setSortBy(draftSortBy);
+    setFilterModalOpen(false);
+    triggerRealtimeFilterSync();
+  }
+
+  function resetDraftFilters() {
+    setDraftCategory('All');
+    setDraftPriority('All');
+    setDraftAssignee('All');
+    setDraftAssignmentScope('All');
+    setDraftDate('All');
+    setDraftDateFrom('');
+    setDraftDateTo('');
+    setDraftSortBy('recent');
+  }
 
   function resetAllFilters() {
     setSearch('');
@@ -1026,9 +1234,11 @@ export default function TasksPanel({
     setCategoryFilter('All');
     setPriorityFilter('All');
     setDateFilter('All');
-    setCustomDate('');
+    setDateFrom('');
+    setDateTo('');
     setAssignmentScope('All');
     setAssigneeFilter('All');
+    triggerRealtimeFilterSync();
   }
 
   function markTaskAccessed(taskId) {
@@ -1054,6 +1264,75 @@ export default function TasksPanel({
     if (task?._id) markTaskAccessed(task._id);
     setTimelineTaskId(task?._id || '');
   }
+
+  function handleChangeViewMode(nextMode) {
+    setViewMode(nextMode);
+    try {
+      localStorage.setItem('qms_task_view_mode_v2', nextMode);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [
+    search,
+    statusFilter,
+    categoryFilter,
+    priorityFilter,
+    dateFilter,
+    dateFrom,
+    dateTo,
+    assignmentScope,
+    assigneeFilter,
+    sortBy,
+  ]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+
+  function goToPage(nextPage) {
+    const clamped = Math.max(1, Math.min(totalPages, nextPage));
+    if (clamped === safePage) return;
+    setCurrentPage(clamped);
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    triggerRealtimeFilterSync();
+  }
+
+  const pageNumbers = useMemo(() => {
+    if (totalPages <= 7) {
+      return Array.from({ length: totalPages }, (_, i) => i + 1);
+    }
+    const pages = new Set([1, totalPages, safePage, safePage - 1, safePage + 1]);
+    if (safePage <= 3) {
+      pages.add(2);
+      pages.add(3);
+      pages.add(4);
+    }
+    if (safePage >= totalPages - 2) {
+      pages.add(totalPages - 1);
+      pages.add(totalPages - 2);
+      pages.add(totalPages - 3);
+    }
+    const sorted = Array.from(pages)
+      .filter((p) => p >= 1 && p <= totalPages)
+      .sort((a, b) => a - b);
+    const result = [];
+    for (let i = 0; i < sorted.length; i += 1) {
+      if (i > 0 && sorted[i] - sorted[i - 1] > 1) {
+        result.push(`ellipsis-${sorted[i - 1]}`);
+      }
+      result.push(sorted[i]);
+    }
+    return result;
+  }, [totalPages, safePage]);
+  const paginatedTasks = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filtered.slice(start, start + PAGE_SIZE);
+  }, [filtered, safePage]);
 
   const statusTabIndicator = useSlidingTabIndicator(statusTabsRef, statusFilter);
 
@@ -1328,13 +1607,23 @@ export default function TasksPanel({
   }
 
   function updateDetailField(key, value) {
-    setForm((prev) => ({
-      ...prev,
-      details: {
+    setForm((prev) => {
+      const nextDetails = {
         ...prev.details,
         [key]: value,
-      },
-    }));
+      };
+      if (key === 'partName' || key === 'assemblyName') {
+        const lookupKey = String(value || '').trim().toLowerCase();
+        const linkedPartNo = lookupKey ? dbMasterRefs.partNumberByPart?.[lookupKey] : '';
+        if (linkedPartNo) {
+          nextDetails.partNumber = linkedPartNo;
+        }
+      }
+      return {
+        ...prev,
+        details: nextDetails,
+      };
+    });
   }
 
   async function handleSubmit(e) {
@@ -1532,7 +1821,7 @@ export default function TasksPanel({
     }
   }
 
-  function renderTaskCard(task) {
+  function getTaskCardMeta(task) {
     const colMeta = KANBAN_COLUMNS.find((c) => c.id === task.status) || KANBAN_COLUMNS[0];
     const progressCount = colMeta.progress;
     const stageIdx = TASK_STAGES.indexOf(task.status);
@@ -1540,6 +1829,267 @@ export default function TasksPanel({
       stageIdx >= 0 && stageIdx < TASK_STAGES.length - 1 ? TASK_STAGES[stageIdx + 1] : null;
     const detailPairs = getCardDetailPairs(task);
     const iirChecksCount = task.iirReport?.checks?.length || 0;
+    const dueDateLabel = task.dueDate ? String(task.dueDate).slice(0, 10) : '';
+    const hasWorkAccess = canUserWorkOnTask(task, currentUser);
+    const isAssigner = isTaskAssigner(task, currentUser);
+    const isAssignee = isTaskAssignee(task, currentUser);
+    const accepted = isTaskAccepted(task);
+    const canAccept = canUpdate && !accepted && (isAssignee || !isTaskAssigned(task));
+    const canWork = canUpdate && hasWorkAccess;
+    const canEdit = canUpdate && isAssigner;
+    const canDelete = canAssignerDeleteTask(task, currentUser);
+    const canDownloadReport = Boolean(
+      (task.iirNumber && task.status !== 'To Do') || task.iirReport
+    );
+    const isRestricted = (isTaskAssigned(task) || accepted) && !hasWorkAccess;
+    const linkedNcr = ncrByTaskId.get(task._id) || null;
+    const overview = getTaskOverview(task, linkedNcr);
+    const assignerLabel = task.assignedByName || task.assignedBy || task.createdBy || '';
+    const isSelectedForDelete =
+      isAdmin && bulkDeleteMode && selectedTaskIds.includes(task._id);
+    const isPendingAssignedToInspector =
+      ['QC Inspector', 'Tester'].includes(currentUser?.role) &&
+      ['To Do', 'In Progress'].includes(task.status) &&
+      isTaskAssignee(task, currentUser);
+    const docShort =
+      task.category === 'Device Inspection'
+        ? 'FIR'
+        : task.category === 'Vendor-line Inspection'
+          ? 'VIR'
+          : 'IIR';
+    const catMeta = TASK_CATEGORIES.find((c) => c.id === task.category);
+    return {
+      colMeta,
+      progressCount,
+      nextStage,
+      detailPairs,
+      iirChecksCount,
+      dueDateLabel,
+      hasWorkAccess,
+      isAssigner,
+      isAssignee,
+      accepted,
+      canAccept,
+      canWork,
+      canEdit,
+      canDelete,
+      canDownloadReport,
+      isRestricted,
+      overview,
+      assignerLabel,
+      isSelectedForDelete,
+      isPendingAssignedToInspector,
+      docShort,
+      catMeta,
+    };
+  }
+
+  function renderTaskTableRow(task) {
+    const m = getTaskCardMeta(task);
+    const assigneesList = getAssignedInspectorsList(task);
+    const assigneesLabel = getTaskAssigneesLabel(task);
+    const avatarLabel =
+      assigneesList.length > 1
+        ? `${assigneesList.length} QC`
+        : getInitials(assigneesLabel || 'U');
+
+    return (
+      <tr
+        key={task._id}
+        className={`tm-table-row ${
+          m.isSelectedForDelete ? 'is-selected-for-delete' : ''
+        } ${m.isPendingAssignedToInspector ? 'is-inspector-pending' : ''}`}
+      >
+        {isAdmin && bulkDeleteMode && (
+          <td className="tm-td-check">
+            <input
+              type="checkbox"
+              aria-label={`Select ${task.taskCode} for force delete`}
+              checked={m.isSelectedForDelete}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setSelectedTaskIds((prev) =>
+                  checked ? [...prev, task._id] : prev.filter((id) => id !== task._id)
+                );
+              }}
+            />
+          </td>
+        )}
+        <td>
+          <div className="tm-td-ref">
+            <span className="kb-code-pill">{task.taskCode}</span>
+            {task.iirNumber && <span className="tm-iir-badge">{task.iirNumber}</span>}
+            {Number(task.splitGroup?.total || 0) > 1 && (
+              <span className="tm-split-badge" style={{ fontSize: '0.68rem', padding: '1px 6px' }}>
+                Lot {task.splitGroup.index}/{task.splitGroup.total}
+              </span>
+            )}
+          </div>
+        </td>
+        <td>
+          <button
+            type="button"
+            className="tm-table-title-btn"
+            onClick={() => handleOpenTaskIir(task)}
+            title={`Open ${task.title}`}
+          >
+            {task.title}
+          </button>
+          <div className="tm-table-cat-sub">
+            <span className={`tm-cat-pill ${m.catMeta?.toneClass || 'tm-cat-inward'}`}>
+              {getCategoryDisplayLabel(task.category)}
+            </span>
+            {task.subCategory && <span className="tm-sub-text">{task.subCategory}</span>}
+          </div>
+        </td>
+        <td>
+          <div className="tm-table-details">
+            {m.detailPairs.slice(0, 3).map((d) => (
+              <span key={d.label} className="tm-table-detail-chip">
+                <strong>{d.label}:</strong> {d.value}
+              </span>
+            ))}
+          </div>
+        </td>
+        <td>
+          <div
+            className="kb-assignee"
+            title={
+              m.assignerLabel
+                ? `Assigned to ${assigneesLabel} by ${m.assignerLabel}`
+                : assigneesLabel
+            }
+          >
+            <span className="kb-assignee-avatar">{avatarLabel}</span>
+            <span className="kb-assignee-name">{assigneesLabel}</span>
+          </div>
+        </td>
+        <td>
+          <span
+            className={`kb-priority-pill priority-${(task.priority || 'Medium').toLowerCase()}`}
+          >
+            {task.priority || 'Medium'}
+          </span>
+        </td>
+        <td>
+          <div className="tm-table-status-cell">
+            <span className={`kb-status-pill ${m.colMeta.headClass}`}>
+              <span className={`kb-dot ${m.colMeta.dotClass}`} aria-hidden="true" />
+              <span>{m.colMeta.label}</span>
+            </span>
+            <span className="tm-table-stage-hint">{m.overview.stageHeadline}</span>
+          </div>
+        </td>
+        <td>
+          <div className="tm-table-actions">
+            {task.status === 'Complete' ? (
+              <button
+                type="button"
+                className="kb-advance-btn is-view-iir"
+                onClick={() => handleOpenTaskIir(task)}
+              >
+                <FileCheck2 size={12} strokeWidth={1.85} aria-hidden="true" />
+                <span>View {m.docShort}</span>
+              </button>
+            ) : m.canAccept ? (
+              <button
+                type="button"
+                className="kb-advance-btn is-accept"
+                onClick={() => onAccept?.(task)}
+              >
+                <Check size={12} strokeWidth={2.2} aria-hidden="true" />
+                <span>Accept</span>
+              </button>
+            ) : m.canWork ? (
+              <button
+                type="button"
+                className="kb-advance-btn is-iir"
+                onClick={() => handleOpenTaskIir(task)}
+              >
+                <ClipboardCheck size={12} strokeWidth={1.9} aria-hidden="true" />
+                <span>
+                  {task.status === 'Review'
+                    ? `Review ${m.docShort}`
+                    : m.iirChecksCount > 0 || task.iirReport?.sampledQty > 0
+                      ? 'Continue QC'
+                      : 'Start QC'}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="kb-advance-btn is-view-iir"
+                onClick={() => handleOpenTaskIir(task)}
+              >
+                <Eye size={12} strokeWidth={1.85} aria-hidden="true" />
+                <span>View {m.docShort}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="kb-advance-btn"
+              onClick={() => handleOpenTaskTimeline(task)}
+              title="Timeline & Overview"
+            >
+              <Clock size={12} strokeWidth={1.85} aria-hidden="true" />
+            </button>
+
+            {m.canDownloadReport && (
+              <button
+                type="button"
+                className="kb-advance-btn"
+                onClick={() => downloadIirPdfReport(task)}
+                title={`Download ${m.docShort} PDF`}
+              >
+                <FileDown size={12} strokeWidth={1.85} aria-hidden="true" />
+              </button>
+            )}
+
+            {m.canEdit && (
+              <button
+                type="button"
+                className="kb-advance-btn"
+                onClick={() => openEditModal(task)}
+                title="Edit task"
+              >
+                <Pencil size={12} strokeWidth={1.85} aria-hidden="true" />
+              </button>
+            )}
+
+            {m.canDelete && (
+              <button
+                type="button"
+                className="kb-advance-btn"
+                style={{ color: '#b91c1c' }}
+                onClick={() => onDelete?.(task._id, task.taskCode)}
+                title="Delete unaccepted task"
+              >
+                <Trash2 size={12} strokeWidth={1.85} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </td>
+      </tr>
+    );
+  }
+
+  function renderTaskCard(task) {
+    const colMeta = KANBAN_COLUMNS.find((c) => c.id === task.status) || KANBAN_COLUMNS[0];
+    const progressCount = colMeta.progress;
+    const stageIdx = TASK_STAGES.indexOf(task.status);
+    const nextStage =
+      stageIdx >= 0 && stageIdx < TASK_STAGES.length - 1 ? TASK_STAGES[stageIdx + 1] : null;
+    const detailPairs = getCardDetailPairs(task);
+    const essentialPairs = detailPairs
+      .filter((pair) => pair.value && String(pair.value).trim() !== '' && pair.value !== '—')
+      .slice(0, 4);
+    const reportShort =
+      task.category === 'Device Inspection'
+        ? 'FIR'
+        : task.category === 'Vendor-line Inspection'
+          ? 'VIR'
+          : 'IIR';
     const dueDateLabel = task.dueDate ? String(task.dueDate).slice(0, 10) : '';
     const menuOpen = openCardMenuId === task._id;
     const hasWorkAccess = canUserWorkOnTask(task, currentUser);
@@ -1556,7 +2106,6 @@ export default function TasksPanel({
     const isRestricted = (isTaskAssigned(task) || accepted) && !hasWorkAccess;
     const linkedNcr = ncrByTaskId.get(task._id) || null;
     const overview = getTaskOverview(task, linkedNcr);
-    const hasMenuActions = true;
     const assignerLabel = task.assignedByName || task.assignedBy || task.createdBy || '';
     const isSelectedForDelete =
       isAdmin && bulkDeleteMode && selectedTaskIds.includes(task._id);
@@ -1568,12 +2117,13 @@ export default function TasksPanel({
     return (
       <article
         key={task._id}
-        className={`kb-card ${isPendingAssignedToInspector ? 'is-inspector-pending' : ''} ${
-          isSelectedForDelete ? 'is-selected-for-delete' : ''
-        }`.trim()}
+        className={`kb-card tm-clean-card ${
+          isPendingAssignedToInspector ? 'is-inspector-pending' : ''
+        } ${isSelectedForDelete ? 'is-selected-for-delete' : ''}`.trim()}
       >
-        <div className="kb-card-top">
-          <div className="kb-card-tags">
+        {/* Row 1: Identifiers + Status & Menu */}
+        <div className="tm-card-top">
+          <div className="tm-card-id-group">
             {isAdmin && bulkDeleteMode && (
               <label
                 className="kb-select-check-label"
@@ -1594,22 +2144,37 @@ export default function TasksPanel({
                 />
               </label>
             )}
-            <span className={`tm-cat-pill ${CATEGORY_PILL_CLASS[task.category] || ''}`}>
-              {getCategoryDisplayLabel(task.category)}
-            </span>
-            <span className={`kb-priority-pill ${PRIORITY_TAG_CLASS[task.priority] || ''}`}>
-              {task.priority}
-            </span>
+            {task.iirNumber ? (
+              <span className="tm-iir-badge" title={`Assigned ${reportShort} Number`}>
+                {task.iirNumber}
+              </span>
+            ) : (
+              <span
+                className="tm-iir-pending-badge"
+                title={`${reportShort} number is generated once inspection is accepted`}
+              >
+                {reportShort} Ref No Allotment is Pending
+              </span>
+            )}
+            {task.splitGroup?.total > 1 && (
+              <span
+                className="tm-split-badge"
+                title={`Split lot ${task.splitGroup.part} of ${task.splitGroup.total}`}
+              >
+                {task.splitGroup.part}/{task.splitGroup.total}
+              </span>
+            )}
+          </div>
+
+          <div className="tm-card-status-group">
+            <span
+              className={`tm-card-priority-dot ${PRIORITY_TAG_CLASS[task.priority] || ''}`}
+              title={`${task.priority || 'Medium'} Priority`}
+            />
             <span className={`kb-status-pill ${colMeta.countClass}`}>
               <span className={`kb-col-dot ${colMeta.dotClass}`} />
               <span>{task.status}</span>
             </span>
-            {isPendingAssignedToInspector && (
-              <span className="tm-inspector-pending-pill">Assigned · Pending</span>
-            )}
-          </div>
-
-          {hasMenuActions && (
             <div className="kb-menu-wrap">
               <button
                 type="button"
@@ -1646,20 +2211,8 @@ export default function TasksPanel({
                       <ClipboardCheck size={13} strokeWidth={1.75} aria-hidden="true" />
                       <span>
                         {task.status === 'Review'
-                          ? `Review ${
-                              task.category === 'Device Inspection'
-                                ? 'FIR'
-                                : task.category === 'Vendor-line Inspection'
-                                  ? 'VIR'
-                                  : 'IIR'
-                            }`
-                          : `Work / Complete ${
-                              task.category === 'Device Inspection'
-                                ? 'FIR'
-                                : task.category === 'Vendor-line Inspection'
-                                  ? 'VIR'
-                                  : 'IIR'
-                            }`}
+                          ? `Review ${reportShort}`
+                          : `Work / Complete ${reportShort}`}
                       </span>
                     </button>
                   )}
@@ -1673,15 +2226,7 @@ export default function TasksPanel({
                       }}
                     >
                       <FileDown size={13} strokeWidth={1.75} aria-hidden="true" />
-                      <span>
-                        Download{' '}
-                        {task.category === 'Device Inspection'
-                          ? 'FIR'
-                          : task.category === 'Vendor-line Inspection'
-                            ? 'VIR'
-                            : 'IIR'}{' '}
-                        (PDF)
-                      </span>
+                      <span>Download {reportShort} (PDF)</span>
                     </button>
                   )}
                   <button
@@ -1734,53 +2279,21 @@ export default function TasksPanel({
                 </div>
               )}
             </div>
-          )}
+          </div>
         </div>
 
-        {(task.subCategory || task.taskCode) && (
-          <div className={`kb-card-subcat-row tone-${getCategoryTone(task.category)}`}>
-            {task.subCategory ? (
-              <span className="kb-subcat-label" title={task.subCategory}>
-                <span className="kb-subcat-dot" aria-hidden="true" />
-                <span className="kb-subcat-text">{task.subCategory}</span>
-              </span>
-            ) : (
-              <span />
-            )}
-            {task.taskCode && <span className="kb-code-pill">{task.taskCode}</span>}
-          </div>
-        )}
-
-        <h3 className="kb-card-title" title={task.title}>
-          {task.title}
-        </h3>
-
-        {(task.iirNumber ||
-          task.iirReport?.ncrNumber ||
-          task.iirReport?.drnNumber ||
-          task.splitGroup?.total > 1) && (
-          <div className="kb-card-refs-row">
-            {task.splitGroup?.total > 1 && (
-              <span
-                className="tm-split-badge"
-                title={`Split lot ${task.splitGroup.part} of ${task.splitGroup.total} (${task.splitGroup.totalLotQty} pcs total)`}
-              >
-                Split {task.splitGroup.part}/{task.splitGroup.total}
-              </span>
-            )}
-            {task.iirNumber && (
-              <span
-                className="tm-iir-badge"
-                title={
-                  task.category === 'Device Inspection'
-                    ? 'Assigned FIR Number'
-                    : task.category === 'Vendor-line Inspection'
-                      ? 'Assigned VIR Number'
-                      : 'Assigned IIR Number'
-                }
-              >
-                {task.iirNumber}
-              </span>
+        {/* Row 2: Title + Category Subtitle */}
+        <div className="tm-card-head">
+          <h3 className="tm-card-title" title={task.title}>
+            {task.title}
+          </h3>
+          <div className="tm-card-subline">
+            <span>{getCategoryDisplayLabel(task.category)}</span>
+            {task.subCategory && (
+              <>
+                <span className="tm-card-dot-sep" aria-hidden="true">·</span>
+                <span>{task.subCategory}</span>
+              </>
             )}
             {task.iirReport?.ncrNumber && (
               <span className="tm-ncr-badge" title="Linked Non-Conformance Report">
@@ -1793,57 +2306,49 @@ export default function TasksPanel({
               </span>
             )}
           </div>
-        )}
-
-        {detailPairs.length > 0 && (
-          <div className="kb-details-box">
-            <div className="kb-details-grid">
-              {detailPairs.map((pair) => (
-                <div key={pair.label} className="kb-detail-item">
-                  <span className="kb-detail-label">{pair.label}</span>
-                  <span className="kb-detail-value" title={pair.value}>
-                    {pair.value}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        <div className={`kb-overview-strip is-${overview.tone}`} title={overview.summary}>
-          <span className="kb-overview-label">
-            <strong>{overview.label}</strong>
-          </span>
-          <span className="kb-overview-owner">{overview.nextOwner}</span>
         </div>
 
-        <div className="kb-card-bottom">
-          <div className="kb-progress-block">
-            <div className="kb-progress-header">
-              <span>
-                Progress <strong>{progressCount}/4</strong>
-              </span>
-              {(task.iirReport?.disposition || dueDateLabel) && (
-                <span>
-                  {task.iirReport?.disposition || `Due ${dueDateLabel}`}
+        {/* Row 3: Essential Non-Empty Details */}
+        {essentialPairs.length > 0 && (
+          <div className="tm-card-meta-grid">
+            {essentialPairs.map((pair) => (
+              <div key={pair.label} className="tm-card-meta-item">
+                <span className="tm-card-meta-label">{pair.label}</span>
+                <span className="tm-card-meta-value" title={pair.value}>
+                  {pair.value}
                 </span>
-              )}
-            </div>
-            <div className="kb-progress-segments">
-              {[1, 2, 3, 4].map((step) => (
-                <span
-                  key={step}
-                  className={`kb-progress-bar ${
-                    step <= progressCount
-                      ? `is-filled stage-${colMeta.id.toLowerCase().replace(/\s+/g, '-')}`
-                      : ''
-                  }`}
-                />
-              ))}
-            </div>
+              </div>
+            ))}
           </div>
+        )}
 
-          <div className="kb-card-footer">
+        {/* Row 4: Progress + Actionable Status Note */}
+        <div className="tm-card-progress-wrap">
+          <div className="tm-card-progress-meta">
+            <span className={`tm-card-next-note is-${overview.tone}`} title={overview.summary}>
+              {overview.label}
+            </span>
+            <span className="tm-card-progress-frac">
+              {dueDateLabel ? `Due ${dueDateLabel} · ` : ''}
+              <strong>{progressCount}/4</strong>
+            </span>
+          </div>
+          <div className="kb-progress-segments">
+            {[1, 2, 3, 4].map((step) => (
+              <span
+                key={step}
+                className={`kb-progress-bar ${
+                  step <= progressCount
+                    ? `is-filled stage-${colMeta.id.toLowerCase().replace(/\s+/g, '-')}`
+                    : ''
+                }`}
+              />
+            ))}
+          </div>
+        </div>
+
+        {/* Row 5: Assignee + Primary Action */}
+        <div className="kb-card-footer tm-card-footer">
           {(() => {
             const assigneesList = getAssignedInspectorsList(task);
             const assigneesLabel = getTaskAssigneesLabel(task);
@@ -1869,12 +2374,12 @@ export default function TasksPanel({
           <div className="kb-footer-right">
             <button
               type="button"
-              className="kb-advance-btn"
+              className="tm-card-icon-btn"
               onClick={() => handleOpenTaskTimeline(task)}
-              title="View current status overview and activity timeline"
+              aria-label={`Timeline for ${task.taskCode}`}
+              title="Overview & Timeline"
             >
-              <Clock size={12} strokeWidth={1.85} aria-hidden="true" />
-              <span>Timeline</span>
+              <Clock size={14} strokeWidth={1.85} aria-hidden="true" />
             </button>
 
             {task.status === 'Complete' ? (
@@ -1882,22 +2387,10 @@ export default function TasksPanel({
                 type="button"
                 className="kb-advance-btn is-view-iir"
                 onClick={() => handleOpenTaskIir(task)}
-                title={`View completed Inspection Report (${
-                  task.category === 'Device Inspection'
-                    ? 'FIR'
-                    : task.category === 'Vendor-line Inspection'
-                      ? 'VIR'
-                      : 'IIR'
-                })`}
+                title={`View completed Inspection Report (${reportShort})`}
               >
                 <FileCheck2 size={12} strokeWidth={1.85} aria-hidden="true" />
-                <span>
-                  {task.category === 'Device Inspection'
-                    ? 'View FIR'
-                    : task.category === 'Vendor-line Inspection'
-                      ? 'View VIR'
-                      : 'View IIR'}
-                </span>
+                <span>View {reportShort}</span>
               </button>
             ) : canAccept ? (
               <button
@@ -1907,12 +2400,12 @@ export default function TasksPanel({
                 title="Accept task to begin QC and lock deletion"
               >
                 <Check size={12} strokeWidth={2.2} aria-hidden="true" />
-                <span>Accept Task</span>
+                <span>Accept</span>
               </button>
             ) : !accepted && isAssigner ? (
               <span
                 className="kb-locked-pill is-pending"
-                title={`Waiting for ${task.assignedTo || 'assignee'} to accept. You can edit or delete until accepted.`}
+                title={`Waiting for ${task.assignedTo || 'assignee'} to accept.`}
               >
                 <span>Pending Accept</span>
               </span>
@@ -1923,39 +2416,14 @@ export default function TasksPanel({
                 onClick={() => handleOpenTaskIir(task)}
                 title={
                   task.status === 'Review'
-                    ? `Open Approver Review for ${
-                        task.category === 'Device Inspection'
-                          ? 'FIR'
-                          : task.category === 'Vendor-line Inspection'
-                            ? 'VIR'
-                            : 'IIR & NCR'
-                      }`
-                    : `Open QC Workspace to Complete ${
-                        task.category === 'Device Inspection'
-                          ? 'FIR'
-                          : task.category === 'Vendor-line Inspection'
-                            ? 'VIR'
-                            : 'IIR'
-                      }`
+                    ? `Open Approver Review for ${reportShort}`
+                    : `Open QC Workspace to Complete ${reportShort}`
                 }
               >
-                <ClipboardCheck size={12} strokeWidth={1.85} aria-hidden="true" />
                 <span>
                   {task.status === 'Review'
-                    ? `Review ${
-                        task.category === 'Device Inspection'
-                          ? 'FIR'
-                          : task.category === 'Vendor-line Inspection'
-                            ? 'VIR'
-                            : 'IIR'
-                      } →`
-                    : `Complete ${
-                        task.category === 'Device Inspection'
-                          ? 'FIR'
-                          : task.category === 'Vendor-line Inspection'
-                            ? 'VIR'
-                            : 'IIR'
-                      } →`}
+                    ? `Review ${reportShort} →`
+                    : `Complete ${reportShort} →`}
                 </span>
               </button>
             ) : task.status === 'Review' ? (
@@ -1963,19 +2431,9 @@ export default function TasksPanel({
                 type="button"
                 className="kb-locked-pill is-pending kb-review-view-btn"
                 onClick={() => handleOpenTaskIir(task)}
-                title={`Submitted for ${
-                  (task.assignedByRole === 'QC Inspector'
-                    ? task.taskApprovedByName || task.taskApprovedBy
-                    : assignerLabel) || 'assigned Manager/Engineer'
-                } review — click to view ${
-                  task.category === 'Device Inspection'
-                    ? 'FIR'
-                    : task.category === 'Vendor-line Inspection'
-                      ? 'VIR'
-                      : 'IIR'
-                }`}
+                title={`Submitted for review — click to view ${reportShort}`}
               >
-                <span>QC Review · View</span>
+                <span>View Review</span>
               </button>
             ) : (
               isRestricted && (
@@ -1994,24 +2452,39 @@ export default function TasksPanel({
             )}
           </div>
         </div>
-        </div>
       </article>
     );
   }
 
   return (
     <section className="kb-shell" aria-label="Task Manager">
-      <div className="kb-header-bar">
+      <div className="tm-sticky-header">
+        <div className="kb-header-bar">
         <div className="kb-brand-title">
-          <span className="kb-brand-square">
+          <span className="kb-brand-square" aria-hidden="true">
             <TaskLogoMark />
           </span>
-          <h1>Task Manager</h1>
+          <div className="tm-header-copy">
+            <div className="tm-header-title-row">
+              <h1>Task Manager</h1>
+              <span className="tm-header-count-pill" title={`${visibleItems.length} visible tasks`}>
+                {visibleItems.length}
+              </span>
+              {(loading || syncing || isFilterSyncing) && (
+                <SyncStatusBadge
+                  label={isFilterSyncing ? 'Syncing filtered...' : 'Syncing...'}
+                />
+              )}
+            </div>
+            <p className="tm-header-subtitle">
+              {isQcInspectorOnly
+                ? 'View, accept, and execute your assigned quality inspection tasks.'
+                : 'Assign, track, and execute IIR, FIR, and VIR quality inspections across stages.'}
+            </p>
+          </div>
         </div>
 
         <div className="kb-header-right">
-          {loading && <SyncStatusBadge label="Syncing tasks..." />}
-
           <div className="kb-search-box">
             <span className="kb-search-icon" aria-hidden="true">
               <Search size={15} strokeWidth={1.75} />
@@ -2020,7 +2493,7 @@ export default function TasksPanel({
               type="search"
               autoComplete="off"
               aria-label="Search tasks"
-              placeholder="Search..."
+              placeholder="Search task, IIR/FIR/VIR, part..."
               value={search}
               disabled={loading}
               onChange={(e) => setSearch(e.target.value)}
@@ -2143,202 +2616,210 @@ export default function TasksPanel({
         );
       })()}
 
-      {/* Task Manager Filters & Hierarchy Controls */}
+      {/* Simple SaaS Task Manager Toolbar: Stage Tabs + Filter + Sort By + View Mode */}
       <div className="tm-filter-bar" role="region" aria-label="Task Manager filters and view options">
-        <div
-          ref={statusTabsRef}
-          className="ncr-filter-row qms-sliding-tablist"
-          role="tablist"
-          aria-label="Filter tasks by status"
-          style={{ marginBottom: 0 }}
-        >
-          {['All', ...TASK_STAGES].map((st) => {
-            const active = statusFilter === st;
-            const colMeta = KANBAN_COLUMNS.find((c) => c.id === st);
-            return (
-              <button
-                key={st}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                className={`ncr-filter-tab ${active ? 'is-active' : ''}`}
-                onClick={() => setStatusFilter(st)}
-              >
-                <span>{colMeta ? colMeta.label : 'All Tasks'}</span>
-                <span className="ncr-filter-count">{statusCounts[st] ?? 0}</span>
-              </button>
-            );
-          })}
-          {statusTabIndicator.ready && (
-            <span
-              className="qms-tab-indicator"
-              aria-hidden="true"
-              style={{
-                width: `${statusTabIndicator.width}px`,
-                transform: `translate3d(${statusTabIndicator.left}px, ${statusTabIndicator.top}px, 0)`,
-              }}
-            />
-          )}
-        </div>
+        <div className="tm-simple-toolbar">
+          <div
+            className="ncr-filter-row tm-simple-stage-tabs"
+            role="tablist"
+            aria-label="Filter tasks by workflow stage"
+          >
+            {['All', ...TASK_STAGES].map((st) => {
+              const active = statusFilter === st;
+              const colMeta = KANBAN_COLUMNS.find((c) => c.id === st);
+              return (
+                <button
+                  key={st}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={`ncr-filter-tab ${active ? 'is-active' : ''}`}
+                  onClick={() => {
+                    setStatusFilter(st);
+                    triggerRealtimeFilterSync();
+                  }}
+                >
+                  {colMeta && <span className={`kb-dot ${colMeta.dotClass}`} aria-hidden="true" />}
+                  <span>{colMeta ? colMeta.label : 'All'}</span>
+                  <span className="ncr-filter-count">{statusCounts[st] ?? 0}</span>
+                </button>
+              );
+            })}
+          </div>
 
-        <div className="tm-filter-toolbar">
-          <div className="tm-filter-selects">
-            {categoryFilterChoices.length > 1 && (
-              <div className="tm-filter-select-item">
-                <CustomSelect
-                  ariaLabel="Filter by category"
-                  value={categoryFilter}
-                  options={[
-                    { value: 'All', label: 'All Categories' },
-                    ...categoryFilterChoices,
-                  ]}
-                  onChange={(val) => setCategoryFilter(val || 'All')}
-                />
-              </div>
-            )}
+          <div className="tm-simple-controls">
+            <button
+              type="button"
+              className={`tm-filter-trigger ${filterModalOpen ? 'is-open' : ''} ${
+                activePopoverFilterCount > 0 ? 'has-active' : ''
+              }`}
+              aria-haspopup="dialog"
+              aria-expanded={filterModalOpen}
+              onClick={openFilterModal}
+            >
+              <SlidersHorizontal size={14} strokeWidth={1.85} aria-hidden="true" />
+              <span>Filter</span>
+              {activePopoverFilterCount > 0 && (
+                <span className="tm-filter-badge">{activePopoverFilterCount}</span>
+              )}
+            </button>
 
-            <div className="tm-filter-select-item">
+            <div className="tm-sort-select">
               <CustomSelect
-                ariaLabel="Filter by priority"
-                value={priorityFilter}
+                ariaLabel="Sort tasks by"
+                value={sortBy}
+                searchable={false}
+                triggerPrefix="Sort By:"
+                menuClassName="tm-compact-select-menu"
                 options={[
-                  { value: 'All', label: 'All Priorities' },
-                  { value: 'High', label: 'High Priority' },
-                  { value: 'Medium', label: 'Medium Priority' },
-                  { value: 'Low', label: 'Low Priority' },
-                ]}
-                onChange={(val) => setPriorityFilter(val || 'All')}
-              />
-            </div>
-
-            {isQcInspectorOnly ? (
-              <div className="tm-filter-select-item">
-                <CustomSelect
-                  ariaLabel="Filter by assignment"
-                  value={assignmentScope}
-                  options={[
-                    { value: 'All', label: 'My Tasks & Unassigned' },
-                    { value: 'Assigned to Me', label: 'Assigned to Me' },
-                    { value: 'Unassigned', label: 'Unassigned' },
-                  ]}
-                  onChange={(val) => setAssignmentScope(val || 'All')}
-                />
-              </div>
-            ) : (
-              assigneeFilterOptions.length > 1 && (
-                <div className="tm-filter-select-item">
-                  <CustomSelect
-                    ariaLabel="Filter by assignee"
-                    value={assigneeFilter === 'All' ? 'All Assignees' : assigneeFilter}
-                    options={assigneeFilterOptions}
-                    inlineSearch
-                    onChange={(val) =>
-                      setAssigneeFilter(!val || val === 'All Assignees' ? 'All' : val)
-                    }
-                  />
-                </div>
-              )
-            )}
-
-            <div className="tm-filter-select-item">
-              <CustomSelect
-                ariaLabel="Filter by date"
-                value={dateFilter}
-                options={[
-                  { value: 'All', label: 'All Dates' },
-                  { value: 'Today', label: 'Today' },
-                  { value: 'Yesterday', label: 'Yesterday' },
-                  { value: 'Last 7 Days', label: 'Last 7 Days' },
-                  { value: 'This Month', label: 'This Month' },
-                  { value: 'Custom', label: 'Custom Date' },
+                  { value: 'recent', label: 'Last Accessed' },
+                  { value: 'newest', label: 'Newest Created' },
+                  { value: 'oldest', label: 'Oldest Created' },
+                  { value: 'updated', label: 'Recently Updated' },
+                  { value: 'priority', label: 'Priority (High → Low)' },
+                  { value: 'status', label: 'Workflow Stage' },
+                  { value: 'code', label: 'Task Code (A → Z)' },
                 ]}
                 onChange={(val) => {
-                  const nextVal = val || 'All';
-                  setDateFilter(nextVal);
-                  if (nextVal === 'Custom' && !customDate) {
-                    const now = new Date();
-                    const yyyy = now.getFullYear();
-                    const mm = String(now.getMonth() + 1).padStart(2, '0');
-                    const dd = String(now.getDate()).padStart(2, '0');
-                    setCustomDate(`${yyyy}-${mm}-${dd}`);
-                  }
+                  setSortBy(val || 'recent');
+                  triggerRealtimeFilterSync();
                 }}
               />
             </div>
 
-            {dateFilter === 'Custom' && (
-              <div className="tm-filter-select-item" style={{ minWidth: 150 }}>
-                <input
-                  type="date"
-                  aria-label="Custom task date"
-                  value={customDate}
-                  onChange={(e) => setCustomDate(e.target.value)}
-                  style={{
-                    height: 36,
-                    padding: '0 10px',
-                    borderRadius: 8,
-                    border: '1px solid #cbd5e1',
-                    fontSize: '0.82rem',
-                    background: '#ffffff',
-                  }}
-                />
-              </div>
-            )}
-
-            <div className="tm-filter-select-item">
+            <div className="tm-view-select">
               <CustomSelect
-                ariaLabel="Sort tasks by"
-                value={sortBy}
+                ariaLabel="View tasks by"
+                value={viewMode}
+                searchable={false}
+                triggerPrefix="View By:"
+                menuClassName="tm-compact-select-menu"
                 options={[
-                  { value: 'recent', label: 'Sort: Last Accessed / Created' },
-                  { value: 'newest', label: 'Sort: Newest Created' },
-                  { value: 'oldest', label: 'Sort: Oldest Created' },
-                  { value: 'updated', label: 'Sort: Recently Updated' },
-                  { value: 'priority', label: 'Sort: Priority (High → Low)' },
-                  { value: 'status', label: 'Sort: Workflow Stage' },
-                  { value: 'code', label: 'Sort: Task Code (A → Z)' },
+                  { value: 'grid', label: 'Cards' },
+                  { value: 'table', label: 'Table' },
+                  { value: 'board', label: 'Board' },
                 ]}
-                onChange={(val) => setSortBy(val || 'recent')}
+                onChange={(val) => {
+                  handleChangeViewMode(val || 'grid');
+                }}
               />
             </div>
+          </div>
+        </div>
 
+        {(activePopoverFilterCount > 0 || search.trim().length > 0) && (
+          <div className="tm-active-chips">
+            <span className="tm-filter-result-count">
+              Showing <strong>{filtered.length}</strong> task{filtered.length === 1 ? '' : 's'}
+            </span>
+            {categoryFilter !== 'All' && (
+              <button
+                type="button"
+                className="tm-active-chip"
+                onClick={() => {
+                  setCategoryFilter('All');
+                  triggerRealtimeFilterSync();
+                }}
+              >
+                <span>Category: {categoryFilter}</span>
+                <X size={12} aria-hidden="true" />
+              </button>
+            )}
+            {priorityFilter !== 'All' && (
+              <button
+                type="button"
+                className="tm-active-chip"
+                onClick={() => {
+                  setPriorityFilter('All');
+                  triggerRealtimeFilterSync();
+                }}
+              >
+                <span>Priority: {priorityFilter}</span>
+                <X size={12} aria-hidden="true" />
+              </button>
+            )}
+            {isQcInspectorOnly && assignmentScope !== 'All' && (
+              <button
+                type="button"
+                className="tm-active-chip"
+                onClick={() => {
+                  setAssignmentScope('All');
+                  triggerRealtimeFilterSync();
+                }}
+              >
+                <span>{assignmentScope}</span>
+                <X size={12} aria-hidden="true" />
+              </button>
+            )}
+            {!isQcInspectorOnly && assigneeFilter !== 'All' && assigneeFilter !== 'All Assignees' && (
+              <button
+                type="button"
+                className="tm-active-chip"
+                onClick={() => {
+                  setAssigneeFilter('All');
+                  triggerRealtimeFilterSync();
+                }}
+              >
+                <span>Assignee: {assigneeFilter}</span>
+                <X size={12} aria-hidden="true" />
+              </button>
+            )}
+            {dateFilter !== 'All' && (
+              <button
+                type="button"
+                className="tm-active-chip"
+                onClick={() => {
+                  setDateFilter('All');
+                  setDateFrom('');
+                  setDateTo('');
+                  triggerRealtimeFilterSync();
+                }}
+              >
+                <span>
+                  Date:{' '}
+                  {dateFilter === 'Custom'
+                    ? dateFrom && dateTo
+                      ? `${dateFrom} → ${dateTo}`
+                      : dateFrom
+                        ? `From ${dateFrom}`
+                        : dateTo
+                          ? `Until ${dateTo}`
+                          : 'Custom Range'
+                    : dateFilter}
+                </span>
+                <X size={12} aria-hidden="true" />
+              </button>
+            )}
+            {search.trim().length > 0 && (
+              <button
+                type="button"
+                className="tm-active-chip"
+                onClick={() => {
+                  setSearch('');
+                  triggerRealtimeFilterSync();
+                }}
+              >
+                <span>Search: “{search.trim()}”</span>
+                <X size={12} aria-hidden="true" />
+              </button>
+            )}
             {hasActiveFilters && (
               <button
                 type="button"
-                className="btn btn-ghost tm-btn-icon"
+                className="tm-filter-clear-link"
                 onClick={resetAllFilters}
               >
-                <RotateCcw size={13} strokeWidth={1.85} aria-hidden="true" />
-                <span>Reset Filters</span>
+                <RotateCcw size={12} strokeWidth={1.85} aria-hidden="true" />
+                <span>Reset all</span>
               </button>
             )}
           </div>
-
-          <div className="tm-view-toggle" role="group" aria-label="Task view mode">
-            <button
-              type="button"
-              className={`tm-view-btn ${viewMode === 'grid' ? 'is-active' : ''}`}
-              title="List tasks prioritized by urgency and status"
-              onClick={() => setViewMode('grid')}
-            >
-              <LayoutGrid size={14} strokeWidth={1.85} aria-hidden="true" />
-              <span>List</span>
-            </button>
-            <button
-              type="button"
-              className={`tm-view-btn ${viewMode === 'board' ? 'is-active' : ''}`}
-              title="View tasks grouped by Workflow Stage columns"
-              onClick={() => setViewMode('board')}
-            >
-              <Columns3 size={14} strokeWidth={1.85} aria-hidden="true" />
-              <span>Board</span>
-            </button>
-          </div>
+        )}
         </div>
       </div>
 
-      {/* Task Views: List (User POV Priority Order) / Board */}
-      {loading ? (
+      {/* Task Views: Table / Cards / Board */}
+      {loading || isFilterSyncing ? (
         <TasksSkeletonGrid count={6} />
       ) : filtered.length === 0 ? (
         <div className="empty-state">
@@ -2377,11 +2858,283 @@ export default function TasksPanel({
             );
           })}
         </div>
+      ) : viewMode === 'table' ? (
+        <>
+          <div className="tm-table-wrap section-transition">
+            <table className="tm-table" aria-label="Tasks table">
+              <thead>
+                <tr>
+                  {isAdmin && bulkDeleteMode && <th style={{ width: 36 }} aria-label="Select" />}
+                  <th>Task &amp; Ref</th>
+                  <th>Title &amp; Category</th>
+                  <th>Lot / Part Details</th>
+                  <th>Assignee</th>
+                  <th>Priority</th>
+                  <th>Stage</th>
+                  <th style={{ textAlign: 'right' }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>{paginatedTasks.map(renderTaskTableRow)}</tbody>
+            </table>
+          </div>
+        </>
       ) : (
-        <div className="kb-cards-grid section-transition">
-          {filtered.map(renderTaskCard)}
-        </div>
+        <>
+          <div className="kb-cards-grid section-transition">
+            {paginatedTasks.map(renderTaskCard)}
+          </div>
+        </>
       )}
+
+      {!loading && !isFilterSyncing && viewMode !== 'board' && filtered.length > PAGE_SIZE && (
+        <nav className="tm-pagination-bar" aria-label="Task pagination">
+          <span className="tm-pagination-info">
+            Showing{' '}
+            <strong>
+              {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filtered.length)}
+            </strong>{' '}
+            of <strong>{filtered.length}</strong> tasks
+          </span>
+
+          <div className="tm-pagination-btns">
+            <button
+              type="button"
+              className="btn btn-ghost tm-page-nav-btn"
+              disabled={safePage <= 1}
+              onClick={() => goToPage(safePage - 1)}
+            >
+              <ArrowLeft size={14} strokeWidth={1.85} aria-hidden="true" />
+              <span>Previous</span>
+            </button>
+
+            <div className="tm-page-numbers" role="group" aria-label="Pages">
+              {pageNumbers.map((item) =>
+                typeof item === 'string' ? (
+                  <span key={item} className="tm-page-ellipsis" aria-hidden="true">
+                    …
+                  </span>
+                ) : (
+                  <button
+                    key={item}
+                    type="button"
+                    aria-current={item === safePage ? 'page' : undefined}
+                    className={`tm-page-num ${item === safePage ? 'is-active' : ''}`}
+                    onClick={() => goToPage(item)}
+                  >
+                    {item}
+                  </button>
+                )
+              )}
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-ghost tm-page-nav-btn"
+              disabled={safePage >= totalPages}
+              onClick={() => goToPage(safePage + 1)}
+            >
+              <span>Next</span>
+              <ArrowRight size={14} strokeWidth={1.85} aria-hidden="true" />
+            </button>
+          </div>
+        </nav>
+      )}
+
+      {/* Filter Modal */}
+      <Modal
+        open={filterModalOpen}
+        label="Filter Tasks"
+        cardClassName="tm-filter-modal-card"
+        onClose={() => setFilterModalOpen(false)}
+      >
+        <div className="tm-filter-modal-head">
+          <div className="tm-filter-modal-title-wrap">
+            <span className="tm-filter-modal-icon" aria-hidden="true">
+              <SlidersHorizontal size={16} strokeWidth={2} />
+            </span>
+            <div>
+              <h3>Filter Tasks</h3>
+              <p className="tm-filter-modal-sub">
+                Narrow down tasks by category, priority, date range, or assignee.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="tm-filter-close-btn"
+            aria-label="Close filter modal"
+            onClick={() => setFilterModalOpen(false)}
+          >
+            <X size={16} strokeWidth={2} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="tm-filter-modal-body">
+          <div className="tm-filter-section">
+            <span className="tm-filter-section-label">Inspection Category</span>
+            <div className="tm-filter-pills" role="group" aria-label="Inspection Category">
+              <button
+                type="button"
+                className={`tm-filter-pill ${draftCategory === 'All' ? 'is-active' : ''}`}
+                onClick={() => setDraftCategory('All')}
+              >
+                <span>All Categories</span>
+                <span className="tm-filter-pill-count">{categoryCounts.All ?? 0}</span>
+              </button>
+              {categoryFilterChoices.map((cat) => (
+                <button
+                  key={cat.value}
+                  type="button"
+                  className={`tm-filter-pill ${draftCategory === cat.value ? 'is-active' : ''}`}
+                  onClick={() => setDraftCategory(cat.value)}
+                >
+                  <span>{cat.label}</span>
+                  <span className="tm-filter-pill-count">{categoryCounts[cat.value] ?? 0}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="tm-filter-section">
+            <span className="tm-filter-section-label">Priority</span>
+            <div className="tm-priority-segment" role="group" aria-label="Priority">
+              {[
+                { value: 'All', label: 'All Priorities', dot: null },
+                { value: 'High', label: 'High', dot: 'is-high' },
+                { value: 'Medium', label: 'Medium', dot: 'is-medium' },
+                { value: 'Low', label: 'Low', dot: 'is-low' },
+              ].map((p) => (
+                <button
+                  key={p.value}
+                  type="button"
+                  className={`tm-priority-seg-btn ${draftPriority === p.value ? 'is-active' : ''}`}
+                  onClick={() => setDraftPriority(p.value)}
+                >
+                  {p.dot && <span className={`tm-priority-dot ${p.dot}`} aria-hidden="true" />}
+                  <span>{p.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="tm-filter-section">
+            <span className="tm-filter-section-label">Date Range</span>
+            <div className="tm-filter-pills" role="group" aria-label="Date Range Presets">
+              {[
+                { value: 'All', label: 'All Dates' },
+                { value: 'Today', label: 'Today' },
+                { value: 'Yesterday', label: 'Yesterday' },
+                { value: 'Last 7 Days', label: 'Last 7 Days' },
+                { value: 'This Month', label: 'This Month' },
+                { value: 'Custom', label: 'Custom Range' },
+              ].map((d) => (
+                <button
+                  key={d.value}
+                  type="button"
+                  className={`tm-filter-pill ${draftDate === d.value ? 'is-active' : ''}`}
+                  onClick={() => handleSelectDraftDatePreset(d.value)}
+                >
+                  {d.label}
+                </button>
+              ))}
+            </div>
+            <div className="tm-date-range-inputs">
+              <div className="tm-filter-field">
+                <span>From Date</span>
+                <input
+                  type="date"
+                  aria-label="Filter from date"
+                  className="tm-filter-date-input"
+                  value={draftDateFrom}
+                  max={draftDateTo || undefined}
+                  onChange={(e) => {
+                    setDraftDate('Custom');
+                    setDraftDateFrom(e.target.value);
+                  }}
+                />
+              </div>
+              <div className="tm-filter-field">
+                <span>To Date</span>
+                <input
+                  type="date"
+                  aria-label="Filter to date"
+                  className="tm-filter-date-input"
+                  value={draftDateTo}
+                  min={draftDateFrom || undefined}
+                  onChange={(e) => {
+                    setDraftDate('Custom');
+                    setDraftDateTo(e.target.value);
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="tm-filter-section">
+            {isQcInspectorOnly ? (
+              <div className="tm-filter-field">
+                <span>Assignment Scope</span>
+                <CustomSelect
+                  ariaLabel="Filter by assignment"
+                  value={draftAssignmentScope}
+                  options={[
+                    { value: 'All', label: 'My Tasks & Unassigned' },
+                    { value: 'Assigned to Me', label: 'Assigned to Me' },
+                    { value: 'Unassigned', label: 'Unassigned' },
+                  ]}
+                  onChange={(val) => setDraftAssignmentScope(val || 'All')}
+                />
+              </div>
+            ) : (
+              <div className="tm-filter-field">
+                <span>Assignee</span>
+                <CustomSelect
+                  ariaLabel="Filter by assignee"
+                  value={draftAssignee === 'All' ? 'All Assignees' : draftAssignee}
+                  options={assigneeFilterOptions}
+                  inlineSearch
+                  onChange={(val) =>
+                    setDraftAssignee(!val || val === 'All Assignees' ? 'All' : val)
+                  }
+                />
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="tm-filter-modal-foot">
+          <div className="tm-filter-modal-foot-left">
+            <span className="tm-filter-result-count">
+              <strong>{draftMatchCount}</strong> matching task
+              {draftMatchCount === 1 ? '' : 's'}
+            </span>
+            <button
+              type="button"
+              className="tm-filter-clear-link"
+              onClick={resetDraftFilters}
+            >
+              <RotateCcw size={12} strokeWidth={1.85} aria-hidden="true" />
+              <span>Reset all</span>
+            </button>
+          </div>
+          <div className="tm-filter-modal-foot-actions">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => setFilterModalOpen(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn-kb-new"
+              onClick={applyFilterModal}
+            >
+              Apply Filters
+            </button>
+          </div>
+        </div>
+      </Modal>
 
       {/* 3-Step Category, Sub-category & Task Creation Modal Flow */}
       <Modal
@@ -2708,6 +3461,38 @@ export default function TasksPanel({
                         required={field.required}
                         onChange={(nextVal) => updateDetailField(field.key, nextVal)}
                       />
+                    ) : field.key === 'partNumber' &&
+                      (() => {
+                        const selectedPartKey = String(
+                          form.details?.partName || form.details?.assemblyName || ''
+                        )
+                          .trim()
+                          .toLowerCase();
+                        return Boolean(
+                          selectedPartKey && dbMasterRefs.partNumberByPart?.[selectedPartKey]
+                        );
+                      })() ? (
+                      <input
+                        id={`detail-${field.key}`}
+                        type="text"
+                        readOnly
+                        disabled
+                        title="Part No is locked to the selected Part Name in Masters"
+                        value={
+                          dbMasterRefs.partNumberByPart[
+                            String(form.details?.partName || form.details?.assemblyName || '')
+                              .trim()
+                              .toLowerCase()
+                          ] ||
+                          form.details?.[field.key] ||
+                          ''
+                        }
+                        style={{
+                          backgroundColor: '#f1f5f9',
+                          color: '#334155',
+                          cursor: 'not-allowed',
+                        }}
+                      />
                     ) : SUGGESTION_FIELD_KEYS.has(field.key) ? (
                       <CustomSelect
                         id={`detail-${field.key}`}
@@ -2715,6 +3500,7 @@ export default function TasksPanel({
                         placeholder={field.placeholder}
                         value={form.details?.[field.key] ?? ''}
                         options={fieldSuggestionsByKey[field.key] || []}
+                        allowCustom={field.key === 'partNumber'}
                         inlineSearch
                         searchable
                         advanceOnEnter

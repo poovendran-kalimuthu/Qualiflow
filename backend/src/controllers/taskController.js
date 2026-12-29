@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import ExcelJS from 'exceljs';
 import {
   CHECKPOINT_SUBCATEGORIES,
   IirCounter,
@@ -481,8 +482,113 @@ export async function listAssignees(req, res, next) {
   }
 }
 
-async function recordMasterReferencesFromDetails() {
-  // Masters are managed exclusively in the MasterReference collection; do not auto-upsert from tasks.
+async function resolveLockedPartNumberInDetails(details) {
+  if (!details || typeof details !== 'object') return;
+  const partName = String(details.partName || details.assemblyName || '').trim();
+  if (!partName) return;
+  try {
+    const existingPart = await MasterReference.findOne({
+      type: 'part',
+      normalizedValue: partName.toLowerCase(),
+    }).lean();
+    const lockedNo = String(existingPart?.linkedValue || '').trim();
+    if (lockedNo) {
+      details.partNumber = lockedNo;
+    }
+  } catch {
+    // Non-blocking lookup
+  }
+}
+
+async function recordMasterReferencesFromDetails({ details, actorEmail = '' } = {}) {
+  // Masters are managed exclusively in the MasterReference collection; only combine
+  // a newly entered Part No onto an existing Part Name that has no linkedValue yet.
+  try {
+    const partName = String(details?.partName || details?.assemblyName || '').trim();
+    const partNumber = String(details?.partNumber || '').trim();
+    if (!partName || !partNumber) return;
+
+    const existingPart = await MasterReference.findOne({
+      type: 'part',
+      normalizedValue: partName.toLowerCase(),
+    });
+    if (existingPart && !String(existingPart.linkedValue || '').trim()) {
+      existingPart.linkedValue = partNumber;
+      await existingPart.save();
+
+      await MasterReference.updateOne(
+        { type: 'partNumber', normalizedValue: partNumber.toLowerCase() },
+        {
+          $setOnInsert: {
+            type: 'partNumber',
+            value: partNumber,
+            normalizedValue: partNumber.toLowerCase(),
+            createdBy: normalizeEmail(actorEmail),
+          },
+        },
+        { upsert: true }
+      );
+
+      publishQmsEvent({
+        scope: 'tasks',
+        action: 'update_master_refs',
+        actorEmail: normalizeEmail(actorEmail),
+      });
+    }
+  } catch {
+    // Non-blocking master sync
+  }
+}
+
+let hasBackfilledPartNumbers = false;
+
+async function backfillPartNumbersFromPreviousTasks(savedRefs) {
+  if (hasBackfilledPartNumbers) return false;
+  hasBackfilledPartNumbers = true;
+
+  const unlinkedParts = savedRefs.filter(
+    (ref) => ref.type === 'part' && !String(ref.linkedValue || '').trim()
+  );
+  if (unlinkedParts.length === 0) return false;
+
+  const historicalTasks = await Task.find(
+    {
+      $or: [
+        { 'details.partName': { $exists: true, $ne: '' } },
+        { 'details.assemblyName': { $exists: true, $ne: '' } },
+      ],
+      'details.partNumber': { $exists: true, $ne: '' },
+    },
+    { 'details.partName': 1, 'details.assemblyName': 1, 'details.partNumber': 1 }
+  )
+    .sort({ updatedAt: -1, createdAt: -1 })
+    .lean();
+
+  if (!historicalTasks.length) return false;
+
+  const partNoMap = new Map();
+  for (const t of historicalTasks) {
+    const pName = String(t?.details?.partName || t?.details?.assemblyName || '').trim();
+    const pNo = String(t?.details?.partNumber || '').trim();
+    if (!pName || !pNo) continue;
+    const key = pName.toLowerCase();
+    if (!partNoMap.has(key)) {
+      partNoMap.set(key, pNo);
+    }
+  }
+
+  let updatedAny = false;
+  for (const partRef of unlinkedParts) {
+    const matchedNo = partNoMap.get(String(partRef.normalizedValue || partRef.value || '').toLowerCase());
+    if (!matchedNo) continue;
+    await MasterReference.updateOne(
+      { _id: partRef._id, $or: [{ linkedValue: '' }, { linkedValue: { $exists: false } }] },
+      { $set: { linkedValue: matchedNo } }
+    );
+    partRef.linkedValue = matchedNo;
+    updatedAny = true;
+  }
+  return updatedAny;
 }
 
 export async function listMasterReferences(req, res, next) {
@@ -493,6 +599,8 @@ export async function listMasterReferences(req, res, next) {
         ? MasterFormatConfig.findById('default').lean()
         : Promise.resolve(null),
     ]);
+
+    await backfillPartNumbersFromPreviousTasks(savedRefs);
 
     const maps = {
       vendor: new Map(),
@@ -514,9 +622,15 @@ export async function listMasterReferences(req, res, next) {
       return false;
     };
 
+    const partNumberByPart = {};
     for (const ref of savedRefs) {
       if (maps[ref.type]) {
         addVal(ref.type, ref.value);
+        if (ref.type === 'part' && String(ref.linkedValue || '').trim()) {
+          const linked = String(ref.linkedValue).trim();
+          partNumberByPart[String(ref.value).trim().toLowerCase()] = linked;
+          addVal('partNumber', linked);
+        }
       }
     }
 
@@ -544,6 +658,7 @@ export async function listMasterReferences(req, res, next) {
       parts: sortAlpha(Array.from(maps.part.values())),
       devices: sortAlpha(Array.from(maps.device.values())),
       partNumbers: sortAlpha(Array.from(maps.partNumber.values())),
+      partNumberByPart,
       parameters: sortAlpha(Array.from(maps.parameter.values())),
       rejectionReasons: sortAlpha(Array.from(maps.rejectionReason.values())),
       items: finalItems,
@@ -559,27 +674,47 @@ export async function createMasterReference(req, res, next) {
   try {
     const type = String(req.body?.type || '').trim();
     const value = String(req.body?.value || '').trim();
+    const linkedValue = type === 'part' ? String(req.body?.linkedValue || '').trim() : '';
     if (!MASTER_REFERENCE_TYPES.includes(type)) {
       return res.status(400).json({ error: 'Invalid master reference type.' });
     }
     if (!value) {
       return res.status(400).json({ error: 'Value is required.' });
     }
+    if (type === 'part' && !linkedValue) {
+      return res.status(400).json({ error: 'Part No is required when adding a Part.' });
+    }
     const normalizedValue = value.toLowerCase();
     const existing = await MasterReference.findOne({ type, normalizedValue });
     if (existing) {
       return res.status(409).json({ error: `"${existing.value}" already exists in this master.` });
     }
+    const actorEmail = normalizeEmail(req.user?.email || '');
     const created = await MasterReference.create({
       type,
       value,
       normalizedValue,
-      createdBy: normalizeEmail(req.user?.email || ''),
+      linkedValue,
+      createdBy: actorEmail,
     });
+    if (type === 'part' && linkedValue) {
+      await MasterReference.updateOne(
+        { type: 'partNumber', normalizedValue: linkedValue.toLowerCase() },
+        {
+          $setOnInsert: {
+            type: 'partNumber',
+            value: linkedValue,
+            normalizedValue: linkedValue.toLowerCase(),
+            createdBy: actorEmail,
+          },
+        },
+        { upsert: true }
+      );
+    }
     publishQmsEvent({
       scope: 'tasks',
       action: 'update_master_refs',
-      actorEmail: normalizeEmail(req.user?.email || ''),
+      actorEmail,
     });
     return res.status(201).json({ data: created });
   } catch (error) {
@@ -600,6 +735,9 @@ export async function updateMasterReference(req, res, next) {
     if (!value) {
       return res.status(400).json({ error: 'Value is required.' });
     }
+    if (type === 'part' && !linkedValue) {
+      return res.status(400).json({ error: 'Part No is required when adding a Part.' });
+    }
     const normalizedValue = value.toLowerCase();
     const duplicate = await MasterReference.findOne({
       _id: { $ne: existing._id },
@@ -609,15 +747,182 @@ export async function updateMasterReference(req, res, next) {
     if (duplicate) {
       return res.status(409).json({ error: `"${duplicate.value}" already exists in this master.` });
     }
+    const actorEmail = normalizeEmail(req.user?.email || '');
     existing.value = value;
     existing.normalizedValue = normalizedValue;
+    if (existing.type === 'part') {
+      const nextLinked =
+        req.body?.linkedValue !== undefined
+          ? String(req.body.linkedValue || '').trim()
+          : String(existing.linkedValue || '').trim();
+      if (!nextLinked) {
+        return res.status(400).json({ error: 'Part No is required for a Part entry.' });
+      }
+      existing.linkedValue = nextLinked;
+      await MasterReference.updateOne(
+        { type: 'partNumber', normalizedValue: nextLinked.toLowerCase() },
+        {
+          $setOnInsert: {
+            type: 'partNumber',
+            value: nextLinked,
+            normalizedValue: nextLinked.toLowerCase(),
+            createdBy: actorEmail,
+          },
+        },
+        { upsert: true }
+      );
+    }
     await existing.save();
     publishQmsEvent({
       scope: 'tasks',
       action: 'update_master_refs',
-      actorEmail: normalizeEmail(req.user?.email || ''),
+      actorEmail,
     });
     return res.json({ data: existing });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+function parseCsvRows(text = '') {
+  return String(text || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) =>
+      line
+        .split(',')
+        .map((cell) => cell.trim().replace(/^"(.*)"$/, '$1').trim())
+    );
+}
+
+export async function importMasterReferencesFromExcel(req, res, next) {
+  try {
+    const type = String(req.body?.type || '').trim();
+    const fileBase64 = String(req.body?.fileBase64 || '').trim();
+    const fileName = String(req.body?.fileName || '').trim().toLowerCase();
+    if (!MASTER_REFERENCE_TYPES.includes(type)) {
+      return res.status(400).json({ error: 'Invalid master reference type.' });
+    }
+    if (!fileBase64) {
+      return res.status(400).json({ error: 'Excel or CSV file data is required.' });
+    }
+
+    const rawBase64 = fileBase64.includes(',') ? fileBase64.split(',').pop() : fileBase64;
+    const buffer = Buffer.from(rawBase64, 'base64');
+
+    let rows = [];
+    if (fileName.endsWith('.csv')) {
+      rows = parseCsvRows(buffer.toString('utf8'));
+    } else {
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(buffer);
+      const sheet = workbook.worksheets[0];
+      if (!sheet) {
+        return res.status(400).json({ error: 'No worksheet found in the uploaded file.' });
+      }
+      sheet.eachRow((row) => {
+        const vals = [];
+        row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+          vals[colNumber - 1] = String(cell.text || cell.value || '').trim();
+        });
+        if (vals.some(Boolean)) {
+          rows.push(vals);
+        }
+      });
+    }
+
+    if (rows.length === 0) {
+      return res.status(400).json({ error: 'The uploaded file has no data rows.' });
+    }
+
+    // Detect and skip common header row
+    const firstCol0 = String(rows[0]?.[0] || '').toLowerCase();
+    const headerKeywords = [
+      'value',
+      'name',
+      'vendor',
+      'part name',
+      'partnumber',
+      'part number',
+      'part no',
+      'device',
+      'parameter',
+      'rejection',
+      's.no',
+      'sno',
+      '#',
+    ];
+    let startIdx = 0;
+    if (headerKeywords.some((kw) => firstCol0 === kw || firstCol0.includes(kw))) {
+      startIdx = 1;
+    }
+
+    const actorEmail = normalizeEmail(req.user?.email || '');
+    let imported = 0;
+    let updated = 0;
+    let skipped = 0;
+
+    for (let i = startIdx; i < rows.length; i += 1) {
+      const cols = rows[i] || [];
+      const value = String(cols[0] || '').trim();
+      const linkedValue = type === 'part' ? String(cols[1] || '').trim() : '';
+      if (!value || (type === 'part' && !linkedValue)) {
+        skipped += 1;
+        continue;
+      }
+
+      const normalizedValue = value.toLowerCase();
+      const existing = await MasterReference.findOne({ type, normalizedValue });
+      if (existing) {
+        if (type === 'part' && linkedValue && !String(existing.linkedValue || '').trim()) {
+          existing.linkedValue = linkedValue;
+          await existing.save();
+          updated += 1;
+        } else {
+          skipped += 1;
+        }
+      } else {
+        await MasterReference.create({
+          type,
+          value,
+          normalizedValue,
+          linkedValue,
+          createdBy: actorEmail,
+        });
+        imported += 1;
+      }
+
+      if (type === 'part' && linkedValue) {
+        await MasterReference.updateOne(
+          { type: 'partNumber', normalizedValue: linkedValue.toLowerCase() },
+          {
+            $setOnInsert: {
+              type: 'partNumber',
+              value: linkedValue,
+              normalizedValue: linkedValue.toLowerCase(),
+              createdBy: actorEmail,
+            },
+          },
+          { upsert: true }
+        );
+      }
+    }
+
+    publishQmsEvent({
+      scope: 'tasks',
+      action: 'update_master_refs',
+      actorEmail,
+    });
+
+    return res.json({
+      data: {
+        imported,
+        updated,
+        skipped,
+        totalRows: Math.max(0, rows.length - startIdx),
+      },
+    });
   } catch (error) {
     return next(error);
   }
@@ -856,6 +1161,7 @@ export async function createTask(req, res, next) {
 
     const rawCode = (req.body?.taskCode || '').trim().toUpperCase();
     const baseCode = rawCode || `TSK-${Date.now().toString().slice(-5)}`;
+    await resolveLockedPartNumberInDetails(details);
     const rawSplits = Array.isArray(req.body?.splitAssignments) ? req.body.splitAssignments : [];
 
     if (rawSplits.length > 0) {
@@ -1183,6 +1489,7 @@ export async function updateTask(req, res, next) {
       if (detailsError) {
         return res.status(400).json({ error: detailsError });
       }
+      await resolveLockedPartNumberInDetails(details);
       existing.details = {
         ...details,
         ...(existing.details?.lotTotalQty
@@ -1192,6 +1499,7 @@ export async function updateTask(req, res, next) {
     }
 
     await existing.save();
+    await recordMasterReferencesFromDetails({ details: existing.details, actorEmail });
     const updatedTaskGrn = String(
       existing.details?.grnNumber || existing.details?.poOrGrnNumber || ''
     ).trim();

@@ -1,6 +1,11 @@
-import { useMemo, useState } from 'react';
-import { ClipboardCheck, Clock, FileDown, FileWarning, Search } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { ClipboardCheck, Clock, FileDown, FileWarning, PackageCheck, Search } from 'lucide-react';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
+import {
+  REGISTER_PAGE_SIZE,
+  RegisterPagination,
+  useRealtimeRegisterSync,
+} from './RegisterPagination.jsx';
 import { TaskTimelineModal } from './TaskTimelineOverview.jsx';
 import { downloadIirPdfReport } from '../utils/iirPdfReport.js';
 import {
@@ -30,13 +35,17 @@ export default function GrnRegisterPanel({
   tasks = [],
   ncrs = [],
   loading = false,
+  syncing = false,
+  onSync,
   onOpenIir,
   onOpenNcrRegister,
   onOpenNcrReview,
 }) {
   const [statusFilter, setStatusFilter] = useState('All');
   const [search, setSearch] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
   const [timelineTaskId, setTimelineTaskId] = useState('');
+  const { isSyncing, triggerSync } = useRealtimeRegisterSync(onSync);
 
   const ncrByTaskId = useMemo(() => {
     const map = new Map();
@@ -94,72 +103,94 @@ export default function GrnRegisterPanel({
     });
   }, [grnItems, statusFilter, search, ncrByTaskId]);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [statusFilter, search]);
+
+  const paginatedItems = useMemo(() => {
+    const totalPages = Math.max(1, Math.ceil(filtered.length / REGISTER_PAGE_SIZE));
+    const safePage = Math.min(currentPage, totalPages);
+    const start = (safePage - 1) * REGISTER_PAGE_SIZE;
+    return filtered.slice(start, start + REGISTER_PAGE_SIZE);
+  }, [filtered, currentPage]);
+
   const timelineTask = useMemo(
     () => grnItems.find((t) => t._id === timelineTaskId) || null,
     [grnItems, timelineTaskId]
   );
 
   return (
-    <section className="panel" aria-label="GRN / Order Register">
-      <div className="panel-header ncr-header-bar">
-        <div>
-          <div className="iir-band-title">
-            <h2>GRN / Order Register</h2>
-            <span className="iir-count-tag">{grnItems.length}</span>
-            {openGrnCount > 0 && (
-              <span className="iir-balance-pill is-warn">{openGrnCount} open</span>
-            )}
-          </div>
-          <p className="panel-subtitle">
-            Track every GRN, Production Order, and Work Order across inspection, linked NCR/DRN
-            dispositions, and final closure.
-          </p>
-        </div>
-
-        <div className="kb-header-right">
-          {loading && <SyncStatusBadge label="Syncing records..." />}
-
-          <div className="kb-search-box">
-            <span className="kb-search-icon" aria-hidden="true">
-              <Search size={15} strokeWidth={1.75} />
+    <section className="kb-shell" aria-label="GRN / Order Register">
+      <div className="tm-sticky-header">
+        <div className="kb-header-bar">
+          <div className="kb-brand-title">
+            <span className="kb-brand-square" aria-hidden="true">
+              <PackageCheck size={18} strokeWidth={2} color="#ffffff" />
             </span>
-            <input
-              type="search"
-              autoComplete="off"
-              aria-label="Search GRN / Order register"
-              placeholder="Search GRN / Order #, vendor, part, IIR/FIR, NCR..."
-              value={search}
-              disabled={loading}
-              onChange={(e) => setSearch(e.target.value)}
-            />
+            <div className="tm-header-copy">
+              <div className="tm-header-title-row">
+                <h1>GRN / Order Register</h1>
+                <span className="tm-header-count-pill">{grnItems.length}</span>
+                {openGrnCount > 0 && (
+                  <span className="iir-balance-pill is-warn">{openGrnCount} open</span>
+                )}
+                {(loading || syncing || isSyncing) && (
+                  <SyncStatusBadge label="Syncing..." />
+                )}
+              </div>
+              <p className="tm-header-subtitle">
+                Track every GRN, Production Order, and Work Order across inspection, linked NCR/DRN
+                dispositions, and final closure.
+              </p>
+            </div>
           </div>
+
+          <div className="kb-header-right">
+            <div className="kb-search-box">
+              <span className="kb-search-icon" aria-hidden="true">
+                <Search size={15} strokeWidth={1.75} />
+              </span>
+              <input
+                type="search"
+                autoComplete="off"
+                aria-label="Search GRN / Order register"
+                placeholder="Search GRN / Order #, vendor, part, IIR/FIR, NCR..."
+                value={search}
+                disabled={loading}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="ncr-filter-row" role="tablist" aria-label="Filter GRN and Order records by status" style={{ marginBottom: 0 }}>
+          {GRN_STATUS_FILTERS.map((st) => {
+            const active = statusFilter === st;
+            const count =
+              st === 'All'
+                ? grnItems.length
+                : grnItems.filter((item) => getGrnBucket(item) === st).length;
+            return (
+              <button
+                key={st}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`ncr-filter-tab ${active ? 'is-active' : ''}`}
+                onClick={() => {
+                  setStatusFilter(st);
+                  triggerSync();
+                }}
+              >
+                <span>{st}</span>
+                <span className="ncr-filter-count">{count}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      <div className="ncr-filter-row" role="tablist" aria-label="Filter GRN and Order records by status">
-        {GRN_STATUS_FILTERS.map((st) => {
-          const active = statusFilter === st;
-          const count =
-            st === 'All'
-              ? grnItems.length
-              : grnItems.filter((item) => getGrnBucket(item) === st).length;
-          return (
-            <button
-              key={st}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              className={`ncr-filter-tab ${active ? 'is-active' : ''}`}
-              onClick={() => setStatusFilter(st)}
-            >
-              <span>{st}</span>
-              <span className="ncr-filter-count">{count}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {loading ? (
+      {loading || isSyncing ? (
         <TasksSkeletonGrid count={6} label="Loading GRN / Order register" />
       ) : filtered.length === 0 ? (
         <div className="empty-state">
@@ -171,7 +202,7 @@ export default function GrnRegisterPanel({
         </div>
       ) : (
         <div className="kb-cards-grid section-transition">
-          {filtered.map((task) => {
+          {paginatedItems.map((task) => {
             const d = task.details || {};
             const rpt = task.iirReport || {};
             const linkedNcr = ncrByTaskId.get(task._id) || null;
@@ -404,6 +435,18 @@ export default function GrnRegisterPanel({
             );
           })}
         </div>
+      )}
+
+      {!loading && !isSyncing && (
+        <RegisterPagination
+          totalItems={filtered.length}
+          currentPage={currentPage}
+          itemLabel="records"
+          onPageChange={(page) => {
+            setCurrentPage(page);
+            triggerSync();
+          }}
+        />
       )}
 
       <TaskTimelineModal

@@ -50,7 +50,6 @@ export const PERMISSION_CATALOG = [
     action: 'view',
     label: 'View Role Permissions',
     description: 'View the Access Control & Role Permissions matrix',
-    adminOnly: true,
   },
   {
     category: 'Users & Access',
@@ -58,7 +57,6 @@ export const PERMISSION_CATALOG = [
     action: 'manage',
     label: 'Modify Role Permissions',
     description: 'Update and reset role permission policies across QMS modules',
-    adminOnly: true,
   },
   {
     category: 'Inspections & Registers',
@@ -157,8 +155,7 @@ export const PERMISSION_CATALOG = [
     resource: 'complaints',
     action: 'delete',
     label: 'Delete Field Complaint Cases',
-    description: 'Permanently delete field complaint records (Administration only)',
-    adminOnly: true,
+    description: 'Permanently delete field complaint records',
   },
   {
     category: 'Complaints, Automation & System',
@@ -180,7 +177,6 @@ export const PERMISSION_CATALOG = [
     action: 'manage',
     label: 'AI Integrations (ChatGPT MCP)',
     description: 'Manage ChatGPT OAuth 2.1 connectors, MCP tools, permissions, and audit logs',
-    adminOnly: true,
   },
   {
     category: 'Complaints, Automation & System',
@@ -188,7 +184,6 @@ export const PERMISSION_CATALOG = [
     action: 'flush',
     label: 'Database Flush & Counter Reset',
     description: 'Password-verified operational data wipe and counter reset',
-    adminOnly: true,
   },
 ];
 
@@ -411,7 +406,7 @@ function cloneRolePerm(base, override = {}, roleName = '') {
     },
     complaints: {
       access: Boolean(override?.complaints?.access ?? base.complaints?.access ?? true),
-      delete: Boolean(base.complaints?.delete),
+      delete: Boolean(override?.complaints?.delete ?? base.complaints?.delete ?? false),
     },
     automation: {
       manage: Boolean(override?.automation?.manage ?? base.automation?.manage ?? false),
@@ -420,14 +415,14 @@ function cloneRolePerm(base, override = {}, roleName = '') {
       manage: Boolean(override?.announcements?.manage ?? base.announcements?.manage ?? false),
     },
     mcp: {
-      manage: Boolean(base.mcp?.manage),
+      manage: Boolean(override?.mcp?.manage ?? base.mcp?.manage ?? false),
     },
     admin: {
-      flush: Boolean(base.admin?.flush),
+      flush: Boolean(override?.admin?.flush ?? base.admin?.flush ?? false),
     },
     rbac: {
-      view: Boolean(base.rbac?.view),
-      manage: Boolean(base.rbac?.manage),
+      view: Boolean(override?.rbac?.view ?? base.rbac?.view ?? false),
+      manage: Boolean(override?.rbac?.manage ?? base.rbac?.manage ?? false),
     },
   };
 }

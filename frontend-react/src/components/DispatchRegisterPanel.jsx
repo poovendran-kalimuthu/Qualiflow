@@ -1,7 +1,12 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, ClipboardCheck, Clock, FileDown, Search, Truck } from 'lucide-react';
 import Modal from './Modal.jsx';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
+import {
+  REGISTER_PAGE_SIZE,
+  RegisterPagination,
+  useRealtimeRegisterSync,
+} from './RegisterPagination.jsx';
 import { TaskTimelineModal } from './TaskTimelineOverview.jsx';
 import { downloadIirPdfReport } from '../utils/iirPdfReport.js';
 import { confirmAction } from '../utils/confirmBus.js';
@@ -44,15 +49,19 @@ export default function DispatchRegisterPanel({
   tasks = [],
   currentUser = null,
   loading = false,
+  syncing = false,
+  onSync,
   onApproveDispatchStatus,
   onOpenIir,
 }) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
+  const [currentPage, setCurrentPage] = useState(1);
   const [timelineTaskId, setTimelineTaskId] = useState('');
   const [dispatchModalEntry, setDispatchModalEntry] = useState(null);
   const [dispatchNotesInput, setDispatchNotesInput] = useState('');
   const [submittingDispatch, setSubmittingDispatch] = useState(false);
+  const { isSyncing, triggerSync } = useRealtimeRegisterSync(onSync);
   const filterTabsRef = useRef(null);
   const cardsGridRef = useRef(null);
 
@@ -152,37 +161,87 @@ export default function DispatchRegisterPanel({
   const flipOrderKey = filteredEntries.map((item) => item.id).join('|');
   useFlipListAnimation(cardsGridRef, flipOrderKey);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [statusFilter, search]);
+
+  const paginatedEntries = useMemo(() => {
+    const totalPages = Math.max(1, Math.ceil(filteredEntries.length / REGISTER_PAGE_SIZE));
+    const safePage = Math.min(currentPage, totalPages);
+    const start = (safePage - 1) * REGISTER_PAGE_SIZE;
+    return filteredEntries.slice(start, start + REGISTER_PAGE_SIZE);
+  }, [filteredEntries, currentPage]);
+
   return (
-    <section className="panel" aria-label="Dispatch Register">
-      <div className="panel-header ncr-header-bar">
-        <div>
-          <div className="iir-band-title">
-            <h2>Dispatch Register</h2>
-            <span className="iir-count-tag">{dispatchEntries.length}</span>
+    <section className="kb-shell" aria-label="Dispatch Register">
+      <div className="tm-sticky-header">
+        <div className="kb-header-bar">
+          <div className="kb-brand-title">
+            <span className="kb-brand-square" aria-hidden="true">
+              <Truck size={18} strokeWidth={2} color="#ffffff" />
+            </span>
+            <div className="tm-header-copy">
+              <div className="tm-header-title-row">
+                <h1>Dispatch Register</h1>
+                <span className="tm-header-count-pill">{dispatchEntries.length}</span>
+                {(loading || syncing || isSyncing) && (
+                  <SyncStatusBadge label="Syncing..." />
+                )}
+              </div>
+              <p className="tm-header-subtitle">
+                Vendor-line Inspection (VIR) parts approved for dispatch, including accepted/rejected
+                quantities, dispositions, and inspection sign-off status.
+              </p>
+            </div>
           </div>
-          <p className="panel-subtitle">
-            Vendor-line Inspection (VIR) parts approved for dispatch, including accepted/rejected
-            quantities, dispositions, and inspection sign-off status.
-          </p>
+
+          <div className="kb-header-right">
+            <div className="kb-search-box">
+              <span className="kb-search-icon" aria-hidden="true">
+                <Search size={15} strokeWidth={1.75} />
+              </span>
+              <input
+                type="search"
+                autoComplete="off"
+                aria-label="Search dispatch register"
+                placeholder="Search part, device, VIR #, vendor, inspector..."
+                value={search}
+                disabled={loading}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+          </div>
         </div>
 
-        <div className="kb-header-right">
-          {loading && <SyncStatusBadge label="Syncing dispatch records..." />}
-
-          <div className="kb-search-box">
-            <span className="kb-search-icon" aria-hidden="true">
-              <Search size={15} strokeWidth={1.75} />
-            </span>
-            <input
-              type="search"
-              autoComplete="off"
-              aria-label="Search dispatch register"
-              placeholder="Search part, device, VIR #, vendor, inspector..."
-              value={search}
-              disabled={loading}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
+        <div
+          className="ncr-filter-row"
+          role="tablist"
+          aria-label="Filter dispatch records by status"
+          style={{ marginBottom: 0 }}
+        >
+          {DISPATCH_FILTERS.map((st) => {
+            const active = statusFilter === st;
+            const count =
+              st === 'All'
+                ? dispatchEntries.length
+                : dispatchEntries.filter((entry) => getDispatchBucket(entry) === st).length;
+            return (
+              <button
+                key={st}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`ncr-filter-tab ${active ? 'is-active' : ''}`}
+                onClick={() => {
+                  setStatusFilter(st);
+                  triggerSync();
+                }}
+              >
+                <span>{st}</span>
+                <span className="ncr-filter-count">{count}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -207,45 +266,7 @@ export default function DispatchRegisterPanel({
         </div>
       </div>
 
-      <div
-        ref={filterTabsRef}
-        className="ncr-filter-row qms-sliding-tablist"
-        role="tablist"
-        aria-label="Filter dispatch records by status"
-      >
-        {DISPATCH_FILTERS.map((st) => {
-          const active = statusFilter === st;
-          const count =
-            st === 'All'
-              ? dispatchEntries.length
-              : dispatchEntries.filter((entry) => getDispatchBucket(entry) === st).length;
-          return (
-            <button
-              key={st}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              className={`ncr-filter-tab ${active ? 'is-active' : ''}`}
-              onClick={() => setStatusFilter(st)}
-            >
-              <span>{st}</span>
-              <span className="ncr-filter-count">{count}</span>
-            </button>
-          );
-        })}
-        {tabIndicator.ready && (
-          <span
-            className="qms-tab-indicator"
-            aria-hidden="true"
-            style={{
-              width: `${tabIndicator.width}px`,
-              transform: `translate3d(${tabIndicator.left}px, ${tabIndicator.top}px, 0)`,
-            }}
-          />
-        )}
-      </div>
-
-      {loading ? (
+      {loading || isSyncing ? (
         <TasksSkeletonGrid count={6} label="Loading dispatch register" />
       ) : filteredEntries.length === 0 ? (
         <div className="empty-state">
@@ -257,7 +278,7 @@ export default function DispatchRegisterPanel({
         </div>
       ) : (
         <div ref={cardsGridRef} className="kb-cards-grid qms-slide-forward">
-          {filteredEntries.map((entry) => {
+          {paginatedEntries.map((entry) => {
             const { task } = entry;
             const bucket = getDispatchBucket(entry);
             const isDispatchApproved = bucket === 'Dispatch Approved';
@@ -423,6 +444,18 @@ export default function DispatchRegisterPanel({
             );
           })}
         </div>
+      )}
+
+      {!loading && !isSyncing && (
+        <RegisterPagination
+          totalItems={filteredEntries.length}
+          currentPage={currentPage}
+          itemLabel="dispatches"
+          onPageChange={(page) => {
+            setCurrentPage(page);
+            triggerSync();
+          }}
+        />
       )}
 
       <TaskTimelineModal

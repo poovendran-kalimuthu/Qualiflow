@@ -3524,7 +3524,12 @@ export default function TaskIirPage({
                     id="master-part-number"
                     type="text"
                     autoComplete="off"
-                    disabled={savingMasterData}
+                    disabled={savingMasterData || (!isDeviceFir && Boolean(masterDataDraft.partNumber))}
+                    title={
+                      !isDeviceFir && masterDataDraft.partNumber
+                        ? 'Part No is locked once mapped to a Part Name'
+                        : undefined
+                    }
                     value={masterDataDraft.partNumber}
                     onChange={(e) =>
                       setMasterDataDraft((prev) => ({ ...prev, partNumber: e.target.value }))

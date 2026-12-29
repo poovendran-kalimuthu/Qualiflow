@@ -33,9 +33,12 @@ const automationLimiter = rateLimit({
 });
 
 function requireAutomationAdmin(req, res, next) {
-  if (!['Administration', 'QC Manager'].includes(req.user?.role)) {
+  if (
+    !req.user?.permissions?.automation?.manage &&
+    !['Administration', 'QC Manager'].includes(req.user?.role)
+  ) {
     return res.status(403).json({
-      error: 'Access denied: only Administration or QC Manager can manage Automation Center.',
+      error: 'Access denied: you do not have permission to manage Automation Center.',
     });
   }
   return next();

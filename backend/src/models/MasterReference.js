@@ -28,6 +28,11 @@ const masterReferenceSchema = new mongoose.Schema(
       trim: true,
       lowercase: true,
     },
+    linkedValue: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     createdBy: {
       type: String,
       trim: true,

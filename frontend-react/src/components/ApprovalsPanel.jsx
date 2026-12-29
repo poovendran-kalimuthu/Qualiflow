@@ -86,7 +86,7 @@ export default function ApprovalsPanel({
   const isVendorEngineerLimited = currentUser?.role === 'QC Engineer Vendor Line';
   const isManagerOrAdmin = Boolean(
     currentUser?.permissions?.approvals?.approve ??
-      ['QC Manager', 'Administration'].includes(currentUser?.role)
+    ['QC Manager', 'Administration'].includes(currentUser?.role)
   );
   const [activeTab, setActiveTabState] = useState(() =>
     isManagerOrAdmin ? 'grn' : isVendorEngineerLimited ? 'dispatch' : 'iir'
@@ -231,8 +231,8 @@ export default function ApprovalsPanel({
     if (String(task?.assignedToEmail || '').trim().toLowerCase() === creator) return true;
     return Array.isArray(task?.assignedInspectors)
       ? task.assignedInspectors.some(
-          (a) => String(a?.email || '').trim().toLowerCase() === creator
-        )
+        (a) => String(a?.email || '').trim().toLowerCase() === creator
+      )
       : false;
   };
 
@@ -260,9 +260,9 @@ export default function ApprovalsPanel({
     const linked = ncrByTaskId.get(t._id);
     const hasOpenNcr = Boolean(
       linked &&
-        !linked.grnClosed &&
-        (['Review', 'Pending Approval'].includes(linked.status) ||
-          (linked.status === 'DRN Issued' && !isDrnApprovedRecord(linked)))
+      !linked.grnClosed &&
+      (['Review', 'Pending Approval'].includes(linked.status) ||
+        (linked.status === 'DRN Issued' && !isDrnApprovedRecord(linked)))
     );
     return !hasOpenNcr;
   };
@@ -345,11 +345,11 @@ export default function ApprovalsPanel({
     if (!term) return true;
     const entriesMatch = Array.isArray(d?.entries)
       ? d.entries.some(
-          (e) =>
-            (e.partName || '').toLowerCase().includes(term) ||
-            (e.qcCategory || '').toLowerCase().includes(term) ||
-            (e.refNumber || '').toLowerCase().includes(term)
-        )
+        (e) =>
+          (e.partName || '').toLowerCase().includes(term) ||
+          (e.qcCategory || '').toLowerCase().includes(term) ||
+          (e.refNumber || '').toLowerCase().includes(term)
+      )
       : false;
     return (
       entriesMatch ||
@@ -401,11 +401,11 @@ export default function ApprovalsPanel({
   const releaseTabMeta = useMemo(() => getApprovalsReleaseTabMeta(tasks), [tasks]);
   const totalBadgeCount = isManagerOrAdmin
     ? pendingGrnCount +
-      pendingIirCount +
-      pendingNcrCount +
-      pendingDrnCount +
-      pendingDirCount +
-      pendingDispatchCount
+    pendingIirCount +
+    pendingNcrCount +
+    pendingDrnCount +
+    pendingDirCount +
+    pendingDispatchCount
     : pendingIirCount + pendingDispatchCount;
 
   const selectedNcr = useMemo(
@@ -528,8 +528,8 @@ export default function ApprovalsPanel({
     const enteredOrderNo =
       decision === 'close_grn'
         ? (meta.isOrderBased
-            ? String(releaseOrderNoById[task._id] ?? meta.refNumber ?? '').trim()
-            : normalizeGrnNumber(releaseOrderNoById[task._id] ?? meta.refNumber ?? ''))
+          ? String(releaseOrderNoById[task._id] ?? meta.refNumber ?? '').trim()
+          : normalizeGrnNumber(releaseOrderNoById[task._id] ?? meta.refNumber ?? ''))
         : '';
 
     if (decision === 'close_grn') {
@@ -628,12 +628,12 @@ export default function ApprovalsPanel({
     const rejText =
       Array.isArray(ncr.rejections) && ncr.rejections.length > 0
         ? ncr.rejections
-            .map((r) =>
-              r.observedMeasurement
-                ? `${r.qty ?? 0} pcs: ${r.reason} (Obs: ${r.observedMeasurement})`
-                : `${r.qty ?? 0} pcs: ${r.reason}`
-            )
-            .join(' | ')
+          .map((r) =>
+            r.observedMeasurement
+              ? `${r.qty ?? 0} pcs: ${r.reason} (Obs: ${r.observedMeasurement})`
+              : `${r.qty ?? 0} pcs: ${r.reason}`
+          )
+          .join(' | ')
         : ncr.remarks || 'Pending NCR disposition.';
 
     return (
@@ -644,22 +644,20 @@ export default function ApprovalsPanel({
               {isDrnQueue ? 'DRN Approval' : 'NCR Approval'}
             </span>
             <span
-              className={`kb-status-pill ${
-                isOpen
+              className={`kb-status-pill ${isOpen
                   ? 'kb-count-review'
                   : ncr.status === 'DRN Issued'
                     ? 'kb-count-todo'
                     : 'kb-count-complete'
-              }`}
+                }`}
             >
               <span
-                className={`kb-col-dot ${
-                  isOpen
+                className={`kb-col-dot ${isOpen
                     ? 'kb-dot-review'
                     : ncr.status === 'DRN Issued'
                       ? 'kb-dot-todo'
                       : 'kb-dot-complete'
-                }`}
+                  }`}
               />
               <span>
                 {isOpen
@@ -678,7 +676,6 @@ export default function ApprovalsPanel({
               </span>
             </span>
           </div>
-          {ncr.taskCode && <span className="kb-code-pill">{ncr.taskCode}</span>}
         </div>
 
         <div className={`kb-card-subcat-row tone-${isDrnQueue ? 'amber' : 'indigo'}`}>
@@ -765,11 +762,10 @@ export default function ApprovalsPanel({
                 return (
                   <span
                     key={step}
-                    className={`kb-progress-bar ${
-                      step <= count
+                    className={`kb-progress-bar ${step <= count
                         ? `is-filled ${isOpen ? 'stage-review' : 'stage-complete'}`
                         : ''
-                    }`}
+                      }`}
                   />
                 );
               })}
@@ -811,9 +807,8 @@ export default function ApprovalsPanel({
 
               <button
                 type="button"
-                className={`kb-advance-btn ${
-                  isOpen && isManagerOrAdmin ? 'is-accept' : 'is-view-iir'
-                }`}
+                className={`kb-advance-btn ${isOpen && isManagerOrAdmin ? 'is-accept' : 'is-view-iir'
+                  }`}
                 onClick={() =>
                   onOpenNcrReview
                     ? onOpenNcrReview(ncr, isDrnQueue ? 'drn' : 'ncr')
@@ -893,8 +888,7 @@ export default function ApprovalsPanel({
 
       <div className="approvals-toolbar">
         <div
-          ref={tabsListRef}
-          className="approvals-tabs qms-sliding-tablist"
+          className="approvals-tabs"
           role="tablist"
           aria-label="Approval queues"
         >
@@ -972,16 +966,6 @@ export default function ApprovalsPanel({
               <span>6. VIR Approvals</span>
               <span className="ncr-filter-count">{pendingDispatchCount}</span>
             </button>
-          )}
-          {approvalsTabIndicator.ready && (
-            <span
-              className="qms-tab-indicator"
-              aria-hidden="true"
-              style={{
-                width: `${approvalsTabIndicator.width}px`,
-                transform: `translate3d(${approvalsTabIndicator.left}px, ${approvalsTabIndicator.top}px, 0)`,
-              }}
-            />
           )}
         </div>
 
@@ -1077,9 +1061,9 @@ export default function ApprovalsPanel({
                 const designatedApproverLabel = isFirTask
                   ? 'QC Manager Only'
                   : (task.assignedByRole === 'QC Inspector'
-                      ? task.taskApprovedByName || task.taskApprovedBy
-                      : task.assignedByName || task.assignedBy || task.createdBy) ||
-                    'Assigned Approver';
+                    ? task.taskApprovedByName || task.taskApprovedBy
+                    : task.assignedByName || task.assignedBy || task.createdBy) ||
+                  'Assigned Approver';
                 const isBusy = busyTaskId === task._id;
                 const isVirTask = task.category === 'Vendor-line Inspection';
                 const virDispatchedParts = isVirTask && Array.isArray(rpt.virParts)
@@ -1117,22 +1101,20 @@ export default function ApprovalsPanel({
                           {isIirTab ? reportShortLabel : 'Task'}
                         </span>
                         <span
-                          className={`kb-status-pill ${
-                            isComplete || (!isIirTab && task.taskApprovedAt && !awaitingTaskApproval)
+                          className={`kb-status-pill ${isComplete || (!isIirTab && task.taskApprovedAt && !awaitingTaskApproval)
                               ? 'kb-count-complete'
                               : isReview || awaitingTaskApproval
                                 ? 'kb-count-review'
                                 : 'kb-count-todo'
-                          }`}
+                            }`}
                         >
                           <span
-                            className={`kb-col-dot ${
-                              isComplete || (!isIirTab && task.taskApprovedAt && !awaitingTaskApproval)
+                            className={`kb-col-dot ${isComplete || (!isIirTab && task.taskApprovedAt && !awaitingTaskApproval)
                                 ? 'kb-dot-complete'
                                 : isReview || awaitingTaskApproval
                                   ? 'kb-dot-review'
                                   : 'kb-dot-todo'
-                            }`}
+                              }`}
                           />
                           <span>{statusLabel}</span>
                         </span>
@@ -1165,7 +1147,6 @@ export default function ApprovalsPanel({
                           </span>
                         )}
                       </div>
-                      {task.taskCode && <span className="kb-code-pill">{task.taskCode}</span>}
                     </div>
 
                     <div className={`kb-card-subcat-row tone-${isIirTab ? 'indigo' : 'cyan'}`}>
@@ -1371,8 +1352,8 @@ export default function ApprovalsPanel({
               const linkedNcr = ncrByTaskId.get(task._id);
               const hasOpenNcr = Boolean(
                 linkedNcr &&
-                  ['Review', 'Pending Approval'].includes(linkedNcr.status) &&
-                  !linkedNcr.grnClosed
+                ['Review', 'Pending Approval'].includes(linkedNcr.status) &&
+                !linkedNcr.grnClosed
               );
               const splitBatchId = String(task.splitGroup?.batchId || '').trim();
               const splitStats =
@@ -1393,19 +1374,16 @@ export default function ApprovalsPanel({
                     <div className="kb-card-tags">
                       <span className="tm-cat-pill tm-cat-device">{releaseMeta.approvalBadge}</span>
                       <span
-                        className={`kb-status-pill ${
-                          grnClosed ? 'kb-count-complete' : 'kb-count-review'
-                        }`}
+                        className={`kb-status-pill ${grnClosed ? 'kb-count-complete' : 'kb-count-review'
+                          }`}
                       >
                         <span
-                          className={`kb-col-dot ${
-                            grnClosed ? 'kb-dot-complete' : 'kb-dot-review'
-                          }`}
+                          className={`kb-col-dot ${grnClosed ? 'kb-dot-complete' : 'kb-dot-review'
+                            }`}
                         />
                         <span>{grnClosed ? releaseMeta.closedLabel : releaseMeta.awaitingLabel}</span>
                       </span>
                     </div>
-                    {task.taskCode && <span className="kb-code-pill">{task.taskCode}</span>}
                   </div>
 
                   <div className="kb-card-subcat-row tone-indigo">
@@ -1454,8 +1432,8 @@ export default function ApprovalsPanel({
                           {releaseMeta.isOrderBased
                             ? releaseMeta.refNumber || d.deviceModel || '—'
                             : [d.partNumber || d.deviceModel, d.grnNumber || d.poOrGrnNumber]
-                                .filter(Boolean)
-                                .join(' · ') || '—'}
+                              .filter(Boolean)
+                              .join(' · ') || '—'}
                         </span>
                       </div>
                       <div className="kb-detail-item">
@@ -1502,11 +1480,10 @@ export default function ApprovalsPanel({
                           return (
                             <span
                               key={step}
-                              className={`kb-progress-bar ${
-                                step <= target
+                              className={`kb-progress-bar ${step <= target
                                   ? `is-filled ${grnClosed ? 'stage-complete' : 'stage-review'}`
                                   : ''
-                              }`}
+                                }`}
                             />
                           );
                         })}
@@ -1657,18 +1634,16 @@ export default function ApprovalsPanel({
                         {hasPendingEdit ? 'Edit Request' : 'DIR Log'}
                       </span>
                       <span
-                        className={`kb-status-pill ${
-                          d.status === 'Approved' && !hasPendingEdit
+                        className={`kb-status-pill ${d.status === 'Approved' && !hasPendingEdit
                             ? 'kb-count-complete'
                             : 'kb-count-review'
-                        }`}
+                          }`}
                       >
                         <span
-                          className={`kb-col-dot ${
-                            d.status === 'Approved' && !hasPendingEdit
+                          className={`kb-col-dot ${d.status === 'Approved' && !hasPendingEdit
                               ? 'kb-dot-complete'
                               : 'kb-dot-review'
-                          }`}
+                            }`}
                         />
                         <span>{hasPendingEdit ? 'Edit Requested' : d.status}</span>
                       </span>
@@ -1801,11 +1776,10 @@ export default function ApprovalsPanel({
                   <div className="ncr-card-refs" style={{ marginBottom: 8 }}>
                     <span className="kb-code-pill">{verifyDirDoc.dirNumber}</span>
                     <span
-                      className={`kb-status-pill ${
-                        verifyDirDoc.status === 'Approved'
+                      className={`kb-status-pill ${verifyDirDoc.status === 'Approved'
                           ? 'kb-count-complete'
                           : 'kb-count-review'
-                      }`}
+                        }`}
                     >
                       {verifyDirDoc.status}
                     </span>
@@ -2034,17 +2008,17 @@ export default function ApprovalsPanel({
         approvalNotes={
           timelineTask
             ? taskNotesById[timelineTask._id] ??
-              (timelineTask.requiresTaskApproval
-                ? timelineTask.taskApprovalNotes
-                : timelineTask.iirReport?.managerReviewNotes) ??
-              ''
+            (timelineTask.requiresTaskApproval
+              ? timelineTask.taskApprovalNotes
+              : timelineTask.iirReport?.managerReviewNotes) ??
+            ''
             : ''
         }
         orderNumber={
           timelineTask
             ? releaseOrderNoById[timelineTask._id] ??
-              getTaskReleaseMeta(timelineTask).refNumber ??
-              ''
+            getTaskReleaseMeta(timelineTask).refNumber ??
+            ''
             : ''
         }
         busy={Boolean(timelineTask && busyTaskId === timelineTask._id)}

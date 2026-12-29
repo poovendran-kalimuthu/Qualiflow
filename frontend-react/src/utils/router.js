@@ -37,23 +37,27 @@ const VALID_ROLES = new Set([
   'QC Engineer',
   'QC Engineer Vendor Line',
   'QC Inspector',
+  'Tester',
+  'Customer Support Manager (CSM)',
+  'Current Product Support Manager (CPSM)',
 ]);
 
 export function parseAppRoute(
   pathname = window.location.pathname,
   search = window.location.search
 ) {
-  const cleanPath = (pathname || '/').replace(/\/+$/, '') || '/';
+  const rawPath = (pathname || '/').replace(/\/+$/, '') || '/';
+  const cleanPath = rawPath.toLowerCase();
   const params = new URLSearchParams(search || '');
 
   let section = 'not-found';
   let taskId = '';
   let ncrId = '';
   let complaintId = '';
-  const iirMatch = cleanPath.match(/^\/tasks\/([^/]+)\/iir$/);
-  const ncrReviewMatch = cleanPath.match(/^\/ncrs\/([^/]+)\/review$/);
-  const drnReviewMatch = cleanPath.match(/^\/drns\/([^/]+)\/review$/);
-  const complaintMatch = cleanPath.match(/^\/complaints\/([^/]+)$/);
+  const iirMatch = rawPath.match(/^\/tasks\/([^/]+)\/iir$/i);
+  const ncrReviewMatch = rawPath.match(/^\/ncrs\/([^/]+)\/review$/i);
+  const drnReviewMatch = rawPath.match(/^\/drns\/([^/]+)\/review$/i);
+  const complaintMatch = rawPath.match(/^\/complaints\/([^/]+)$/i);
 
   if (cleanPath === '/' || cleanPath === '/index.html') section = 'default';
   else if (cleanPath === '/login') section = 'login';
@@ -71,8 +75,8 @@ export function parseAppRoute(
   } else if (complaintMatch) {
     section = 'complaint-detail';
     complaintId = decodeURIComponent(complaintMatch[1]);
-  } else if (cleanPath === '/dashboard') section = 'dashboard';
-  else if (cleanPath === '/tasks') section = 'tasks';
+  } else if (cleanPath === '/dashboard' || cleanPath === '/home') section = 'dashboard';
+  else if (cleanPath === '/tasks' || cleanPath === '/task-manager') section = 'tasks';
   else if (cleanPath === '/approvals') section = 'approvals';
   else if (cleanPath === '/traceability') section = 'traceability';
   else if (cleanPath === '/reports') section = 'reports';
@@ -86,9 +90,10 @@ export function parseAppRoute(
   else if (cleanPath === '/dirs') section = 'dirs';
   else if (cleanPath === '/masters') section = 'masters';
   else if (cleanPath === '/automation') section = 'automation';
+  else if (cleanPath === '/ai-integrations' || cleanPath === '/ai') section = 'ai-integrations';
   else if (cleanPath === '/complaints' || cleanPath === '/field-failures') section = 'complaints';
   else if (cleanPath === '/users') section = 'users';
-  else if (cleanPath === '/users/roles' || cleanPath === '/rbac') section = 'rbac';
+  else if (cleanPath === '/users/roles' || cleanPath === '/rbac' || cleanPath === '/roles') section = 'rbac';
   else if (cleanPath === '/admin/database-flush' || cleanPath === '/database-flush') section = 'db-flush';
   else if (cleanPath === '/announcements') section = 'announcements';
   else if (cleanPath === '/support') section = 'support';
