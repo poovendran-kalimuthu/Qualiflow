@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { execSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -7,8 +8,27 @@ const require = createRequire(import.meta.url);
 const reactDir = path.dirname(require.resolve('react/package.json'));
 const reactDomDir = path.dirname(require.resolve('react-dom/package.json'));
 
+function resolveGitBuildMeta() {
+  try {
+    const count = execSync('git rev-list --count HEAD', { encoding: 'utf8' }).trim();
+    const sha = execSync('git rev-parse --short HEAD', { encoding: 'utf8' }).trim();
+    return {
+      version: `1.0.${count || '30'}`,
+      commit: sha || 'main',
+    };
+  } catch {
+    return { version: '1.0.30', commit: 'main' };
+  }
+}
+
+const gitBuildMeta = resolveGitBuildMeta();
+
 export default defineConfig({
   plugins: [react()],
+  define: {
+    __APP_VERSION__: JSON.stringify(gitBuildMeta.version),
+    __APP_COMMIT__: JSON.stringify(gitBuildMeta.commit),
+  },
   resolve: {
     alias: {
       react: reactDir,

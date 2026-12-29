@@ -4,6 +4,7 @@ import { ensureDBConnected } from '../config/db.js';
 import {
   getPermissionsForRole,
   normalizeEmail,
+  PRIMARY_ADMIN_EMAIL,
   resolveUserRole,
 } from '../config/rbac.js';
 import { User } from '../models/User.js';
@@ -158,47 +159,43 @@ export async function loginWithGoogle(req, res, next) {
       return res.status(401).json({ error: 'Google account did not provide a verified email.' });
     }
 
+    if (!(await ensureDBConnected())) {
+      return res.status(503).json({
+        error: 'MongoDB is disconnected. Connect MongoDB before signing in with Google.',
+      });
+    }
+
     const email = normalizeEmail(payload.email);
     const defaultName = payload.name || email.split('@')[0];
-    let userPayload;
+    await ensureRbacConfigLoaded();
+    const existing = await User.findOne({ email }).select('+passwordHash');
 
-    if (await ensureDBConnected()) {
-      await ensureRbacConfigLoaded();
-      const existing = await User.findOne({ email }).select('+passwordHash');
-      if (existing) {
-        existing.googleId = payload.sub;
-        existing.name = payload.name || existing.name;
-        existing.picture = payload.picture || existing.picture;
-        existing.role = resolveUserRole(email, existing.role);
-        existing.authMethods = { emailPassword: true, googleOAuth: true };
-        existing.lastLoginAt = new Date();
-        const saved = await existing.save();
-        userPayload = serializeUser(saved, 'google', Boolean(saved.passwordHash));
-      } else {
-        const created = await User.create({
-          googleId: payload.sub,
-          email,
-          name: defaultName,
-          picture: payload.picture || '',
-          role: resolveUserRole(email),
-          authMethods: { emailPassword: true, googleOAuth: true },
-          lastLoginAt: new Date(),
-        });
-        userPayload = serializeUser(created, 'google', false);
-      }
-    } else {
-      const role = resolveUserRole(email);
-      userPayload = {
-        id: payload.sub,
+    let userPayload;
+    if (existing) {
+      existing.googleId = payload.sub;
+      existing.name = payload.name || existing.name;
+      existing.picture = payload.picture || existing.picture;
+      existing.role = resolveUserRole(email, existing.role);
+      existing.authMethods = { emailPassword: true, googleOAuth: true };
+      existing.lastLoginAt = new Date();
+      const saved = await existing.save();
+      userPayload = serializeUser(saved, 'google', Boolean(saved.passwordHash));
+    } else if (email === PRIMARY_ADMIN_EMAIL) {
+      const created = await User.create({
+        googleId: payload.sub,
         email,
         name: defaultName,
         picture: payload.picture || '',
-        role,
-        hasPassword: false,
+        role: resolveUserRole(email),
         authMethods: { emailPassword: true, googleOAuth: true },
-        provider: 'google',
-        permissions: getPermissionsForRole(role),
-      };
+        lastLoginAt: new Date(),
+      });
+      userPayload = serializeUser(created, 'google', false);
+    } else {
+      return res.status(403).json({
+        error:
+          'Account not authorized. Please ask an Administrator or QC Manager to create your account before signing in.',
+      });
     }
 
     const token = signAuthToken(userPayload);
@@ -228,15 +225,20 @@ export async function setMyPassword(req, res, next) {
     const userDoc = await User.findOneAndUpdate(
       { email },
       {
-        email,
         name: req.user.name || email.split('@')[0],
         picture: req.user.picture || '',
         role: resolveUserRole(email, req.user.role),
         passwordHash: hashPassword(newPassword),
         authMethods: { emailPassword: true, googleOAuth: true },
       },
-      { new: true, upsert: true, setDefaultsOnInsert: true }
+      { new: true }
     );
+
+    if (!userDoc) {
+      return res.status(403).json({
+        error: 'Account not found. Contact an Administrator or QC Manager.',
+      });
+    }
 
     const user = serializeUser(userDoc, req.user.provider, true);
     const token = signAuthToken(user);

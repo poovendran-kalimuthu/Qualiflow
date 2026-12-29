@@ -19,6 +19,7 @@ import {
 } from './query/queryClient.js';
 import { recordCacheEvent, setPerfCurrentRoute } from './utils/perfMonitor.js';
 import LoginScreen from './components/LoginScreen.jsx';
+import LoginWorkspaceLoader from './components/LoginWorkspaceLoader.jsx';
 import PasswordModal from './components/PasswordModal.jsx';
 import ConfirmModal from './components/ConfirmModal.jsx';
 import ConfirmDialog from './components/ConfirmDialog.jsx';
@@ -29,7 +30,6 @@ import NotFoundPage from './components/NotFoundPage.jsx';
 import UnauthorizedPage from './components/UnauthorizedPage.jsx';
 import AnnouncementBlockingModal from './components/AnnouncementBlockingModal.jsx';
 import {
-  DefaultLoader,
   ProfileSkeletonCards,
   SyncStatusBadge,
   TasksSkeletonGrid,
@@ -72,6 +72,7 @@ export default function App() {
   const [authConfig, setAuthConfig] = useState(null);
   const [authChecking, setAuthChecking] = useState(true);
   const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [loginFlow, setLoginFlow] = useState(null);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [confirmState, setConfirmState] = useState(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
@@ -103,6 +104,7 @@ export default function App() {
   const lastMutationAtRef = useRef(0);
   const silentSyncInFlightRef = useRef(false);
   const silentSyncTimerRef = useRef(null);
+  const pendingWelcomeToastRef = useRef(null);
   const appFrameRef = useRef(null);
 
   const userId = user?.id || '';
@@ -865,6 +867,9 @@ export default function App() {
     (authedUser) => {
       queryClient.clear();
       setUser(authedUser);
+      if (health.database !== 'connected') {
+        qmsApi.getHealth().then(setHealth).catch(() => {});
+      }
       const landing = resolveLandingRoute(authedUser);
       setActiveSection(landing.section);
       setSelectedTaskId(landing.taskId || '');
@@ -876,23 +881,35 @@ export default function App() {
       window.history.replaceState(landing, '', buildAppUrl(landing));
       document.title = getPageTitle(landing.section, landing.taskCategory);
     },
-    [resolveLandingRoute]
+    [resolveLandingRoute, queryClient, health.database]
   );
+
+  const handleLoginTransitionComplete = useCallback(() => {
+    setLoginFlow(null);
+    const pending = pendingWelcomeToastRef.current;
+    if (pending) {
+      pendingWelcomeToastRef.current = null;
+      pushToast(pending);
+    }
+  }, [pushToast]);
 
   const handleGoogleCredential = useCallback(
     async (googlePayload) => {
       setError('');
       setAuthSubmitting(true);
+      setLoginFlow({ method: 'google', email: '' });
       try {
         const res = await qmsApi.loginGoogle(googlePayload);
         setStoredToken(res.data.token);
-        applyAuthenticatedUser(res.data.user);
-        pushToast({
+        pendingWelcomeToastRef.current = {
           type: 'success',
           title: 'Signed in with Google',
           message: `Welcome, ${res.data.user.name}.`,
-        });
+        };
+        applyAuthenticatedUser(res.data.user);
       } catch (err) {
+        setLoginFlow(null);
+        pendingWelcomeToastRef.current = null;
         setError(err.message);
         pushToast({ type: 'error', title: 'Google sign-in failed', message: err.message });
       } finally {
@@ -906,16 +923,19 @@ export default function App() {
     async ({ email, password }) => {
       setError('');
       setAuthSubmitting(true);
+      setLoginFlow({ method: 'password', email });
       try {
         const res = await qmsApi.loginPassword({ email, password });
         setStoredToken(res.data.token);
-        applyAuthenticatedUser(res.data.user);
-        pushToast({
+        pendingWelcomeToastRef.current = {
           type: 'success',
           title: 'Logged in',
           message: `Welcome back, ${res.data.user.name}.`,
-        });
+        };
+        applyAuthenticatedUser(res.data.user);
       } catch (err) {
+        setLoginFlow(null);
+        pendingWelcomeToastRef.current = null;
         setError(err.message);
         pushToast({ type: 'error', title: 'Login failed', message: err.message });
       } finally {
@@ -950,6 +970,8 @@ export default function App() {
   function handleSignOut() {
     setStoredToken('');
     queryClient.clear();
+    setLoginFlow(null);
+    pendingWelcomeToastRef.current = null;
     setUser(null);
     setSelectedTaskId('');
     setSelectedTaskCategory('');
@@ -1047,7 +1069,11 @@ export default function App() {
     })
     : [];
   const hookHasBlockingAnnouncement =
-    !authChecking && Boolean(user) && !loading && hookPendingAnnouncements.length > 0;
+    !authChecking &&
+    !loginFlow &&
+    Boolean(user) &&
+    !loading &&
+    hookPendingAnnouncements.length > 0;
 
   useEffect(() => {
     const el = appFrameRef.current;
@@ -1061,68 +1087,68 @@ export default function App() {
     }
   }, [hookHasBlockingAnnouncement]);
 
-  if (authChecking) {
-    return (
-      <DefaultLoader
-        label="Loading ikin QMS..."
-        sublabel="Checking session and syncing workspace configuration"
-      />
-    );
+  if (authChecking && getStoredToken()) {
+    return <div className="workspace-shell" aria-busy="true" />;
   }
+
+  const loginProfileSynced = Boolean(
+    user &&
+      (health.status !== 'checking' || dbReady) &&
+      (!dbReady || (!meQuery.isLoading && (!canManageRbac || !rbacQuery.isLoading)))
+  );
+
+  const loginWorkspaceSynced = Boolean(
+    loginProfileSynced &&
+      (!dbReady ||
+        (canViewTasks
+          ? !tasksQuery.isLoading && !ncrsQuery.isLoading && !announcementsQuery.isLoading
+          : !complaintsQuery.isLoading))
+  );
+
+  let viewContent = null;
 
   if (!user) {
     if (activeSection === 'unauthorized') {
-      return (
-        <>
-          <ToastStack toasts={toasts} onDismiss={dismissToast} />
-          <PdfPreviewModal />
-          <div className="notfound-standalone">
-            <UnauthorizedPage
-              missingPath={window.location.pathname}
-              isAuthenticated={false}
-              onGoHome={() => {
-                setActiveSection('login');
-                window.history.replaceState({ section: 'login' }, '', '/login');
-              }}
-              onGoBack={() => window.history.back()}
-            />
-          </div>
-        </>
+      viewContent = (
+        <div className="notfound-standalone">
+          <UnauthorizedPage
+            missingPath={window.location.pathname}
+            isAuthenticated={false}
+            onGoHome={() => {
+              setActiveSection('login');
+              window.history.replaceState({ section: 'login' }, '', '/login');
+            }}
+            onGoBack={() => window.history.back()}
+          />
+        </div>
       );
-    }
-    if (activeSection === 'not-found') {
-      return (
-        <>
-          <ToastStack toasts={toasts} onDismiss={dismissToast} />
-          <PdfPreviewModal />
-          <div className="notfound-standalone">
-            <NotFoundPage
-              missingPath={window.location.pathname}
-              isAuthenticated={false}
-              onGoHome={() => {
-                setActiveSection('login');
-                window.history.replaceState({ section: 'login' }, '', '/login');
-              }}
-              onGoBack={() => window.history.back()}
-            />
-          </div>
-        </>
+    } else if (activeSection === 'not-found') {
+      viewContent = (
+        <div className="notfound-standalone">
+          <NotFoundPage
+            missingPath={window.location.pathname}
+            isAuthenticated={false}
+            onGoHome={() => {
+              setActiveSection('login');
+              window.history.replaceState({ section: 'login' }, '', '/login');
+            }}
+            onGoBack={() => window.history.back()}
+          />
+        </div>
       );
-    }
-    return (
-      <>
-        <ToastStack toasts={toasts} onDismiss={dismissToast} />
-        <PdfPreviewModal />
+    } else {
+      viewContent = (
         <LoginScreen
           authConfig={authConfig}
+          health={health}
           error={error}
           submitting={authSubmitting}
           onGoogleCredential={handleGoogleCredential}
           onPasswordSubmit={handlePasswordSubmit}
         />
-      </>
-    );
-  }
+      );
+    }
+  } else {
 
   const dbConnected = health.database === 'connected';
   const canApprove = Boolean(
@@ -1428,30 +1454,27 @@ export default function App() {
             ? 'complaints'
             : currentSection;
 
-  return (
-    <>
-      <AnnouncementBlockingModal
-        announcements={hasBlockingAnnouncement ? pendingAnnouncements : []}
-        onAcknowledge={(annId) =>
-          runMutation(
-            () => qmsApi.acknowledgeAnnouncement(annId),
-            (res) => ({
-              title: `${res?.data?.announcementNumber || 'Announcement'} Acknowledged`,
-              message: 'Announcement acknowledged and archived in the Announcements module.',
-            }),
-            true
-          )
-        }
-      />
-      <div
-        ref={appFrameRef}
-        className={`app-frame ${hasBlockingAnnouncement ? 'is-ann-locked' : ''}`}
-        aria-hidden={hasBlockingAnnouncement ? 'true' : undefined}
-      >
-        <ToastStack toasts={toasts} onDismiss={dismissToast} />
-        <PdfPreviewModal />
-
-        <WorkspaceShell
+    viewContent = (
+      <>
+        <AnnouncementBlockingModal
+          announcements={hasBlockingAnnouncement ? pendingAnnouncements : []}
+          onAcknowledge={(annId) =>
+            runMutation(
+              () => qmsApi.acknowledgeAnnouncement(annId),
+              (res) => ({
+                title: `${res?.data?.announcementNumber || 'Announcement'} Acknowledged`,
+                message: 'Announcement acknowledged and archived in the Announcements module.',
+              }),
+              true
+            )
+          }
+        />
+        <div
+          ref={appFrameRef}
+          className={`app-frame ${hasBlockingAnnouncement ? 'is-ann-locked' : ''}`}
+          aria-hidden={hasBlockingAnnouncement ? 'true' : undefined}
+        >
+          <WorkspaceShell
           navbarProps={{
             user,
             health,
@@ -2666,8 +2689,33 @@ export default function App() {
             onCancel={() => setConfirmState(null)}
           />
         )}
-        <ConfirmDialog />
-      </div>
+          <ConfirmDialog />
+        </div>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
+      <PdfPreviewModal />
+      {viewContent}
+      {loginFlow && (
+        <LoginWorkspaceLoader
+          loginFlow={loginFlow}
+          user={user}
+          profileSynced={loginProfileSynced}
+          workspaceSynced={loginWorkspaceSynced}
+          stats={{
+            tasksCount: tasks.length,
+            ncrsCount: ncrs.length,
+            complaintsCount: complaints.length,
+            canViewTasks,
+            realtimeConnected,
+          }}
+          onComplete={handleLoginTransitionComplete}
+        />
+      )}
     </>
   );
 }
