@@ -23,12 +23,17 @@ import mcpAdminRoutes from './mcp/mcpAdminRoutes.js';
 const app = express();
 app.set('trust proxy', 1);
 
-const allowedOrigins = (process.env.CORS_ORIGINS || 'http://localhost:5173')
+const allowedOrigins = (process.env.CORS_ORIGINS || 'https://ikinqms.poovendran.in,http://localhost:5173')
   .split(',')
   .map((origin) => origin.trim().replace(/\/+$/, ''))
   .filter(Boolean);
 
-for (const extraEnv of [process.env.MCP_PUBLIC_BASE_URL, process.env.RENDER_EXTERNAL_URL]) {
+for (const extraEnv of [
+  'https://ikinqms.poovendran.in',
+  process.env.FRONTEND_APP_URL,
+  process.env.MCP_PUBLIC_BASE_URL,
+  process.env.RENDER_EXTERNAL_URL,
+]) {
   const clean = String(extraEnv || '').trim().replace(/\/+$/, '');
   if (clean && !allowedOrigins.includes(clean)) {
     allowedOrigins.push(clean);
