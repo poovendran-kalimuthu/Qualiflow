@@ -19638,3 +19638,194 @@ body:has(.modal-backdrop) .sidebar-nav {
   border-color: #fecaca;
   color: #b91c1c;
 }
+
+/* =========================================================
+   Legacy Domain Redirection Notice Page
+   ========================================================= */
+
+.domain-redirect-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(16px, 3vw, 32px);
+  background:
+    radial-gradient(circle at 15% 18%, rgba(124, 58, 237, 0.08), transparent 44%),
+    radial-gradient(circle at 85% 84%, rgba(79, 70, 229, 0.08), transparent 42%),
+    #eef0f7;
+}
+
+.domain-redirect-card {
+  width: 100%;
+  max-width: 560px;
+  background: #ffffff;
+  border-radius: 16px;
+  border: 1px solid rgba(226, 232, 240, 0.9);
+  box-shadow:
+    0 24px 60px rgba(30, 27, 75, 0.1),
+    0 6px 18px rgba(15, 23, 42, 0.04);
+  padding: clamp(24px, 4vw, 36px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  animation: loginShellEnter 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.domain-redirect-brand {
+  margin-bottom: 10px;
+}
+
+.domain-redirect-logo {
+  height: 32px;
+  width: auto;
+  object-fit: contain;
+  display: block;
+}
+
+.domain-redirect-art {
+  width: 100%;
+  max-width: 260px;
+  margin: 4px auto 12px;
+}
+
+.domain-redirect-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.domain-redirect-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: #eef2ff;
+  border: 1px solid #c7d2fe;
+  color: #4338ca;
+  font-size: 11.5px;
+  font-weight: 700;
+  margin-bottom: 12px;
+}
+
+.domain-redirect-title {
+  margin: 0 0 8px;
+  font-size: 22px;
+  font-weight: 700;
+  color: #0f172a;
+  letter-spacing: -0.02em;
+}
+
+.domain-redirect-copy {
+  margin: 0 0 18px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: #475569;
+  max-width: 44ch;
+}
+
+.domain-redirect-copy code {
+  font-size: 12.5px;
+  background: #f1f5f9;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: #334155;
+}
+
+.domain-redirect-route-box {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  margin-bottom: 18px;
+  font-size: 12.5px;
+}
+
+.domain-redirect-old {
+  color: #64748b;
+  text-decoration: line-through;
+}
+
+.domain-redirect-arrow {
+  color: #6366f1;
+  flex-shrink: 0;
+}
+
+.domain-redirect-new {
+  font-weight: 700;
+  color: #4338ca;
+  text-decoration: none;
+}
+
+.domain-redirect-new:hover {
+  text-decoration: underline;
+}
+
+.domain-redirect-progress-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 18px;
+}
+
+.domain-redirect-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.domain-redirect-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #6366f1 0%, #4338ca 100%);
+  transition: width 0.85s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.domain-redirect-countdown {
+  font-size: 12px;
+  font-weight: 600;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+
+.domain-redirect-actions {
+  width: 100%;
+}
+
+.domain-redirect-btn {
+  width: 100%;
+  height: 44px;
+  padding: 0 18px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #5b4df5 0%, #4338ca 100%);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  box-shadow: 0 10px 22px rgba(79, 70, 229, 0.24);
+  transition: filter 0.16s ease, box-shadow 0.16s ease;
+}
+
+.domain-redirect-btn:hover {
+  filter: brightness(1.04);
+  box-shadow: 0 12px 26px rgba(79, 70, 229, 0.32);
+}
+
+.domain-redirect-btn:focus-visible {
+  outline: 2px solid #4f46e5;
+  outline-offset: 3px;
+}
