@@ -2359,10 +2359,43 @@ export default function TaskIirPage({
     });
   }
 
+  function syncSingleRejectionRow(nextRejected) {
+    setRejections((prev) => {
+      if (nextRejected > 0) {
+        if (prev.length === 0) {
+          return [{ qty: String(nextRejected), reason: '', observedMeasurement: '' }];
+        }
+        if (prev.length === 1) {
+          return [{ ...prev[0], qty: String(nextRejected) }];
+        }
+        return prev;
+      }
+      if (
+        prev.length === 1 &&
+        !String(prev[0]?.reason || '').trim() &&
+        !String(prev[0]?.observedMeasurement || '').trim()
+      ) {
+        return [];
+      }
+      return prev;
+    });
+  }
+
+  function handleSampledQtyChange(rawVal) {
+    setSampledQty(rawVal);
+    if (hasReceivedLot || !hasAcceptedEntry) return;
+    const sampN = Number(rawVal);
+    if (!Number.isFinite(sampN) || sampN < 0) return;
+    const nextRejected = Math.max(0, sampN - acceptedNum);
+    setRejectedQty(String(nextRejected));
+    syncSingleRejectionRow(nextRejected);
+  }
+
   function handleAcceptedQtyChange(rawVal) {
     setAcceptedQty(rawVal);
     if (String(rawVal ?? '').trim() === '') {
       setRejectedQty('0');
+      syncSingleRejectionRow(0);
       return;
     }
     const accN = Number(rawVal);
@@ -2370,16 +2403,7 @@ export default function TaskIirPage({
     const baseLot = hasReceivedLot ? rawReceivedLot : sampledNum;
     const nextRejected = Math.max(0, baseLot - accN);
     setRejectedQty(String(nextRejected));
-    if (nextRejected > 0 && rejections.length === 0) {
-      setRejections([{ qty: String(nextRejected), reason: '', observedMeasurement: '' }]);
-    } else if (
-      nextRejected === 0 &&
-      rejections.length === 1 &&
-      !String(rejections[0]?.reason || '').trim() &&
-      !String(rejections[0]?.observedMeasurement || '').trim()
-    ) {
-      setRejections([]);
-    }
+    syncSingleRejectionRow(nextRejected);
   }
 
   function addRejectionRow() {
@@ -5816,7 +5840,7 @@ export default function TaskIirPage({
                 }
                 value={sampledQty}
                 onKeyDown={handleEnterAdvance}
-                onChange={(e) => setSampledQty(e.target.value)}
+                onChange={(e) => handleSampledQtyChange(e.target.value)}
               />
             </div>
 
@@ -5924,7 +5948,10 @@ export default function TaskIirPage({
                       Allocated: {itemizedRejectedTotal} / {displayInspectorRejected} rejected
                       {!showInspectorBaseline && remainingRejectedToAllocate > 0
                         ? ` (${remainingRejectedToAllocate} remaining)`
-                        : ''}
+                        : !showInspectorBaseline &&
+                            itemizedRejectedTotal > displayInspectorRejected
+                          ? ` (${itemizedRejectedTotal - displayInspectorRejected} excess)`
+                          : ''}
                     </span>
                   )}
                   {displayInspectorRejected > 0 && (

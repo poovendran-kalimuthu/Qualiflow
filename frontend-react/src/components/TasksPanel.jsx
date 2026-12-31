@@ -972,7 +972,7 @@ export default function TasksPanel({
       (task.assignedTo || '').toLowerCase().includes(filters.term) ||
       (Array.isArray(task.assignedInspectors) &&
         task.assignedInspectors.some((a) =>
-          String(a?.name || '').toLowerCase().includes(term)
+          String(a?.name || '').toLowerCase().includes(filters.term)
         )) ||
       (task.description || '').toLowerCase().includes(filters.term) ||
       detailSummary.includes(filters.term)

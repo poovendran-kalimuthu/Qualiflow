@@ -148,6 +148,209 @@ export function QualityRecordCard({
     [record.partNumber, record.grnNumber].filter(Boolean).join(' · ') || record.partName || '-';
   const canReviewNcr = !isDrnMode && canWorkNcr && !record.grnClosed;
 
+  if (isDrnMode) {
+    const isDrnApproved = record.drnStatus === 'Approved' || Boolean(record.grnClosed);
+    const metaPairs = [
+      { label: 'Vendor', value: record.vendorName || '—' },
+      {
+        label: 'Part / Lot',
+        value: [record.partName, record.partNumber].filter(Boolean).join(' · ') || '—',
+      },
+      { label: 'GRN / PO', value: record.grnNumber || '—' },
+      { label: 'Rejected Qty', value: `${record.rejectedQty ?? 0} pcs` },
+    ];
+
+    return (
+      <article className="kb-card tm-clean-card">
+        {/* Row 1: Identifiers + Status & Menu */}
+        <div className="tm-card-top">
+          <div className="tm-card-id-group">
+            {record.drnNumber ? (
+              <span className="tm-drn-badge" title="Issued DRN Number">
+                {record.drnNumber}
+              </span>
+            ) : (
+              <span className="tm-iir-pending-badge">DRN Pending</span>
+            )}
+            {record.iirNumber && (
+              <span className="tm-iir-badge" title="Linked IIR Number">
+                {record.iirNumber}
+              </span>
+            )}
+          </div>
+
+          <div className="tm-card-status-group">
+            <span className={`kb-status-pill ${statusMeta.countClass}`}>
+              <span className={`kb-col-dot ${statusMeta.dotClass}`} />
+              <span>{statusMeta.label}</span>
+            </span>
+
+            <div className="kb-menu-wrap">
+              <button
+                type="button"
+                className="kb-dots-btn"
+                aria-label={`Options for ${record.drnNumber || record.ncrNumber}`}
+                onClick={() => onToggleMenu?.(record._id)}
+              >
+                <MoreHorizontal size={16} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+
+              {menuOpen && (
+                <div className="kb-card-menu" role="menu">
+                  <button
+                    type="button"
+                    className="kb-menu-action-item"
+                    onClick={() => {
+                      onCloseMenu?.();
+                      onOpenDetail?.(record);
+                    }}
+                  >
+                    <ShieldCheck size={13} strokeWidth={1.8} aria-hidden="true" />
+                    <span>View DRN Details</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="kb-menu-action-item"
+                    onClick={() => {
+                      onCloseMenu?.();
+                      onDownloadPrimaryPdf?.(record);
+                    }}
+                  >
+                    <FileDown size={13} strokeWidth={1.75} aria-hidden="true" />
+                    <span>Download DRN (PDF)</span>
+                  </button>
+
+                  {onSwitchRegister && (
+                    <button
+                      type="button"
+                      className="kb-menu-action-item"
+                      onClick={() => {
+                        onCloseMenu?.();
+                        onSwitchRegister();
+                      }}
+                    >
+                      <FileWarning size={13} strokeWidth={1.75} aria-hidden="true" />
+                      <span>View in NCR Register</span>
+                    </button>
+                  )}
+
+                  {record.taskId && onOpenLinkedIir && (
+                    <button
+                      type="button"
+                      className="kb-menu-action-item"
+                      onClick={() => {
+                        onCloseMenu?.();
+                        onOpenLinkedIir(record.taskId);
+                      }}
+                    >
+                      <ClipboardCheck size={13} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Open Linked IIR</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Row 2: Title + Subline */}
+        <div className="tm-card-head">
+          <h3 className="tm-card-title" title={cardTitle}>
+            {record.partName || cardTitle}
+          </h3>
+          <div className="tm-card-subline">
+            <span>{catLabel}</span>
+            {record.ncrNumber && (
+              <>
+                <span className="tm-card-dot-sep" aria-hidden="true">·</span>
+                <span className="tm-ncr-badge" title="Linked NCR Number">
+                  {record.ncrNumber}
+                </span>
+              </>
+            )}
+            <span className="tm-card-dot-sep" aria-hidden="true">·</span>
+            <span>{record.grnClosed ? 'GRN Closed' : 'Pending GRN'}</span>
+          </div>
+        </div>
+
+        {/* Row 3: Essential Meta Grid */}
+        <div className="tm-card-meta-grid">
+          {metaPairs.map((pair) => (
+            <div key={pair.label} className="tm-card-meta-item">
+              <span className="tm-card-meta-label">{pair.label}</span>
+              <span className="tm-card-meta-value" title={pair.value}>
+                {pair.value}
+              </span>
+            </div>
+          ))}
+        </div>
+
+        {/* Row 4: Progress + Actionable Status Note */}
+        <div className="tm-card-progress-wrap">
+          <div className="tm-card-progress-meta">
+            <span
+              className={`tm-card-next-note is-${isDrnApproved ? 'success' : 'warn'}`}
+              title={rejectionSummary}
+            >
+              {isDrnApproved ? 'DRN Approved & GRN Closed' : 'Pending Manager DRN Approval'}
+            </span>
+            <span className="tm-card-progress-frac">
+              <strong>{statusMeta.progress}/4</strong>
+            </span>
+          </div>
+          <div className="kb-progress-segments">
+            {[1, 2, 3, 4].map((step) => (
+              <span
+                key={step}
+                className={`kb-progress-bar ${
+                  step <= statusMeta.progress ? `is-filled ${statusMeta.stageClass}` : ''
+                }`}
+              />
+            ))}
+          </div>
+        </div>
+
+        {/* Row 5: Owner + Actions */}
+        <div className="kb-card-footer tm-card-footer">
+          <div
+            className="kb-assignee"
+            title={
+              record.reviewedByName
+                ? `Reviewed by ${record.reviewedByName}`
+                : `Raised by ${record.createdByName || 'QC Inspector'}`
+            }
+          >
+            <span className="kb-assignee-avatar">{getInitials(ownerName)}</span>
+            <span className="kb-assignee-name">{ownerName}</span>
+          </div>
+
+          <div className="kb-footer-right">
+            <button
+              type="button"
+              className="tm-card-icon-btn"
+              onClick={() => onDownloadPrimaryPdf?.(record)}
+              aria-label={`Download DRN PDF for ${record.drnNumber || record.ncrNumber}`}
+              title="Download DRN (PDF)"
+            >
+              <FileDown size={14} strokeWidth={1.85} aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              className="kb-advance-btn is-view-iir"
+              onClick={() => onOpenDetail?.(record)}
+              title="Open DRN details & CAPA"
+            >
+              <FileCheck2 size={12} strokeWidth={1.85} aria-hidden="true" />
+              <span>View DRN</span>
+            </button>
+          </div>
+        </div>
+      </article>
+    );
+  }
+
   return (
     <article className="kb-card">
       <div className="kb-card-top">
