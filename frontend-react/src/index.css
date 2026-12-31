@@ -516,13 +516,20 @@ tbody tr:hover {
 
 /* Minimal Breadcrumb Navigation Strip */
 .ws-breadcrumb-bar {
+  position: sticky;
+  top: 0;
+  z-index: 35;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  margin-bottom: 12px;
-  padding-bottom: 10px;
+  min-height: 55px;
+  margin: -16px -28px 12px;
+  padding: 12px 28px 10px;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border-bottom: 1px solid #f1f5f9;
 }
 
@@ -5024,13 +5031,13 @@ tbody tr:hover {
 
 .tm-sticky-header {
   position: sticky;
-  top: 0;
+  top: 55px;
   z-index: 25;
   background: rgba(255, 255, 255, 0.96);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
-  margin: -20px -28px 18px;
-  padding: 18px 28px 14px;
+  margin: -12px -28px 18px;
+  padding: 14px 28px 14px;
   border-bottom: 1px solid #eef2f7;
   box-shadow: 0 4px 16px rgba(15, 23, 42, 0.03);
 }
@@ -5045,10 +5052,16 @@ tbody tr:hover {
 }
 
 @media (max-width: 900px) {
+  .ws-breadcrumb-bar {
+    min-height: 51px;
+    margin: -14px -14px 12px;
+    padding: 10px 14px;
+  }
+
   .tm-sticky-header {
-    top: 0;
-    margin: -14px -14px 14px;
-    padding: 14px 14px 12px;
+    top: 51px;
+    margin: -12px -14px 14px;
+    padding: 12px 14px 12px;
   }
 }
 
@@ -5065,6 +5078,326 @@ tbody tr:hover {
   justify-content: space-between;
   gap: 12px 16px;
   flex-wrap: wrap;
+}
+
+/* Underline Stage Tabs Strip */
+.tm-view-tabs-bar {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid #e2e8f0;
+  margin-bottom: 12px;
+}
+
+.tm-view-tabs-bar.tm-stage-underline-tabs {
+  margin-bottom: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.tm-stage-count {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #64748b;
+  background: #f1f5f9;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tm-view-tab.is-active .tm-stage-count {
+  background: #0f172a;
+  color: #ffffff;
+}
+
+.tm-view-tabs-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.tm-view-tab {
+  position: relative;
+  border: 0;
+  background: transparent;
+  padding: 6px 2px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: #64748b;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.16s ease;
+}
+
+.tm-view-tab:hover {
+  color: #0f172a;
+}
+
+.tm-view-tab.is-active {
+  color: #0f172a;
+  font-weight: 650;
+}
+
+.tm-view-tab.is-active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: #0f172a;
+}
+
+.tm-view-tab:focus-visible,
+.tm-view-tab-add:focus-visible {
+  outline: 2px solid #4f46e5;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.tm-view-tab-add {
+  border: 0;
+  background: transparent;
+  padding: 4px;
+  margin-bottom: 4px;
+  color: #64748b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border-radius: 999px;
+  transition: color 0.16s ease, background-color 0.16s ease;
+}
+
+.tm-view-tab-add:hover {
+  color: #0f172a;
+  background: #f1f5f9;
+}
+
+/* Task Manager Calendar View */
+.tm-calendar-wrap {
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.tm-calendar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid #eef2f6;
+}
+
+.tm-calendar-head h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.tm-calendar-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tm-cal-nav-btn,
+.tm-cal-today-btn {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 0.8rem;
+}
+
+.tm-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.tm-calendar-weekday {
+  padding: 8px 10px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+  background: #f8fafc;
+  border-bottom: 1px solid #eef2f6;
+  border-right: 1px solid #eef2f6;
+}
+
+.tm-calendar-weekday:nth-child(7n) {
+  border-right: none;
+}
+
+.tm-calendar-cell {
+  min-height: 98px;
+  padding: 8px;
+  border-right: 1px solid #f1f5f9;
+  border-bottom: 1px solid #f1f5f9;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tm-calendar-cell:nth-child(7n) {
+  border-right: none;
+}
+
+.tm-calendar-cell.is-empty {
+  background: #fafbfd;
+}
+
+.tm-calendar-cell.is-today {
+  background: #f5f3ff;
+}
+
+.tm-calendar-day-num {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #334155;
+}
+
+.tm-calendar-cell.is-today .tm-calendar-day-num {
+  color: #4f46e5;
+}
+
+.tm-calendar-items {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tm-calendar-chip {
+  border: 0;
+  padding: 3px 6px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.tm-calendar-chip span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tm-calendar-more {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: #64748b;
+  padding-left: 4px;
+}
+
+/* Task Manager Timeline View */
+.tm-timeline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tm-timeline-item {
+  display: grid;
+  grid-template-columns: 96px 20px 1fr;
+  gap: 10px;
+  align-items: stretch;
+}
+
+.tm-timeline-date {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #64748b;
+  padding-top: 12px;
+  text-align: right;
+}
+
+.tm-timeline-rail {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  padding-top: 14px;
+}
+
+.tm-timeline-rail::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: -12px;
+  width: 1.5px;
+  background: #e2e8f0;
+}
+
+.tm-timeline-item:last-child .tm-timeline-rail::before {
+  bottom: 50%;
+}
+
+.tm-timeline-rail .kb-col-dot {
+  position: relative;
+  z-index: 1;
+}
+
+.tm-timeline-card {
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #ffffff;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tm-timeline-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tm-timeline-titles {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.88rem;
+  color: #0f172a;
+}
+
+.tm-timeline-cat {
+  font-size: 0.76rem;
+  color: #64748b;
+}
+
+.tm-timeline-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tm-timeline-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tm-timeline-btn {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 0.76rem;
 }
 
 .tm-simple-stage-tabs {

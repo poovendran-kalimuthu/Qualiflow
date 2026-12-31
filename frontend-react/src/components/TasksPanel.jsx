@@ -2,9 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Calendar,
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   CircuitBoard,
   ClipboardCheck,
@@ -27,6 +29,7 @@ import {
   PackageCheck,
   Pencil,
   Plus,
+  PlusCircle,
   RotateCcw,
   Search,
   ShieldAlert,
@@ -723,10 +726,14 @@ export default function TasksPanel({
   const [viewMode, setViewMode] = useState(() => {
     try {
       const saved = localStorage.getItem('qms_task_view_mode_v2');
-      return ['table', 'grid', 'board'].includes(saved) ? saved : 'grid';
+      return ['table', 'grid', 'board', 'calendar', 'timeline'].includes(saved) ? saved : 'grid';
     } catch {
       return 'grid';
     }
+  });
+  const [calendarMonth, setCalendarMonth] = useState(() => {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() };
   });
   const [currentPage, setCurrentPage] = useState(1);
   const PAGE_SIZE = 24;
@@ -2616,11 +2623,11 @@ export default function TasksPanel({
         );
       })()}
 
-      {/* Simple SaaS Task Manager Toolbar: Stage Tabs + Filter + Sort By + View Mode */}
+      {/* Simple SaaS Task Manager Toolbar: Underline Stage Tabs + Filter + Sort By + View By */}
       <div className="tm-filter-bar" role="region" aria-label="Task Manager filters and view options">
         <div className="tm-simple-toolbar">
           <div
-            className="ncr-filter-row tm-simple-stage-tabs"
+            className="tm-view-tabs-bar tm-stage-underline-tabs"
             role="tablist"
             aria-label="Filter tasks by workflow stage"
           >
@@ -2633,7 +2640,7 @@ export default function TasksPanel({
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  className={`ncr-filter-tab ${active ? 'is-active' : ''}`}
+                  className={`tm-view-tab ${active ? 'is-active' : ''}`}
                   onClick={() => {
                     setStatusFilter(st);
                     triggerRealtimeFilterSync();
@@ -2641,7 +2648,7 @@ export default function TasksPanel({
                 >
                   {colMeta && <span className={`kb-dot ${colMeta.dotClass}`} aria-hidden="true" />}
                   <span>{colMeta ? colMeta.label : 'All'}</span>
-                  <span className="ncr-filter-count">{statusCounts[st] ?? 0}</span>
+                  <span className="tm-stage-count">{statusCounts[st] ?? 0}</span>
                 </button>
               );
             })}
@@ -2698,6 +2705,8 @@ export default function TasksPanel({
                   { value: 'grid', label: 'Cards' },
                   { value: 'table', label: 'Table' },
                   { value: 'board', label: 'Board' },
+                  { value: 'calendar', label: 'Calendar' },
+                  { value: 'timeline', label: 'Timeline' },
                 ]}
                 onChange={(val) => {
                   handleChangeViewMode(val || 'grid');
@@ -2878,6 +2887,185 @@ export default function TasksPanel({
             </table>
           </div>
         </>
+      ) : viewMode === 'calendar' ? (
+        (() => {
+          const { year, month } = calendarMonth;
+          const firstDay = new Date(year, month, 1).getDay();
+          const daysInMonth = new Date(year, month + 1, 0).getDate();
+          const monthLabel = new Date(year, month, 1).toLocaleDateString('en-US', {
+            month: 'long',
+            year: 'numeric',
+          });
+          const todayKey = new Date().toISOString().slice(0, 10);
+          const tasksByDay = new Map();
+          filtered.forEach((task) => {
+            const rawDate = task.dueDate || task.createdAt;
+            if (!rawDate) return;
+            const d = new Date(rawDate);
+            if (Number.isNaN(d.getTime())) return;
+            const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+              d.getDate()
+            ).padStart(2, '0')}`;
+            const list = tasksByDay.get(key) || [];
+            list.push(task);
+            tasksByDay.set(key, list);
+          });
+          const cells = [];
+          for (let i = 0; i < firstDay; i += 1) cells.push(null);
+          for (let day = 1; day <= daysInMonth; day += 1) cells.push(day);
+
+          return (
+            <div className="tm-calendar-wrap section-transition">
+              <div className="tm-calendar-head">
+                <h3>{monthLabel}</h3>
+                <div className="tm-calendar-nav">
+                  <button
+                    type="button"
+                    className="btn btn-ghost tm-cal-nav-btn"
+                    aria-label="Previous month"
+                    onClick={() =>
+                      setCalendarMonth((prev) =>
+                        prev.month === 0
+                          ? { year: prev.year - 1, month: 11 }
+                          : { year: prev.year, month: prev.month - 1 }
+                      )
+                    }
+                  >
+                    <ChevronLeft size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost tm-cal-today-btn"
+                    onClick={() => {
+                      const now = new Date();
+                      setCalendarMonth({ year: now.getFullYear(), month: now.getMonth() });
+                    }}
+                  >
+                    Today
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost tm-cal-nav-btn"
+                    aria-label="Next month"
+                    onClick={() =>
+                      setCalendarMonth((prev) =>
+                        prev.month === 11
+                          ? { year: prev.year + 1, month: 0 }
+                          : { year: prev.year, month: prev.month + 1 }
+                      )
+                    }
+                  >
+                    <ChevronRight size={15} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="tm-calendar-grid">
+                {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((dName) => (
+                  <div key={dName} className="tm-calendar-weekday">
+                    {dName}
+                  </div>
+                ))}
+                {cells.map((day, idx) => {
+                  if (!day) {
+                    return <div key={`empty-${idx}`} className="tm-calendar-cell is-empty" />;
+                  }
+                  const key = `${year}-${String(month + 1).padStart(2, '0')}-${String(
+                    day
+                  ).padStart(2, '0')}`;
+                  const dayTasks = tasksByDay.get(key) || [];
+                  const isToday = key === todayKey;
+                  return (
+                    <div
+                      key={key}
+                      className={`tm-calendar-cell ${isToday ? 'is-today' : ''}`}
+                    >
+                      <span className="tm-calendar-day-num">{day}</span>
+                      <div className="tm-calendar-items">
+                        {dayTasks.slice(0, 3).map((t) => {
+                          const colMeta =
+                            KANBAN_COLUMNS.find((c) => c.id === t.status) || KANBAN_COLUMNS[0];
+                          return (
+                            <button
+                              key={t._id}
+                              type="button"
+                              className={`tm-calendar-chip ${colMeta.countClass}`}
+                              onClick={() => handleOpenTaskIir(t)}
+                              title={`${t.iirNumber || t.taskCode} — ${t.title}`}
+                            >
+                              <span className={`kb-col-dot ${colMeta.dotClass}`} />
+                              <span>{t.title}</span>
+                            </button>
+                          );
+                        })}
+                        {dayTasks.length > 3 && (
+                          <span className="tm-calendar-more">+{dayTasks.length - 3} more</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()
+      ) : viewMode === 'timeline' ? (
+        <div className="tm-timeline-list section-transition">
+          {paginatedTasks.map((task) => {
+            const colMeta = KANBAN_COLUMNS.find((c) => c.id === task.status) || KANBAN_COLUMNS[0];
+            const overview = getTaskOverview(task, ncrByTaskId.get(task._id) || null);
+            const dateStr = task.dueDate
+              ? `Due ${new Date(task.dueDate).toLocaleDateString('en-IN', {
+                  day: '2-digit',
+                  month: 'short',
+                })}`
+              : task.createdAt
+                ? new Date(task.createdAt).toLocaleDateString('en-IN', {
+                    day: '2-digit',
+                    month: 'short',
+                    year: 'numeric',
+                  })
+                : '—';
+            return (
+              <div key={task._id} className="tm-timeline-item">
+                <div className="tm-timeline-date">{dateStr}</div>
+                <div className="tm-timeline-rail" aria-hidden="true">
+                  <span className={`kb-col-dot ${colMeta.dotClass}`} />
+                </div>
+                <div className="tm-timeline-card">
+                  <div className="tm-timeline-card-top">
+                    <div className="tm-timeline-titles">
+                      {task.iirNumber && <span className="tm-iir-badge">{task.iirNumber}</span>}
+                      <strong>{task.title}</strong>
+                      <span className="tm-timeline-cat">{getCategoryDisplayLabel(task.category)}</span>
+                    </div>
+                    <span className={`kb-status-pill ${colMeta.countClass}`}>{task.status}</span>
+                  </div>
+                  <div className="tm-timeline-card-meta">
+                    <span className={`tm-card-next-note is-${overview.tone}`}>{overview.label}</span>
+                    <div className="tm-timeline-actions">
+                      <button
+                        type="button"
+                        className="btn btn-ghost tm-timeline-btn"
+                        onClick={() => handleOpenTaskTimeline(task)}
+                      >
+                        <Clock size={13} />
+                        <span>Lifecycle</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="kb-advance-btn is-view-iir"
+                        onClick={() => handleOpenTaskIir(task)}
+                      >
+                        <span>Open</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
       ) : (
         <>
           <div className="kb-cards-grid section-transition">
@@ -2886,7 +3074,11 @@ export default function TasksPanel({
         </>
       )}
 
-      {!loading && !isFilterSyncing && viewMode !== 'board' && filtered.length > PAGE_SIZE && (
+      {!loading &&
+        !isFilterSyncing &&
+        viewMode !== 'board' &&
+        viewMode !== 'calendar' &&
+        filtered.length > PAGE_SIZE && (
         <nav className="tm-pagination-bar" aria-label="Task pagination">
           <span className="tm-pagination-info">
             Showing{' '}
