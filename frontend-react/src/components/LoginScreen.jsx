@@ -14,13 +14,17 @@ import {
   Mail,
   Plus,
   ShieldCheck,
+  Smartphone,
   TrendingUp,
+  WifiOff,
   X,
 } from 'lucide-react';
 import ikinLogo from '../assets/ikin-navbar-logo.png';
 import { handleFormEnterAdvance } from './CustomSelect.jsx';
+import PwaInstallModal from './PwaInstallModal.jsx';
 import { useMagneticButton } from '../utils/animations.js';
-import { notifyError } from '../utils/toastBus.js';
+import { promptPwaInstall, usePwaState } from '../utils/pwaManager.js';
+import { notifyError, notifyToast } from '../utils/toastBus.js';
 
 const GSI_SCRIPT_SRC = 'https://accounts.google.com/gsi/client';
 const REMEMBERED_EMAIL_KEY = 'qms_remembered_email';
@@ -808,7 +812,24 @@ export default function LoginScreen({
   const [emailTouched, setEmailTouched] = useState(false);
   const [password, setPassword] = useState('');
   const [modalMode, setModalMode] = useState('');
+  const [showInstallModal, setShowInstallModal] = useState(false);
   const magneticSubmit = useMagneticButton();
+  const pwa = usePwaState();
+
+  async function handleLoginInstallClick() {
+    if (pwa.canPromptInstall) {
+      const res = await promptPwaInstall();
+      if (res.status === 'accepted') {
+        notifyToast({
+          type: 'success',
+          title: 'IKIN QMS Installed',
+          message: 'Launch IKIN QMS anytime from your Start menu or Home screen.',
+        });
+        return;
+      }
+    }
+    setShowInstallModal(true);
+  }
 
   useEffect(() => {
     if (!authConfig?.oauthConfigured || !authConfig?.googleClientId) {
@@ -958,6 +979,12 @@ export default function LoginScreen({
               <p className="login-subtitle">
                 Please log in to continue to your quality workspace.
               </p>
+              {!pwa.isOnline && (
+                <div className="login-offline-pill" role="status">
+                  <WifiOff size={13} aria-hidden="true" />
+                  <span>You are offline · Reconnect to sign in</span>
+                </div>
+              )}
             </div>
 
             <form
@@ -1106,13 +1133,31 @@ export default function LoginScreen({
               {`IKIN QMS - v${APP_VERSION}`}
             </span>
 
-            <button
-              type="button"
-              className="login-footer-privacy"
-              onClick={() => setModalMode('privacy')}
-            >
-              Privacy Policy
-            </button>
+            <div className="login-footer-links">
+              {!pwa.isStandalone && (
+                <button
+                  type="button"
+                  className={`login-footer-install ${pwa.canPromptInstall ? 'is-ready' : ''}`}
+                  onClick={handleLoginInstallClick}
+                  title={
+                    pwa.canPromptInstall
+                      ? 'Install IKIN QMS directly on this device'
+                      : 'View Android & Windows app installation steps'
+                  }
+                >
+                  <Smartphone size={13} aria-hidden="true" />
+                  <span>Install App</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="login-footer-privacy"
+                onClick={() => setModalMode('privacy')}
+              >
+                Privacy Policy
+              </button>
+            </div>
           </footer>
         </section>
       </div>
@@ -1136,6 +1181,9 @@ export default function LoginScreen({
         authConfig={authConfig}
         onClose={() => setModalMode('')}
       />
+      {showInstallModal && (
+        <PwaInstallModal pwa={pwa} onClose={() => setShowInstallModal(false)} />
+      )}
     </main>
   );
 }

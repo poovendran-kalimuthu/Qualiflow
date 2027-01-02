@@ -9,6 +9,15 @@ import {
 } from './utils/releaseLabelHelpers.js';
 import { subscribeToast } from './utils/toastBus.js';
 import { confirmAction } from './utils/confirmBus.js';
+import { clearAllDrafts } from './utils/draftStorage.js';
+import {
+  applyPwaUpdate,
+  checkForPwaUpdate,
+  notifyPwaAuthReset,
+  promptPwaInstall,
+  usePwaState,
+} from './utils/pwaManager.js';
+import PwaInstallModal from './components/PwaInstallModal.jsx';
 import {
   GC_TIMES,
   STALE_TIMES,
@@ -98,6 +107,8 @@ export default function App() {
   const [error, setError] = useState('');
   const [toasts, setToasts] = useState([]);
   const [realtimeConnected, setRealtimeConnected] = useState(false);
+  const [showPwaModal, setShowPwaModal] = useState(false);
+  const pwa = usePwaState();
   const queryClient = useQueryClient();
   const timersRef = useRef(new Map());
   const lastToastRef = useRef({ key: '', at: 0 });
@@ -106,6 +117,8 @@ export default function App() {
   const silentSyncInFlightRef = useRef(false);
   const silentSyncTimerRef = useRef(null);
   const pendingWelcomeToastRef = useRef(null);
+  const wasOfflineRef = useRef(false);
+  const prevUserIdRef = useRef('');
   const appFrameRef = useRef(null);
 
   const userId = user?.id || '';
@@ -897,6 +910,12 @@ export default function App() {
 
   const applyAuthenticatedUser = useCallback(
     (authedUser) => {
+      const nextUid = String(authedUser?.id || '');
+      if (prevUserIdRef.current && nextUid && prevUserIdRef.current !== nextUid) {
+        clearAllDrafts();
+      }
+      prevUserIdRef.current = nextUid;
+      notifyPwaAuthReset();
       queryClient.clear();
       setUser(authedUser);
       if (health.database !== 'connected') {
@@ -915,6 +934,37 @@ export default function App() {
     },
     [resolveLandingRoute, queryClient, health.database]
   );
+
+  useEffect(() => {
+    if (!pwa.isOnline) {
+      wasOfflineRef.current = true;
+      return;
+    }
+    if (wasOfflineRef.current) {
+      wasOfflineRef.current = false;
+      if (userId) {
+        loadWorkspace(false, { scope: 'workspace' });
+      }
+      pushToast({
+        type: 'success',
+        title: 'Back Online',
+        message: 'Network restored. Live QMS updates resumed.',
+      });
+    }
+  }, [pwa.isOnline, userId, loadWorkspace, pushToast]);
+
+  const handleInstallAppClick = useCallback(async () => {
+    const res = await promptPwaInstall();
+    if (res.status === 'accepted') {
+      pushToast({
+        type: 'success',
+        title: 'IKIN QMS Installed',
+        message: 'Open IKIN QMS anytime in standalone app mode.',
+      });
+    } else if (res.status === 'unavailable') {
+      setShowPwaModal(true);
+    }
+  }, [pushToast]);
 
   const handleLoginTransitionComplete = useCallback(() => {
     setLoginFlow(null);
@@ -1001,6 +1051,9 @@ export default function App() {
 
   function handleSignOut() {
     setStoredToken('');
+    clearAllDrafts();
+    notifyPwaAuthReset();
+    prevUserIdRef.current = '';
     queryClient.clear();
     setLoginFlow(null);
     pendingWelcomeToastRef.current = null;
@@ -1011,6 +1064,7 @@ export default function App() {
     setUserPage(1);
     setActiveSection('tasks');
     setShowPasswordModal(false);
+    setShowPwaModal(false);
     setConfirmState(null);
     setError('');
     window.history.replaceState({ section: 'login' }, '', '/login');
@@ -1514,6 +1568,9 @@ export default function App() {
             health,
             loading,
             realtimeConnected,
+            isOnline: pwa.isOnline,
+            pwa,
+            onInstallApp: handleInstallAppClick,
             activeSection: currentSection,
             selectedTaskCategory,
             selectedTask: selectedTaskId ? tasks.find((t) => t._id === selectedTaskId) || null : null,
@@ -1571,6 +1628,37 @@ export default function App() {
           }}
           banners={
             <>
+              {!pwa.isOnline && (
+                <div className="pwa-offline-banner" role="status" aria-live="polite">
+                  <div>
+                    <strong>Offline Mode</strong>
+                    <span>
+                      You are offline. Live QMS sync is paused — do not rely on stale data until
+                      network connectivity returns.
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {pwa.needRefresh && (
+                <div className="pwa-update-banner" role="status">
+                  <div>
+                    <strong>Update Available</strong>
+                    <span>
+                      A newer build of IKIN QMS is ready. Save active edits, then reload to update.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ height: '32px' }}
+                    onClick={() => applyPwaUpdate()}
+                  >
+                    Reload to Update
+                  </button>
+                </div>
+              )}
+
               {error && (
                 <div className="alert" role="alert">
                   {error}
@@ -1603,7 +1691,7 @@ export default function App() {
                 </div>
               )}
 
-              {!loading && !dbConnected && (
+              {!loading && pwa.isOnline && !dbConnected && (
                 <div className="alert" role="status">
                   {health.status === 'offline' || health.database === 'unreachable' ? (
                     <span>
@@ -2712,35 +2800,112 @@ export default function App() {
                   {loading ? (
                     <ProfileSkeletonCards />
                   ) : (
-                    <div className="kpi-grid" style={{ marginBottom: 0 }}>
-                      <div className="kpi-card">
-                        <div className="kpi-label">User Name</div>
-                        <div className="kpi-value" style={{ fontSize: '1.2rem' }}>{user.name}</div>
-                        <div className="kpi-sub">{user.email}</div>
-                      </div>
-                      <div className="kpi-card">
-                        <div className="kpi-label">Assigned Role</div>
-                        <div className="kpi-value" style={{ fontSize: '1.2rem' }}>{user.role}</div>
-                        <div className="kpi-sub">{user.designation || 'Quality Team'}</div>
-                      </div>
-                      <div className="kpi-card">
-                        <div className="kpi-label">Login Access</div>
-                        <div className="kpi-value" style={{ fontSize: '1.2rem' }}>
-                          {user.hasPassword ? 'Email + Google' : 'Google OAuth'}
+                    <>
+                      <div className="kpi-grid" style={{ marginBottom: 18 }}>
+                        <div className="kpi-card">
+                          <div className="kpi-label">User Name</div>
+                          <div className="kpi-value" style={{ fontSize: '1.2rem' }}>{user.name}</div>
+                          <div className="kpi-sub">{user.email}</div>
                         </div>
-                        <div className="kpi-sub">
-                          {user.dateOfJoining
-                            ? `Joined ${String(user.dateOfJoining).slice(0, 10)}`
-                            : 'Dual login supported'}
+                        <div className="kpi-card">
+                          <div className="kpi-label">Assigned Role</div>
+                          <div className="kpi-value" style={{ fontSize: '1.2rem' }}>{user.role}</div>
+                          <div className="kpi-sub">{user.designation || 'Quality Team'}</div>
+                        </div>
+                        <div className="kpi-card">
+                          <div className="kpi-label">Login Access</div>
+                          <div className="kpi-value" style={{ fontSize: '1.2rem' }}>
+                            {user.hasPassword ? 'Email + Google' : 'Google OAuth'}
+                          </div>
+                          <div className="kpi-sub">
+                            {user.dateOfJoining
+                              ? `Joined ${String(user.dateOfJoining).slice(0, 10)}`
+                              : 'Dual login supported'}
+                          </div>
                         </div>
                       </div>
-                    </div>
+
+                      <div className="pwa-account-card">
+                        <div className="pwa-account-meta">
+                          <div className="pwa-account-title-row">
+                            <h3>IKIN QMS App (PWA)</h3>
+                            <span
+                              className={`pwa-mode-badge ${
+                                pwa.isStandalone ? 'is-installed' : 'is-browser'
+                              }`}
+                            >
+                              {pwa.isStandalone ? 'Installed App · Standalone' : 'Browser Session'}
+                            </span>
+                          </div>
+                          <p>
+                            {`Version v${pwa.appVersion} (${pwa.appCommit}) · `}
+                            {pwa.isOnline
+                              ? pwa.needRefresh
+                                ? 'New version ready to activate.'
+                                : 'Connected with live real-time sync.'
+                              : 'Currently offline — live data sync is paused.'}
+                          </p>
+                        </div>
+
+                        <div className="pwa-account-actions">
+                          {!pwa.isStandalone && (
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              onClick={handleInstallAppClick}
+                            >
+                              Install App
+                            </button>
+                          )}
+
+                          {pwa.needRefresh ? (
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              onClick={() => applyPwaUpdate()}
+                            >
+                              Reload to Update
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn"
+                              disabled={pwa.checkingUpdate || !pwa.isOnline}
+                              onClick={async () => {
+                                const hasUpdate = await checkForPwaUpdate();
+                                if (!hasUpdate) {
+                                  pushToast({
+                                    type: 'info',
+                                    title: 'Up to Date',
+                                    message: `IKIN QMS v${pwa.appVersion} is the latest version.`,
+                                  });
+                                }
+                              }}
+                            >
+                              {pwa.checkingUpdate ? 'Checking...' : 'Check for Updates'}
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => setShowPwaModal(true)}
+                          >
+                            Android &amp; Windows Guide
+                          </button>
+                        </div>
+                      </div>
+                    </>
                   )}
                 </section>
               </div>
             )}
             </Suspense>
         </WorkspaceShell>
+
+        {showPwaModal && (
+          <PwaInstallModal pwa={pwa} onClose={() => setShowPwaModal(false)} />
+        )}
 
         {showPasswordModal && (
           <PasswordModal

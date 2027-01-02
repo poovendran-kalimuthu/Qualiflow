@@ -43,3 +43,19 @@ export function clearDraft(key) {
     // Ignore storage access errors
   }
 }
+
+export function clearAllDrafts() {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const keysToDelete = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(DRAFT_PREFIX)) {
+        keysToDelete.push(k);
+      }
+    }
+    keysToDelete.forEach((k) => window.localStorage.removeItem(k));
+  } catch {
+    // Ignore storage access errors
+  }
+}

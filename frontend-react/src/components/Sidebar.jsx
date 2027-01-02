@@ -11,6 +11,7 @@ import {
   Cpu,
   Database,
   DatabaseBackup,
+  Download,
   Factory,
   FileBarChart2,
   FileCheck2,
@@ -62,6 +63,10 @@ export default function Sidebar({
   supportCount = 0,
   complaintsCount = 0,
   canOpenApprovals,
+  pwa = null,
+  onInstallApp,
+  mobileOpen = false,
+  onCloseMobile,
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [registersExpanded, setRegistersExpanded] = useState(true);
@@ -277,6 +282,7 @@ export default function Sidebar({
     setOpenFlyout('');
     setProfileMenuOpen(false);
     onSelectSection(id);
+    onCloseMobile?.();
   }
 
   function handleCollapsedSearchClick() {
@@ -290,7 +296,7 @@ export default function Sidebar({
   return (
     <aside
       ref={sidebarRef}
-      className={`sidebar ${collapsed ? 'is-collapsed' : 'is-expanded'}`}
+      className={`sidebar ${collapsed ? 'is-collapsed' : 'is-expanded'} ${mobileOpen ? 'is-mobile-open' : ''}`}
       aria-label="Primary navigation"
     >
       {/* Top Full-Width Brand Logo + Collapse Toggle */}
@@ -807,6 +813,7 @@ export default function Sidebar({
                     setOpenFlyout('');
                     setProfileMenuOpen(false);
                     onOpenPassword();
+                    onCloseMobile?.();
                   }}
                   data-tooltip={collapsed ? 'Password Settings' : undefined}
                 >
@@ -814,6 +821,25 @@ export default function Sidebar({
                     <KeyRound size={16} strokeWidth={1.85} aria-hidden="true" />
                   </span>
                   {!collapsed && <span className="sidebar-item-label">Password Settings</span>}
+                </button>
+              )}
+
+              {!pwa?.isStandalone && onInstallApp && (
+                <button
+                  type="button"
+                  className={`sidebar-item ${pwa?.canPromptInstall ? 'sidebar-install-item' : ''}`}
+                  onClick={() => {
+                    setOpenFlyout('');
+                    setProfileMenuOpen(false);
+                    onCloseMobile?.();
+                    onInstallApp();
+                  }}
+                  data-tooltip={collapsed ? 'Install App' : undefined}
+                >
+                  <span className="sidebar-item-icon">
+                    <Download size={16} strokeWidth={1.85} aria-hidden="true" />
+                  </span>
+                  {!collapsed && <span className="sidebar-item-label">Install App</span>}
                 </button>
               )}
             </div>

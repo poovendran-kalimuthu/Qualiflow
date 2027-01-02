@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#502CB6" />
+    <title>Offline — IKIN QMS</title>
+    <link rel="icon" type="image/png" href="/ikin-logo.png" />
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #f8fafc;
+        --card: #ffffff;
+        --border: #e2e8f0;
+        --text: #0f172a;
+        --muted: #64748b;
+        --accent: #502cb6;
+        --accent-hover: #42229b;
+        --warn-bg: #fffbeb;
+        --warn-border: #fde68a;
+        --warn-text: #92400e;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+        background: radial-gradient(circle at top right, rgba(80, 44, 182, 0.08), transparent 46%),
+          var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Inter, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .offline-card {
+        width: 100%;
+        max-width: 480px;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        padding: 32px 28px;
+        box-shadow: 0 18px 44px rgba(15, 23, 42, 0.08);
+        text-align: center;
+      }
+
+      .offline-logo {
+        width: 68px;
+        height: 68px;
+        border-radius: 16px;
+        border: 1px solid var(--border);
+        padding: 6px;
+        background: #ffffff;
+        object-fit: contain;
+        margin: 0 auto 14px;
+        display: block;
+      }
+
+      .offline-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 5px 12px;
+        border-radius: 999px;
+        background: var(--warn-bg);
+        border: 1px solid var(--warn-border);
+        color: var(--warn-text);
+        font-size: 12px;
+        font-weight: 600;
+        margin-bottom: 14px;
+      }
+
+      .offline-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #f59e0b;
+      }
+
+      .offline-dot.is-online {
+        background: #10b981;
+      }
+
+      h1 {
+        margin: 0 0 10px;
+        font-size: 1.38rem;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+
+      p {
+        margin: 0 0 18px;
+        font-size: 0.92rem;
+        line-height: 1.55;
+        color: var(--muted);
+      }
+
+      .offline-notice {
+        text-align: left;
+        background: #f8fafc;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 13px 15px;
+        font-size: 0.82rem;
+        line-height: 1.5;
+        color: #475569;
+        margin-bottom: 22px;
+      }
+
+      .offline-notice strong {
+        color: var(--text);
+        display: block;
+        margin-bottom: 4px;
+      }
+
+      .offline-actions {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      .btn-retry {
+        appearance: none;
+        border: 0;
+        border-radius: 10px;
+        height: 42px;
+        padding: 0 20px;
+        background: var(--accent);
+        color: #ffffff;
+        font-size: 0.9rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background-color 0.16s ease, transform 0.14s ease;
+      }
+
+      .btn-retry:hover {
+        background: var(--accent-hover);
+      }
+
+      .btn-retry:active {
+        transform: scale(0.98);
+      }
+
+      .btn-retry:disabled {
+        opacity: 0.65;
+        cursor: wait;
+      }
+
+      .offline-status-text {
+        margin-top: 14px;
+        font-size: 0.78rem;
+        color: var(--muted);
+        min-height: 18px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="offline-card" role="main" aria-labelledby="offline-title">
+      <img src="/pwa-192x192.png" alt="IKIN QMS" class="offline-logo" />
+
+      <div class="offline-badge" id="status-badge">
+        <span class="offline-dot" id="status-dot" aria-hidden="true"></span>
+        <span id="status-label">Offline · Connection Required</span>
+      </div>
+
+      <h1 id="offline-title">You are currently offline</h1>
+      <p>
+        IKIN Quality Management System cannot reach the server right now. Check your Wi-Fi,
+        mobile data, or workplace network connection and try again.
+      </p>
+
+      <div class="offline-notice">
+        <strong>Why QMS data is paused offline</strong>
+        To ensure ISO quality compliance, accurate inspection approvals, and account security, live
+        IIR, FIR, VIR, GRN, NCR, DRN, and vendor records are never served from stale cache as live
+        information.
+      </div>
+
+      <div class="offline-actions">
+        <button type="button" class="btn-retry" id="retry-btn">Retry Connection</button>
+      </div>
+
+      <div class="offline-status-text" id="status-detail" aria-live="polite">
+        Waiting for network connectivity to return...
+      </div>
+    </main>
+
+    <script>
+      (function () {
+        var retryBtn = document.getElementById('retry-btn');
+        var badge = document.getElementById('status-badge');
+        var dot = document.getElementById('status-dot');
+        var label = document.getElementById('status-label');
+        var detail = document.getElementById('status-detail');
+        var checking = false;
+        var reloading = false;
+        var onlineTimer = null;
+
+        async function attemptReconnect() {
+          if (checking || reloading) return;
+          checking = true;
+          retryBtn.disabled = true;
+          detail.textContent = 'Checking connection to IKIN QMS...';
+          try {
+            var res = await fetch('/manifest.webmanifest?ping=' + Date.now(), {
+              method: 'HEAD',
+              cache: 'no-store',
+            });
+            if (res && res.ok) {
+              reloading = true;
+              dot.classList.add('is-online');
+              badge.style.background = '#ecfdf5';
+              badge.style.borderColor = '#a7f3d0';
+              badge.style.color = '#065f46';
+              label.textContent = 'Connection Restored';
+              detail.textContent = 'Returning to IKIN QMS...';
+              window.location.reload();
+              return;
+            }
+          } catch (_err) {
+            // Still offline
+          }
+          detail.textContent = 'Still offline. Please check your network connection.';
+          retryBtn.disabled = false;
+          checking = false;
+        }
+
+        function scheduleReconnectCheck() {
+          if (onlineTimer) clearTimeout(onlineTimer);
+          onlineTimer = setTimeout(attemptReconnect, 250);
+        }
+
+        retryBtn.addEventListener('click', attemptReconnect);
+        window.addEventListener('online', scheduleReconnectCheck);
+        if (navigator.onLine) {
+          scheduleReconnectCheck();
+        }
+      })();
+    </script>
+  </body>
+</html>

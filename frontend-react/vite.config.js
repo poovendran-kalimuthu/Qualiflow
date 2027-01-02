@@ -3,6 +3,7 @@ import { execSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { VitePWA } from 'vite-plugin-pwa';
 
 const require = createRequire(import.meta.url);
 const reactDir = path.dirname(require.resolve('react/package.json'));
@@ -24,7 +25,69 @@ function resolveGitBuildMeta() {
 const gitBuildMeta = resolveGitBuildMeta();
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [
+    react(),
+    VitePWA({
+      strategies: 'injectManifest',
+      srcDir: 'src',
+      filename: 'sw.js',
+      registerType: 'prompt',
+      injectRegister: false,
+      includeAssets: [
+        'favicon.png',
+        'ikin-logo.png',
+        'apple-touch-icon-180x180.png',
+        'pwa-192x192.png',
+        'pwa-512x512.png',
+        'pwa-maskable-512x512.png',
+        'offline.html',
+      ],
+      manifest: {
+        id: '/',
+        name: 'IKIN Quality Management System',
+        short_name: 'IKIN QMS',
+        description:
+          'IKIN Quality Management System for IIR, FIR, VIR, GRN, NCR, DRN, CAPA & Traceability workflows.',
+        start_url: '/',
+        scope: '/',
+        display: 'standalone',
+        display_override: ['window-controls-overlay', 'standalone'],
+        orientation: 'any',
+        theme_color: '#502CB6',
+        background_color: '#FFFFFF',
+        categories: ['business', 'productivity', 'utilities'],
+        icons: [
+          {
+            src: '/pwa-192x192.png',
+            sizes: '192x192',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: '/pwa-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: '/pwa-maskable-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
+          },
+        ],
+      },
+      injectManifest: {
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        globIgnores: ['media/**'],
+        maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
+      },
+      devOptions: {
+        enabled: true,
+        type: 'module',
+      },
+    }),
+  ],
   define: {
     __APP_VERSION__: JSON.stringify(gitBuildMeta.version),
     __APP_COMMIT__: JSON.stringify(gitBuildMeta.commit),

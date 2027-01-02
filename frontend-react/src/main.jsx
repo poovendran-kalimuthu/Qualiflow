@@ -8,7 +8,9 @@ import DomainRedirectPage, {
 } from './components/DomainRedirectPage.jsx';
 import { queryClient } from './query/queryClient.js';
 import { initPerfObserver } from './utils/perfMonitor.js';
+import { initPwaRuntime } from './utils/pwaManager.js';
 
+initPwaRuntime();
 const isLegacyDomain = shouldRedirectLegacyDomain();
 if (!isLegacyDomain) {
   initPerfObserver();

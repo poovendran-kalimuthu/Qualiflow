@@ -1,4 +1,5 @@
-import { RefreshCw } from 'lucide-react';
+import { useState } from 'react';
+import { Download, Menu, RefreshCw, X } from 'lucide-react';
 import Sidebar from './Sidebar.jsx';
 
 const BREADCRUMB_MAP = {
@@ -42,6 +43,8 @@ export default function WorkspaceShell({
   banners = null,
   children,
 }) {
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
   const {
     activeSection = 'dashboard',
     selectedTaskCategory = '',
@@ -51,6 +54,9 @@ export default function WorkspaceShell({
     health,
     loading = false,
     realtimeConnected = false,
+    isOnline = true,
+    pwa = null,
+    onInstallApp,
     isComplaintsOnly = false,
     onSelectSection,
     onSelectTaskCategory,
@@ -59,6 +65,7 @@ export default function WorkspaceShell({
 
   const homeSection = isComplaintsOnly ? 'complaints' : 'dashboard';
   const dbConnected = health?.database === 'connected';
+  const effectiveConnected = isOnline && dbConnected;
 
   let trail = BREADCRUMB_MAP[activeSection] || [{ label: 'Workspace' }];
   if (activeSection === 'tasks' && selectedTaskCategory) {
@@ -108,13 +115,38 @@ export default function WorkspaceShell({
     ];
   }
 
+  const showInstallBtn = Boolean(!pwa?.isStandalone && onInstallApp);
+
   return (
     <div className="workspace-shell">
       <div className="workspace-layout is-unified">
-        <Sidebar {...sidebarProps} />
+        {mobileNavOpen && (
+          <div
+            className="sidebar-mobile-backdrop"
+            aria-hidden="true"
+            onClick={() => setMobileNavOpen(false)}
+          />
+        )}
+        <Sidebar
+          {...sidebarProps}
+          pwa={pwa}
+          onInstallApp={onInstallApp}
+          mobileOpen={mobileNavOpen}
+          onCloseMobile={() => setMobileNavOpen(false)}
+        />
         <main className="workspace-main is-unified">
           <nav className="ws-breadcrumb-bar" aria-label="Breadcrumb">
             <div className="ws-breadcrumb-trail">
+              <button
+                type="button"
+                className="ws-mobile-menu-btn"
+                aria-label={mobileNavOpen ? 'Close navigation menu' : 'Open navigation menu'}
+                aria-expanded={mobileNavOpen}
+                onClick={() => setMobileNavOpen((prev) => !prev)}
+              >
+                {mobileNavOpen ? <X size={16} /> : <Menu size={16} />}
+              </button>
+
               <button
                 type="button"
                 className="ws-crumb-link"
@@ -156,21 +188,45 @@ export default function WorkspaceShell({
             </div>
 
             <div className="ws-breadcrumb-actions">
+              {showInstallBtn && (
+                <button
+                  type="button"
+                  className="pwa-install-pill-btn"
+                  onClick={onInstallApp}
+                  title="Install IKIN QMS app on this device"
+                >
+                  <Download size={13} strokeWidth={2.1} aria-hidden="true" />
+                  <span>Install App</span>
+                </button>
+              )}
+
               <span
-                className="ws-sync-pill"
-                title={`API: ${health?.status} · DB: ${health?.database}`}
+                className={`ws-sync-pill ${!isOnline ? 'is-offline' : ''}`}
+                title={
+                  !isOnline
+                    ? 'Device is offline'
+                    : `API: ${health?.status} · DB: ${health?.database}`
+                }
               >
                 <span
                   className={`top-nav-status-dot ${
-                    dbConnected && realtimeConnected
+                    effectiveConnected && realtimeConnected
                       ? 'is-ok'
-                      : dbConnected
+                      : effectiveConnected
                         ? 'is-warn'
                         : 'is-err'
                   }`}
                   aria-hidden="true"
                 />
-                <span>{dbConnected ? (realtimeConnected ? 'Live Sync' : 'Connected') : 'Offline'}</span>
+                <span>
+                  {!isOnline
+                    ? 'Offline'
+                    : dbConnected
+                      ? realtimeConnected
+                        ? 'Live Sync'
+                        : 'Connected'
+                      : 'Reconnecting'}
+                </span>
               </span>
 
               {onRefresh && (
@@ -178,8 +234,8 @@ export default function WorkspaceShell({
                   type="button"
                   className="ws-refresh-btn"
                   onClick={onRefresh}
-                  disabled={loading}
-                  title="Refresh workspace data"
+                  disabled={loading || !isOnline}
+                  title={isOnline ? 'Refresh workspace data' : 'Unavailable while offline'}
                 >
                   <RefreshCw
                     size={13}
