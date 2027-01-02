@@ -23,6 +23,7 @@ import {
 import { getEventsStreamUrl, getStoredToken, qmsApi } from '../api/client.js';
 import { confirmAction } from '../utils/confirmBus.js';
 import { notifyToast, reportAlert } from '../utils/toastBus.js';
+import { SlidingTabList } from './ui/SlidingTabList.jsx';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
 
 const TABS = [
@@ -632,7 +633,11 @@ export default function AutomationCenterPanel({ currentUser }) {
         </div>
       )}
 
-      <div className="ac-tabs" role="tablist" aria-label="Automation Sections">
+      <SlidingTabList
+        activeKey={activeTab}
+        className="ac-tabs"
+        ariaLabel="Automation Sections"
+      >
         {TABS.map((t) => {
           const Icon = t.icon;
           return (
@@ -649,7 +654,7 @@ export default function AutomationCenterPanel({ currentUser }) {
             </button>
           );
         })}
-      </div>
+      </SlidingTabList>
 
       {error && (
         <div className="auth-error" role="alert">

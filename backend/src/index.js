@@ -1,6 +1,7 @@
 import './config/env.js';
 import app from './app.js';
 import { connectDB } from './config/db.js';
+import { syncMaintenanceStateFromDb } from './services/backupLockService.js';
 import { closeAllSseClients } from './utils/realtimeBus.js';
 
 const PORT = Number(process.env.PORT) || 5000;
@@ -39,9 +40,11 @@ function startServer(attempt = 0) {
 
 function start() {
   startServer();
-  connectDB().catch((error) => {
-    console.error(`[ikin DB] Background startup connect error: ${error.message}`);
-  });
+  connectDB()
+    .then(() => syncMaintenanceStateFromDb())
+    .catch((error) => {
+      console.error(`[ikin DB] Background startup connect error: ${error.message}`);
+    });
 }
 
 start();

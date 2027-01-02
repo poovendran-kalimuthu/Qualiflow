@@ -12,6 +12,7 @@ import {
   getTaskReleaseMeta,
   isOrderOrGrnRegisterTask,
 } from '../utils/releaseLabelHelpers.js';
+import { SlidingTabList } from './ui/SlidingTabList.jsx';
 
 const GRN_STATUS_FILTERS = [
   'All',
@@ -163,7 +164,12 @@ export default function GrnRegisterPanel({
           </div>
         </div>
 
-        <div className="ncr-filter-row" role="tablist" aria-label="Filter GRN and Order records by status" style={{ marginBottom: 0 }}>
+        <SlidingTabList
+          activeKey={statusFilter}
+          className="ncr-filter-row"
+          ariaLabel="Filter GRN and Order records by status"
+          style={{ marginBottom: 0 }}
+        >
           {GRN_STATUS_FILTERS.map((st) => {
             const active = statusFilter === st;
             const count =
@@ -187,7 +193,7 @@ export default function GrnRegisterPanel({
               </button>
             );
           })}
-        </div>
+        </SlidingTabList>
       </div>
 
       {loading || isSyncing ? (

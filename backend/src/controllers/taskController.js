@@ -735,9 +735,6 @@ export async function updateMasterReference(req, res, next) {
     if (!value) {
       return res.status(400).json({ error: 'Value is required.' });
     }
-    if (type === 'part' && !linkedValue) {
-      return res.status(400).json({ error: 'Part No is required when adding a Part.' });
-    }
     const normalizedValue = value.toLowerCase();
     const duplicate = await MasterReference.findOne({
       _id: { $ne: existing._id },

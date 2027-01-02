@@ -14,6 +14,7 @@ import CustomSelect from './CustomSelect.jsx';
 import { SyncStatusBadge, TraceabilitySkeletonList } from './SkeletonLoaders.jsx';
 import { formatCapaSummary, getSavedCapaActivities } from '../utils/capaHelpers.js';
 import { getTaskReleaseMeta } from '../utils/releaseLabelHelpers.js';
+import { SlidingTabList } from './ui/SlidingTabList.jsx';
 
 function StageNodeCard({ className = '', onClick, title, children }) {
   if (typeof onClick === 'function') {
@@ -436,7 +437,12 @@ export default function TraceabilityPanel({
           marginBottom: 12,
         }}
       >
-        <div className="ncr-filter-row" style={{ marginBottom: 0 }} role="tablist" aria-label="Filter traceability records">
+        <SlidingTabList
+          activeKey={filterId}
+          className="ncr-filter-row"
+          style={{ marginBottom: 0 }}
+          ariaLabel="Filter traceability records"
+        >
           {TRACE_FILTERS.map((f) => {
             const active = filterId === f.id;
             return (
@@ -452,7 +458,7 @@ export default function TraceabilityPanel({
               </button>
             );
           })}
-        </div>
+        </SlidingTabList>
 
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <div style={{ minWidth: 230 }}>

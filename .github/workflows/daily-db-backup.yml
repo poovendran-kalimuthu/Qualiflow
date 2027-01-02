@@ -1,0 +1,65 @@
+name: Daily QMS MongoDB Automated Backup
+
+on:
+  schedule:
+    # 11:55 PM IST (UTC+05:30) = 18:25 UTC every day
+    - cron: '25 18 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Force a new backup even if today’s scheduled backup already completed'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: qms-mongodb-daily-backup
+  cancel-in-progress: false
+
+jobs:
+  mongodb-backup:
+    name: Backup MongoDB Atlas to Google Drive
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci --omit=dev
+
+      - name: Cache & Install MongoDB Database Tools (mongodump / mongorestore)
+        working-directory: backend
+        run: |
+          node scripts/install-mongo-tools.mjs
+          echo "$(pwd)/.bin/mongo-tools/bin" >> "$GITHUB_PATH"
+          .bin/mongo-tools/bin/mongodump --version
+          .bin/mongo-tools/bin/mongorestore --version
+
+      - name: Execute MongoDB Backup & Verified Google Drive Upload
+        working-directory: backend
+        env:
+          MONGO_URI: ${{ secrets.MONGO_URI }}
+          AUTOMATION_TOKEN_ENCRYPTION_KEY: ${{ secrets.AUTOMATION_TOKEN_ENCRYPTION_KEY }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          GOOGLE_DRIVE_CLIENT_ID: ${{ secrets.GOOGLE_DRIVE_CLIENT_ID }}
+          GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
+          GOOGLE_DRIVE_REDIRECT_URI: ${{ secrets.GOOGLE_DRIVE_REDIRECT_URI }}
+          GOOGLE_DRIVE_REFRESH_TOKEN: ${{ secrets.GOOGLE_DRIVE_REFRESH_TOKEN }}
+          GOOGLE_DRIVE_BACKUP_ROOT_FOLDER_ID: ${{ secrets.GOOGLE_DRIVE_BACKUP_ROOT_FOLDER_ID }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          SMTP_FROM: ${{ secrets.SMTP_FROM }}
+          BACKUP_ALERT_EMAILS: ${{ secrets.BACKUP_ALERT_EMAILS }}
+          BACKUP_FORCE: ${{ github.event.inputs.force || 'false' }}
+        run: node scripts/run-backup.mjs

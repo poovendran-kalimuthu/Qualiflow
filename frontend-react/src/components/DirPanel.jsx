@@ -18,6 +18,7 @@ import {
 import { qmsApi } from '../api/client.js';
 import CustomSelect from './CustomSelect.jsx';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
+import { SlidingTabList } from './ui/SlidingTabList.jsx';
 import {
   downloadConsolidatedDirCsv,
   downloadConsolidatedDirPdfReport,
@@ -865,7 +866,11 @@ export default function DirPanel({
               <span>{bulkDeleteMode ? 'Close Selection' : 'Force Delete'}</span>
             </button>
           )}
-          <div className="dir-view-tabs" role="tablist" aria-label="DIR Views">
+          <SlidingTabList
+            activeKey={activeView}
+            className="dir-view-tabs"
+            ariaLabel="DIR Views"
+          >
             <button
               type="button"
               role="tab"
@@ -887,7 +892,7 @@ export default function DirPanel({
                 <span>Consolidated All-Staff Report</span>
               </button>
             )}
-          </div>
+          </SlidingTabList>
         </div>
       </div>
 

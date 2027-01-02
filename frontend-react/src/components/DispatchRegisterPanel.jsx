@@ -16,6 +16,7 @@ import {
   useFlipListAnimation,
   useSlidingTabIndicator,
 } from '../utils/animations.js';
+import { SlidingTabList } from './ui/SlidingTabList.jsx';
 
 const DISPATCH_FILTERS = ['All', 'Pending for Dispatch Status Update', 'Dispatch Approved'];
 
@@ -213,10 +214,10 @@ export default function DispatchRegisterPanel({
           </div>
         </div>
 
-        <div
+        <SlidingTabList
+          activeKey={statusFilter}
           className="ncr-filter-row"
-          role="tablist"
-          aria-label="Filter dispatch records by status"
+          ariaLabel="Filter dispatch records by status"
           style={{ marginBottom: 0 }}
         >
           {DISPATCH_FILTERS.map((st) => {
@@ -242,7 +243,7 @@ export default function DispatchRegisterPanel({
               </button>
             );
           })}
-        </div>
+        </SlidingTabList>
       </div>
 
       <div className="iir-summary-strip" aria-label="Dispatch summary">

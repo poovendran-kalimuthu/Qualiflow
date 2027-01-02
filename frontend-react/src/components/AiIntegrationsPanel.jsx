@@ -18,6 +18,7 @@ import { qmsApi } from '../api/client.js';
 import { confirmAction } from '../utils/confirmBus.js';
 import { notifyToast, reportAlert } from '../utils/toastBus.js';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
+import { SlidingTabList } from './ui/SlidingTabList.jsx';
 
 const TABS = [
   { id: 'overview', label: 'Overview', icon: Activity },
@@ -336,7 +337,11 @@ export default function AiIntegrationsPanel({ currentUser }) {
         </div>
       </div>
 
-      <div className="ac-tabs" role="tablist" aria-label="AI Integration Sections">
+      <SlidingTabList
+        activeKey={activeTab}
+        className="ac-tabs"
+        ariaLabel="AI Integration Sections"
+      >
         {TABS.map((t) => {
           const Icon = t.icon;
           return (
@@ -353,7 +358,7 @@ export default function AiIntegrationsPanel({ currentUser }) {
             </button>
           );
         })}
-      </div>
+      </SlidingTabList>
 
       {error && (
         <div className="auth-error" role="alert">

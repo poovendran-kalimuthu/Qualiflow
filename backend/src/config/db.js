@@ -52,6 +52,8 @@ function attachConnectionListeners() {
     lastDBError = '';
     reconnectAttempt = 0;
     clearReconnectTimer();
+    console.log('Connected Database:', mongoose.connection.name);
+    console.log('MongoDB Host:', mongoose.connection.host);
   });
 
   mongoose.connection.on('reconnected', () => {

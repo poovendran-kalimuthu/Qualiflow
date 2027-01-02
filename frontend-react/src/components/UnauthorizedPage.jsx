@@ -23,6 +23,7 @@ export default function UnauthorizedPage({
       }}
     >
       <img
+        className="qms-animated-svg"
         src={unauthorizedImg}
         alt="401 Unauthorized Access"
         style={{

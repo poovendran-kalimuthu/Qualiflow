@@ -28,6 +28,7 @@ const SECTION_TITLES = {
   rbac: 'Role Permissions',
   automation: 'Automation Center',
   'ai-integrations': 'AI Integrations',
+  'db-backup': 'Backup & Restore',
   'db-flush': 'Database Flush',
   announcements: 'Announcements',
   support: 'Support Center',
@@ -167,6 +168,9 @@ export default function Navbar({
     }
     if (canManageMcp) {
       pages.push({ id: 'ai-integrations', label: 'AI Integrations', group: 'Administration' });
+    }
+    if (isAdministration) {
+      pages.push({ id: 'db-backup', label: 'Backup & Restore', group: 'Administration' });
     }
     if (canFlushDb) {
       pages.push({ id: 'db-flush', label: 'Database Flush', group: 'Administration' });

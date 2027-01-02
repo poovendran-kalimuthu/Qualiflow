@@ -7,7 +7,11 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
-    "seed": "node src/seed.js"
+    "seed": "node src/seed.js",
+    "build": "node scripts/install-mongo-tools.mjs",
+    "install:mongo-tools": "node scripts/install-mongo-tools.mjs",
+    "backup:run": "node scripts/run-backup.mjs",
+    "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

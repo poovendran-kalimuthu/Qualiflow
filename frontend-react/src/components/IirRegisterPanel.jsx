@@ -9,6 +9,7 @@ import {
 import { TaskTimelineModal } from './TaskTimelineOverview.jsx';
 import { downloadIirPdfReport } from '../utils/iirPdfReport.js';
 import { getTaskReleaseMeta } from '../utils/releaseLabelHelpers.js';
+import { SlidingTabList } from './ui/SlidingTabList.jsx';
 
 const IIR_STATUS_FILTERS = ['All', 'To Do', 'In Progress', 'Pending Approval', 'Approved'];
 
@@ -191,7 +192,12 @@ export default function IirRegisterPanel({
           </div>
         </div>
 
-        <div className="ncr-filter-row" role="tablist" aria-label="Filter inspection reports by status" style={{ marginBottom: 0 }}>
+        <SlidingTabList
+          activeKey={statusFilter}
+          className="ncr-filter-row"
+          ariaLabel="Filter inspection reports by status"
+          style={{ marginBottom: 0 }}
+        >
           {IIR_STATUS_FILTERS.map((st) => {
             const active = statusFilter === st;
             const count =
@@ -215,7 +221,7 @@ export default function IirRegisterPanel({
               </button>
             );
           })}
-        </div>
+        </SlidingTabList>
       </div>
 
       {loading || isSyncing ? (

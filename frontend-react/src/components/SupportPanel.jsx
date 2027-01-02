@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
+import { SlidingTabList } from './ui/SlidingTabList.jsx';
 
 const SUPPORT_CATEGORIES = [
   'Task / Inspection Workflow',
@@ -429,7 +430,11 @@ export default function SupportPanel({
 
       {/* Status + Scope Filters */}
       <div className="support-filters-bar">
-        <div className="ncr-filter-row" role="tablist" aria-label="Filter tickets by status">
+        <SlidingTabList
+          activeKey={statusFilter}
+          className="ncr-filter-row"
+          ariaLabel="Filter tickets by status"
+        >
           {STATUS_TABS.map((st) => {
             const active = statusFilter === st;
             const count =
@@ -450,7 +455,7 @@ export default function SupportPanel({
               </button>
             );
           })}
-        </div>
+        </SlidingTabList>
 
         <div className="support-channel-pills">
           {[

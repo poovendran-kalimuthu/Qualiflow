@@ -10,6 +10,7 @@ export const STALE_TIMES = {
   // P1: Critical operational data
   tasks: 20_000,
   ncrs: 20_000,
+  masterReferences: 20_000,
   // P2: Registers, complaints, announcements
   dirs: 30_000,
   complaints: 30_000,
@@ -65,6 +66,7 @@ export function invalidateBySseScope(client, userScope, scope = 'workspace') {
   const s = String(scope || 'workspace').toLowerCase();
   if (s === 'tasks' || s === 'masters') {
     client.invalidateQueries({ queryKey: qmsQueryKey(userScope, 'tasks') });
+    client.invalidateQueries({ queryKey: qmsQueryKey(userScope, 'masterReferences') });
     return;
   }
   if (s === 'ncrs') {
@@ -124,6 +126,13 @@ export function prefetchSectionQueries(client, userScope, section, flags = {}) {
       prefetchIfNeeded('tasks', (opts) => qmsApi.listTasks({}, opts), STALE_TIMES.tasks);
       prefetchIfNeeded('ncrs', (opts) => qmsApi.listNcrs(opts), STALE_TIMES.ncrs);
     }
+  }
+  if (['masters', 'tasks'].includes(section) && flags.canViewTasks) {
+    prefetchIfNeeded(
+      'masterReferences',
+      (opts) => qmsApi.listMasterReferences(opts),
+      STALE_TIMES.masterReferences
+    );
   }
   if (['dirs', 'approvals', 'reports', 'dashboard'].includes(section) && flags.canViewTasks) {
     prefetchIfNeeded('dirs', (opts) => qmsApi.listDirs(opts), STALE_TIMES.dirs);

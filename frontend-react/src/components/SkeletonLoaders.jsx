@@ -299,3 +299,153 @@ export function DashboardSkeletonView() {
     </div>
   );
 }
+
+export function MastersQuickAddSkeleton({ showPartNo = false }) {
+  return (
+    <div className="mst-add-card skeleton-card" aria-hidden="true">
+      <div className="mst-add-fields">
+        <div className="mst-add-field is-grow">
+          <span className="skeleton-block skeleton-line-sm is-w-100-px" />
+          <span className="skeleton-block mst-skel-input" />
+        </div>
+        {showPartNo && (
+          <div className="mst-add-field is-part-no">
+            <span className="skeleton-block skeleton-line-sm is-w-64" />
+            <span className="skeleton-block mst-skel-input" />
+          </div>
+        )}
+      </div>
+      <span className="skeleton-block mst-skel-cta" />
+    </div>
+  );
+}
+
+export function MastersSubfilterSkeleton() {
+  return (
+    <div className="mst-subfilter-bar skeleton-card" aria-hidden="true">
+      <div className="mst-subfilter-pills">
+        <span className="skeleton-block mst-skel-subpill" />
+        <span className="skeleton-block mst-skel-subpill is-wide" />
+        <span className="skeleton-block mst-skel-subpill is-wide" />
+      </div>
+      <span className="skeleton-block skeleton-line-sm is-w-110-px" />
+    </div>
+  );
+}
+
+export function MastersTableSkeleton({
+  showPartNo = false,
+  canManage = true,
+  count = 6,
+}) {
+  const widths = ['is-w-68', 'is-w-80', 'is-w-60', 'is-w-75', 'is-w-90'];
+  return (
+    <div
+      className="mst-table-wrap"
+      role="status"
+      aria-busy="true"
+      aria-label="Loading master entries"
+    >
+      <table className="mst-table">
+        <thead>
+          <tr>
+            <th style={{ width: 56 }}>#</th>
+            <th>{showPartNo ? 'Part Name' : 'Master Entry'}</th>
+            {showPartNo && <th style={{ width: 220 }}>Part No</th>}
+            <th style={{ width: 140 }}>Updated</th>
+            {canManage && <th style={{ width: 160, textAlign: 'right' }}>Actions</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {Array.from({ length: count }, (_, idx) => (
+            <tr key={`mst-skel-row-${idx}`} className="skeleton-row" aria-hidden="true">
+              <td className="mst-td-num">
+                <span className="skeleton-block skeleton-line-sm" style={{ width: 20 }} />
+              </td>
+              <td>
+                <span
+                  className={`skeleton-block skeleton-line ${widths[idx % widths.length]}`}
+                  style={{ height: 15 }}
+                />
+              </td>
+              {showPartNo && (
+                <td>
+                  <span className="skeleton-block mst-skel-badge" />
+                </td>
+              )}
+              <td className="mst-td-date">
+                <span className="skeleton-block skeleton-line-sm is-w-80" />
+              </td>
+              {canManage && (
+                <td style={{ textAlign: 'right' }}>
+                  <div className="mst-row-actions">
+                    <span className="skeleton-block mst-skel-row-btn" />
+                    <span className="skeleton-block mst-skel-row-btn is-icon" />
+                  </div>
+                </td>
+              )}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export function MastersFormatSkeleton({ canManage = true }) {
+  return (
+    <div
+      className="mst-card skeleton-card"
+      role="status"
+      aria-busy="true"
+      aria-label="Loading formatting variables"
+    >
+      <div className="mst-card-head">
+        <span className="skeleton-block skeleton-title is-w-170-px" style={{ width: 240 }} />
+        <span
+          className="skeleton-block skeleton-line-sm is-w-68"
+          style={{ marginTop: 8, maxWidth: 420 }}
+        />
+      </div>
+
+      <div className="mst-format-grid" aria-hidden="true">
+        {Array.from({ length: 8 }, (_, idx) => (
+          <div key={`mst-fmt-skel-${idx}`} className="iir-cell-field">
+            <span className="skeleton-block skeleton-line-sm is-w-100-px" />
+            <span className="skeleton-block mst-skel-input" style={{ marginTop: 4 }} />
+          </div>
+        ))}
+      </div>
+
+      {canManage && (
+        <div className="mst-card-foot" aria-hidden="true">
+          <span className="skeleton-block mst-skel-cta is-sm" />
+          <span className="skeleton-block mst-skel-cta" style={{ width: 196 }} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function MastersSectionSkeleton({
+  activeTab = 'vendor',
+  canManage = true,
+  rows = 6,
+}) {
+  if (activeTab === 'format') {
+    return <MastersFormatSkeleton canManage={canManage} />;
+  }
+  const showPartNo = activeTab === 'part';
+  return (
+    <div
+      className="mst-workspace"
+      role="status"
+      aria-busy="true"
+      aria-label="Syncing master data"
+    >
+      {canManage && <MastersQuickAddSkeleton showPartNo={showPartNo} />}
+      {showPartNo && <MastersSubfilterSkeleton />}
+      <MastersTableSkeleton showPartNo={showPartNo} canManage={canManage} count={rows} />
+    </div>
+  );
+}

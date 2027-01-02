@@ -25,6 +25,7 @@ const BREADCRUMB_MAP = {
   rbac: [{ label: 'Administration' }, { label: 'Role Permissions' }],
   automation: [{ label: 'Administration' }, { label: 'Automation Center' }],
   'ai-integrations': [{ label: 'Administration' }, { label: 'AI Integrations' }],
+  'db-backup': [{ label: 'Administration' }, { label: 'Backup & Restore' }],
   'db-flush': [{ label: 'Administration' }, { label: 'Database Flush' }],
   announcements: [{ label: 'Announcements' }],
   support: [{ label: 'Support Center' }],

@@ -55,6 +55,7 @@ const ComplaintDetailPage = lazy(() => import('./components/ComplaintDetailPage.
 const AnnouncementsPanel = lazy(() => import('./components/AnnouncementsPanel.jsx'));
 const UsersPanel = lazy(() => import('./components/UsersPanel.jsx'));
 const RbacMatrixPanel = lazy(() => import('./components/RbacMatrixPanel.jsx'));
+const BackupRestorePanel = lazy(() => import('./components/BackupRestorePanel.jsx'));
 const AdminFlushPanel = lazy(() => import('./components/AdminFlushPanel.jsx'));
 const AiIntegrationsPanel = lazy(() => import('./components/AiIntegrationsPanel.jsx'));
 const AutomationCenterPanel = lazy(() => import('./components/AutomationCenterPanel.jsx'));
@@ -241,6 +242,9 @@ export default function App() {
     ) {
       return false;
     }
+    if (section === 'db-backup' && !isAdminRole) {
+      return false;
+    }
     if (section === 'db-flush' && !isAdminRole && !perms?.admin?.flush) {
       return false;
     }
@@ -420,6 +424,19 @@ export default function App() {
     placeholderData: keepPrev,
   });
 
+  const masterReferencesQuery = useQuery({
+    queryKey: qmsQueryKey(userCacheScope, 'masterReferences'),
+    queryFn: ({ signal }) => qmsApi.listMasterReferences({ signal }),
+    enabled:
+      Boolean(userId) &&
+      dbReady &&
+      canViewTasks &&
+      ['masters', 'tasks', 'task-iir'].includes(activeSection),
+    staleTime: STALE_TIMES.masterReferences,
+    gcTime: GC_TIMES.reference,
+    placeholderData: keepPrev,
+  });
+
   const tasks = tasksQuery.data?.data || [];
   const ncrs = ncrsQuery.data?.data || [];
   const dirs = dirsQuery.data?.data || [];
@@ -461,6 +478,7 @@ export default function App() {
         ncrs: ['ncrs', 'tasks'],
         drns: ['ncrs', 'tasks'],
         dirs: ['dirs'],
+        masters: ['masterReferences'],
         complaints: ['complaints'],
         users: ['users'],
         rbac: ['rbac'],
@@ -585,12 +603,24 @@ export default function App() {
     const markConnected = () => setRealtimeConnected(true);
     const handleQmsUpdate = (event) => {
       if (Date.now() - lastMutationAtRef.current < 450) return;
+      let parsed = null;
       let eventScope = 'workspace';
       try {
-        const parsed = event?.data ? JSON.parse(event.data) : null;
+        parsed = event?.data ? JSON.parse(event.data) : null;
         if (parsed?.scope) eventScope = parsed.scope;
       } catch {
         // Fallback to workspace invalidation
+      }
+      if (eventScope === 'maintenance' && parsed?.data) {
+        setHealth((prev) => ({
+          ...prev,
+          maintenanceMode: Boolean(parsed.data.enabled),
+          maintenance: parsed.data,
+        }));
+        return;
+      }
+      if (['backup', 'restore', 'automation'].includes(eventScope)) {
+        return;
       }
       pendingScopes.add(eventScope);
       if (silentSyncTimerRef.current) {
@@ -768,7 +798,9 @@ export default function App() {
         (!canViewUsers && nextSection === 'users') ||
         (!canManageRbac && nextSection === 'rbac') ||
         (!isAdministration &&
-          (nextSection === 'db-flush' || nextSection === 'ai-integrations')) ||
+          (nextSection === 'db-flush' ||
+            nextSection === 'db-backup' ||
+            nextSection === 'ai-integrations')) ||
         (!canManageAutomation && nextSection === 'automation')
       ) {
         nextSection = 'unauthorized';
@@ -1436,7 +1468,9 @@ export default function App() {
       (!canViewUsers && activeSection === 'users') ||
       (!canManageRbac && activeSection === 'rbac') ||
       (!isAdministration &&
-      (activeSection === 'db-flush' || activeSection === 'ai-integrations')) ||
+        (activeSection === 'db-flush' ||
+          activeSection === 'db-backup' ||
+          activeSection === 'ai-integrations')) ||
       (!canManageAutomation && activeSection === 'automation') ||
       (!loading && !canOpenApprovals && activeSection === 'approvals') ||
       (!canViewTraceability && activeSection === 'traceability')
@@ -1540,6 +1574,16 @@ export default function App() {
               {error && (
                 <div className="alert" role="alert">
                   {error}
+                </div>
+              )}
+
+              {!loading && health?.maintenanceMode && (
+                <div className="alert" role="alert" style={{ background: '#fffbeb', borderColor: '#fde68a', color: '#92400e' }}>
+                  <span>
+                    <strong>Maintenance Mode Active:</strong>{' '}
+                    {health?.maintenance?.reason ||
+                      'Complete database restoration is currently underway. Data writes are temporarily paused.'}
+                  </span>
                 </div>
               )}
 
@@ -2318,7 +2362,23 @@ export default function App() {
 
             {currentSection === 'masters' && (
               <div key="masters" className="section-transition">
-                <MastersPanel currentUser={user} />
+                <MastersPanel
+                  currentUser={user}
+                  masterData={masterReferencesQuery.data?.data || null}
+                  loading={Boolean(
+                    loading ||
+                      (masterReferencesQuery.isLoading && !masterReferencesQuery.data)
+                  )}
+                  syncing={masterReferencesQuery.isFetching}
+                  realtimeConnected={realtimeConnected}
+                  lastSyncedAt={masterReferencesQuery.dataUpdatedAt || 0}
+                  onSyncMasters={() => masterReferencesQuery.refetch()}
+                  onMutated={() => {
+                    lastMutationAtRef.current = Date.now();
+                    invalidateBySseScope(queryClient, userCacheScope, 'masters');
+                    return masterReferencesQuery.refetch();
+                  }}
+                />
               </div>
             )}
 
@@ -2331,6 +2391,17 @@ export default function App() {
             {currentSection === 'ai-integrations' && isAdministration && (
               <div key="ai-integrations" className="section-transition">
                 <AiIntegrationsPanel currentUser={user} />
+              </div>
+            )}
+
+            {currentSection === 'db-backup' && isAdministration && (
+              <div key="db-backup" className="section-transition">
+                <BackupRestorePanel
+                  currentUser={user}
+                  onDatabaseRestored={async () => {
+                    await loadWorkspace(false, { scope: 'workspace' });
+                  }}
+                />
               </div>
             )}
 

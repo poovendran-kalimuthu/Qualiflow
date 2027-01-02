@@ -103,6 +103,7 @@ async function request(path, options = {}, retryCount = 0) {
   if (!response.ok) {
     if (
       response.status === 503 &&
+      !payload.maintenanceMode &&
       (payload.apiOffline === true || payload.retryable === true) &&
       retryCount < OFFLINE_RETRY_DELAYS_MS.length
     ) {
@@ -118,6 +119,8 @@ async function request(path, options = {}, retryCount = 0) {
     const err = new Error((payload.error || `Request failed (${response.status})`) + detail);
     err.status = response.status;
     err.apiOffline = Boolean(payload.apiOffline);
+    err.maintenanceMode = Boolean(payload.maintenanceMode);
+    err.restoreId = payload.restoreId || '';
     throw err;
   }
   return payload;
@@ -356,4 +359,89 @@ export const qmsApi = {
   },
   updateMcpSettings: (body) =>
     request('/mcp/settings', { method: 'PUT', body: JSON.stringify(body) }),
+
+  getBackupOverview: () => request('/backups/overview'),
+  getActiveBackup: () => request('/backups/active'),
+  listBackups: (params = {}) => {
+    const searchParams = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') {
+        searchParams.set(key, String(value));
+      }
+    });
+    const qs = searchParams.toString();
+    return request(`/backups/list${qs ? `?${qs}` : ''}`);
+  },
+  triggerManualBackup: (body = {}) =>
+    request('/backups/trigger', { method: 'POST', body: JSON.stringify(body) }),
+  syncDriveBackups: () =>
+    request('/backups/sync-drive', { method: 'POST' }),
+  getBackupDriveAuthUrl: () => request('/backups/drive/auth-url'),
+  recordBackupDriveOpenAudit: (id) =>
+    request(`/backups/${encodeURIComponent(id)}/open-drive-audit`, { method: 'POST' }),
+  downloadBackupArchive: async (id, fallbackFilename = 'QMS_Backup.gz') => {
+    const token = getStoredToken();
+    const res = await fetch(`${API_BASE}/backups/${encodeURIComponent(id)}/download`, {
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+    if (!res.ok) {
+      let msg = `Download failed (${res.status})`;
+      try {
+        const body = await res.json();
+        if (body?.error) msg = body.error;
+      } catch {
+        // Ignore JSON parse fallback
+      }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const disp = res.headers.get('Content-Disposition') || '';
+    const match = disp.match(/filename="([^"]+)"/i);
+    const filename = match?.[1] || fallbackFilename;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return filename;
+  },
+  initiateDatabaseRestore: (body) =>
+    request('/backups/restore', { method: 'POST', body: JSON.stringify(body) }),
+  getActiveRestoreStatus: () => request('/backups/restore/active'),
+  getRestoreStatusById: (restoreId) =>
+    request(`/backups/restore/${encodeURIComponent(restoreId)}/status`),
+  rollbackDatabaseRestore: (restoreId, confirmPhrase = 'RESTORE') =>
+    request(`/backups/restore/${encodeURIComponent(restoreId)}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ confirmPhrase }),
+    }),
+  listRestoreHistory: (params = {}) => {
+    const searchParams = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') {
+        searchParams.set(key, String(value));
+      }
+    });
+    const qs = searchParams.toString();
+    return request(`/backups/restores${qs ? `?${qs}` : ''}`);
+  },
+  listBackupAuditLogs: (params = {}) => {
+    const searchParams = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') {
+        searchParams.set(key, String(value));
+      }
+    });
+    const qs = searchParams.toString();
+    return request(`/backups/audit-logs${qs ? `?${qs}` : ''}`);
+  },
+  disableMaintenanceMode: () =>
+    request('/backups/maintenance/disable', { method: 'POST' }),
+  clearStaleBackupLock: () =>
+    request('/backups/lock/clear', { method: 'POST' }),
 };

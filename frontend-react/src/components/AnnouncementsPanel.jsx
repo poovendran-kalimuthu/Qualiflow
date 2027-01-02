@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
+import { SlidingTabList } from './ui/SlidingTabList.jsx';
 
 const CATEGORIES = [
   'Quality Alert',
@@ -393,7 +394,11 @@ export default function AnnouncementsPanel({
       )}
 
       {/* Filter Tabs */}
-      <div className="ncr-filter-row" role="tablist" aria-label="Filter announcements">
+      <SlidingTabList
+        activeKey={filterTab}
+        className="ncr-filter-row"
+        ariaLabel="Filter announcements"
+      >
         {STATUS_TABS.map((tab) => {
           const active = filterTab === tab;
           const count =
@@ -418,7 +423,7 @@ export default function AnnouncementsPanel({
             </button>
           );
         })}
-      </div>
+      </SlidingTabList>
 
       {/* Announcements List */}
       {loading && announcements.length === 0 ? (

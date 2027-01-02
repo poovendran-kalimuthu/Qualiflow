@@ -3,6 +3,7 @@ import cors from 'cors';
 import compression from 'compression';
 import morgan from 'morgan';
 import { requireAuth } from './middleware/auth.js';
+import { enforceMaintenanceMode } from './middleware/maintenanceMode.js';
 import authRoutes from './routes/authRoutes.js';
 import userRoutes from './routes/userRoutes.js';
 import taskRoutes from './routes/taskRoutes.js';
@@ -12,6 +13,7 @@ import dirRoutes from './routes/dirRoutes.js';
 import healthRoutes from './routes/healthRoutes.js';
 import eventRoutes from './routes/eventRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
+import backupRoutes from './routes/backupRoutes.js';
 import supportRoutes from './routes/supportRoutes.js';
 import complaintRoutes from './routes/complaintRoutes.js';
 import announcementRoutes from './routes/announcementRoutes.js';
@@ -104,6 +106,7 @@ app.get('/', (req, res) => {
 
 app.use('/api/health', healthRoutes);
 app.use('/api/events', requireAuth, eventRoutes);
+app.use('/api', enforceMaintenanceMode);
 app.use('/api/auth', authRoutes);
 app.use('/api/users', requireAuth, userRoutes);
 app.use('/api/rbac', requireAuth, rbacRoutes);
@@ -114,9 +117,10 @@ app.use('/api/support', requireAuth, supportRoutes);
 app.use('/api/complaints', requireAuth, complaintRoutes);
 app.use('/api/announcements', requireAuth, announcementRoutes);
 app.use('/api/automation', automationRoutes);
+app.use('/api/backups', requireAuth, backupRoutes);
 app.use('/api/mcp', mcpAdminRoutes);
 app.use('/', mcpOAuthRoutes);
-app.use('/mcp', mcpRoutes);
+app.use('/mcp', enforceMaintenanceMode, mcpRoutes);
 app.use('/api/admin', requireAuth, adminRoutes);
 
 app.use((req, res) => {

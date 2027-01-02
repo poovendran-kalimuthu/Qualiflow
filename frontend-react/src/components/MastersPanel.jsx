@@ -9,6 +9,7 @@ import {
   Package,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Search,
@@ -18,10 +19,15 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { qmsApi } from '../api/client.js';
+import { getEventsStreamUrl, getStoredToken, qmsApi } from '../api/client.js';
 import { confirmAction } from '../utils/confirmBus.js';
 import { notifyToast } from '../utils/toastBus.js';
-import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
+import { SlidingTabList } from './ui/SlidingTabList.jsx';
+import {
+  MastersSectionSkeleton,
+  SyncStatusBadge,
+} from './SkeletonLoaders.jsx';
+import { useRealtimeRegisterSync } from './RegisterPagination.jsx';
 
 const MASTER_TABS = [
   {
@@ -79,11 +85,23 @@ const DEFAULT_FORMAT_VARS = {
   dirPrefix: 'DIR',
 };
 
-export default function MastersPanel({ currentUser }) {
+export default function MastersPanel({
+  currentUser,
+  masterData = null,
+  loading: parentLoading = false,
+  syncing = false,
+  realtimeConnected = false,
+  lastSyncedAt = 0,
+  onSyncMasters,
+  onMutated,
+}) {
   const [activeTab, setActiveTab] = useState('vendor');
-  const [loading, setLoading] = useState(true);
-  const [items, setItems] = useState([]);
+  const [standaloneLoading, setStandaloneLoading] = useState(!masterData && !onSyncMasters);
+  const [standaloneData, setStandaloneData] = useState(null);
+  const [standaloneSyncedAt, setStandaloneSyncedAt] = useState(0);
   const [formatVars, setFormatVars] = useState(DEFAULT_FORMAT_VARS);
+  const [formatDirty, setFormatDirty] = useState(false);
+
   const [search, setSearch] = useState('');
   const [partFilter, setPartFilter] = useState('all'); // 'all' | 'mapped' | 'missing'
   const [newValue, setNewValue] = useState('');
@@ -108,28 +126,93 @@ export default function MastersPanel({ currentUser }) {
     });
   }, []);
 
-  const loadMasters = useCallback(
+  const loadStandaloneMasters = useCallback(
     async ({ silent = false } = {}) => {
-      if (!silent) setLoading(true);
+      if (!silent) setStandaloneLoading(true);
       try {
         const res = await qmsApi.listMasterReferences();
         const data = res?.data || {};
-        setItems(Array.isArray(data.items) ? data.items : []);
-        if (data.formatVars) {
-          setFormatVars({ ...DEFAULT_FORMAT_VARS, ...data.formatVars });
-        }
+        setStandaloneData(data);
+        setStandaloneSyncedAt(Date.now());
       } catch (err) {
         showErrorToast(err.message || 'Failed to load masters.');
       } finally {
-        if (!silent) setLoading(false);
+        if (!silent) setStandaloneLoading(false);
       }
     },
     [showErrorToast]
   );
 
+  // Standalone fetch & SSE listener when rendered without parent React Query props
   useEffect(() => {
-    loadMasters();
-  }, [loadMasters]);
+    if (onSyncMasters) return undefined;
+    loadStandaloneMasters();
+
+    const token = getStoredToken();
+    const streamUrl = getEventsStreamUrl();
+    if (!token || !streamUrl || typeof EventSource === 'undefined') {
+      return undefined;
+    }
+    const es = new EventSource(streamUrl);
+    const onUpdate = (ev) => {
+      try {
+        const parsed = ev?.data ? JSON.parse(ev.data) : null;
+        if (['tasks', 'masters', 'workspace'].includes(parsed?.scope)) {
+          loadStandaloneMasters({ silent: true });
+        }
+      } catch {
+        // Ignore malformed SSE event
+      }
+    };
+    es.addEventListener('qms-update', onUpdate);
+    return () => {
+      es.removeEventListener('qms-update', onUpdate);
+      es.close();
+    };
+  }, [onSyncMasters, loadStandaloneMasters]);
+
+  const performRealtimeSync = useCallback(async () => {
+    if (typeof onSyncMasters === 'function') {
+      await onSyncMasters();
+    } else {
+      await loadStandaloneMasters({ silent: true });
+    }
+  }, [onSyncMasters, loadStandaloneMasters]);
+
+  const { isSyncing, triggerSync } = useRealtimeRegisterSync(performRealtimeSync);
+
+  const notifyAfterMutation = useCallback(async () => {
+    if (typeof onMutated === 'function') {
+      await onMutated();
+    } else if (typeof onSyncMasters === 'function') {
+      await onSyncMasters();
+    } else {
+      await loadStandaloneMasters({ silent: true });
+    }
+  }, [onMutated, onSyncMasters, loadStandaloneMasters]);
+
+  const resolvedData = masterData || standaloneData;
+  const items = useMemo(
+    () => (Array.isArray(resolvedData?.items) ? resolvedData.items : []),
+    [resolvedData]
+  );
+
+  useEffect(() => {
+    if (resolvedData?.formatVars && !formatDirty) {
+      setFormatVars({ ...DEFAULT_FORMAT_VARS, ...resolvedData.formatVars });
+    }
+  }, [resolvedData?.formatVars, formatDirty]);
+
+  const isInitialLoading = Boolean(
+    !resolvedData && (parentLoading || standaloneLoading)
+  );
+  const showSkeletonBody = Boolean(
+    isInitialLoading || parentLoading || standaloneLoading || isSyncing
+  );
+  const isActivelySyncing = Boolean(
+    isInitialLoading || parentLoading || standaloneLoading || isSyncing || syncing
+  );
+  const effectiveSyncedAt = lastSyncedAt || standaloneSyncedAt;
 
   const countsByType = useMemo(() => {
     const counts = {};
@@ -201,7 +284,7 @@ export default function MastersPanel({ currentUser }) {
         ...(activeTab === 'part' ? { linkedValue: cleanLinked } : {}),
       });
       if (res?.data) {
-        await loadMasters({ silent: true });
+        await notifyAfterMutation();
       }
       setNewValue('');
       setNewLinkedValue('');
@@ -238,7 +321,7 @@ export default function MastersPanel({ currentUser }) {
         ...(row.type === 'part' ? { linkedValue: cleanLinked } : {}),
       });
       if (res?.data) {
-        await loadMasters({ silent: true });
+        await notifyAfterMutation();
       }
       setEditingId('');
       setEditingValue('');
@@ -267,7 +350,7 @@ export default function MastersPanel({ currentUser }) {
     setBusy(true);
     try {
       await qmsApi.deleteMasterReference(row._id);
-      setItems((prev) => prev.filter((item) => item._id !== row._id));
+      await notifyAfterMutation();
       notifyToast({
         type: 'success',
         title: 'Master Entry Deleted',
@@ -298,7 +381,7 @@ export default function MastersPanel({ currentUser }) {
         fileName: file.name,
       });
       const stats = res?.data || {};
-      await loadMasters({ silent: true });
+      await notifyAfterMutation();
       notifyToast({
         type: 'success',
         title: 'Excel Import Complete',
@@ -348,6 +431,8 @@ export default function MastersPanel({ currentUser }) {
       if (res?.data) {
         setFormatVars({ ...DEFAULT_FORMAT_VARS, ...res.data });
       }
+      setFormatDirty(false);
+      await notifyAfterMutation();
       notifyToast({
         type: 'success',
         title: 'Formatting Variables Saved',
@@ -370,6 +455,7 @@ export default function MastersPanel({ currentUser }) {
     });
     if (!confirmed) return;
     setFormatVars(DEFAULT_FORMAT_VARS);
+    setFormatDirty(true);
     notifyToast({
       type: 'info',
       title: 'Defaults Restored',
@@ -378,6 +464,13 @@ export default function MastersPanel({ currentUser }) {
   }
 
   const totalMasterEntries = Object.values(countsByType).reduce((acc, n) => acc + n, 0);
+  const formattedSyncedTime = effectiveSyncedAt
+    ? new Date(effectiveSyncedAt).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    : '';
 
   return (
     <section className="kb-shell" aria-label="Masters Management">
@@ -390,11 +483,17 @@ export default function MastersPanel({ currentUser }) {
             <div className="tm-header-copy">
               <div className="tm-header-title-row">
                 <h1>Masters &amp; Formatting</h1>
-                <span className="tm-header-count-pill" title={`${totalMasterEntries} total entries`}>
-                  {totalMasterEntries}
-                </span>
-                {(loading || busy) && (
-                  <SyncStatusBadge label={busy ? 'Saving...' : 'Syncing masters...'} />
+                {isInitialLoading ? (
+                  <span className="skeleton-block skeleton-count" aria-hidden="true" />
+                ) : (
+                  <span className="tm-header-count-pill" title={`${totalMasterEntries} total entries`}>
+                    {totalMasterEntries}
+                  </span>
+                )}
+                {(isActivelySyncing || busy) && (
+                  <SyncStatusBadge
+                    label={busy ? 'Saving...' : 'Syncing live masters...'}
+                  />
                 )}
               </div>
               <p className="tm-header-subtitle">
@@ -404,6 +503,39 @@ export default function MastersPanel({ currentUser }) {
           </div>
 
           <div className="kb-header-right">
+            {effectiveSyncedAt > 0 && !isInitialLoading && (
+              <span
+                className="mst-live-pill"
+                title={
+                  realtimeConnected
+                    ? `Real-time SSE stream active · Last synced at ${formattedSyncedTime}`
+                    : `Last synced with API at ${formattedSyncedTime}`
+                }
+              >
+                <span
+                  className={`mst-live-dot ${realtimeConnected ? 'is-live' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{realtimeConnected ? `Live · ${formattedSyncedTime}` : `Synced ${formattedSyncedTime}`}</span>
+              </span>
+            )}
+
+            <button
+              type="button"
+              className="btn btn-ghost tm-btn-icon"
+              disabled={isActivelySyncing || busy}
+              title="Sync latest master lists from API"
+              onClick={() => triggerSync()}
+            >
+              <RefreshCw
+                size={14}
+                strokeWidth={1.85}
+                className={isActivelySyncing ? 'qms-spin' : ''}
+                aria-hidden="true"
+              />
+              <span>{isActivelySyncing ? 'Syncing...' : 'Sync'}</span>
+            </button>
+
             {activeTab !== 'format' && (
               <>
                 <div className="kb-search-box">
@@ -414,6 +546,7 @@ export default function MastersPanel({ currentUser }) {
                     type="search"
                     autoComplete="off"
                     aria-label="Search master entries"
+                    disabled={isInitialLoading}
                     placeholder={
                       activeTab === 'part'
                         ? 'Search part name or no...'
@@ -436,7 +569,7 @@ export default function MastersPanel({ currentUser }) {
                     <button
                       type="button"
                       className="btn btn-ghost tm-btn-icon"
-                      disabled={busy}
+                      disabled={busy || showSkeletonBody}
                       title="Download sample CSV template"
                       onClick={handleDownloadSampleTemplate}
                     >
@@ -446,7 +579,7 @@ export default function MastersPanel({ currentUser }) {
                     <button
                       type="button"
                       className="btn btn-ghost tm-btn-icon"
-                      disabled={busy}
+                      disabled={busy || showSkeletonBody}
                       title={
                         activeTab === 'part'
                           ? 'Import Part Names & Part Numbers from Excel (.xlsx) or CSV'
@@ -464,7 +597,11 @@ export default function MastersPanel({ currentUser }) {
           </div>
         </div>
 
-        <div className="mst-tabs-bar" role="tablist" aria-label="Master Categories">
+        <SlidingTabList
+          activeKey={activeTab}
+          className="mst-tabs-bar"
+          ariaLabel="Master Categories"
+        >
           {MASTER_TABS.map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -482,23 +619,35 @@ export default function MastersPanel({ currentUser }) {
                   setNewValue('');
                   setNewLinkedValue('');
                   setPartFilter('all');
+                  triggerSync();
                 }}
               >
                 <Icon size={14} strokeWidth={1.9} aria-hidden="true" />
                 <span>{tab.label}</span>
-                {tab.id !== 'format' && (
-                  <span className="mst-tab-count">{countsByType[tab.id] ?? 0}</span>
-                )}
+                {tab.id !== 'format' &&
+                  (isInitialLoading ? (
+                    <span
+                      className="skeleton-block skeleton-count"
+                      style={{ minWidth: 24, height: 18 }}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <span className="mst-tab-count">{countsByType[tab.id] ?? 0}</span>
+                  ))}
               </button>
             );
           })}
-        </div>
+        </SlidingTabList>
       </div>
 
-      {loading ? (
-        <TasksSkeletonGrid count={4} label="Loading masters" />
+      {showSkeletonBody ? (
+        <MastersSectionSkeleton
+          activeTab={activeTab}
+          canManage={canManageMasters}
+          rows={Math.min(Math.max(filteredItems.length || 6, 4), 10)}
+        />
       ) : activeTab === 'format' ? (
-        <form className="mst-card" onSubmit={handleSaveFormatVars} noValidate>
+        <form className="mst-card section-transition" onSubmit={handleSaveFormatVars} noValidate>
           <div className="mst-card-head">
             <div>
               <h3>Organization &amp; Document Prefixes</h3>
@@ -514,9 +663,10 @@ export default function MastersPanel({ currentUser }) {
                 type="text"
                 disabled={!canManageMasters || busy}
                 value={formatVars.companyName}
-                onChange={(e) =>
-                  setFormatVars((prev) => ({ ...prev, companyName: e.target.value }))
-                }
+                onChange={(e) => {
+                  setFormatDirty(true);
+                  setFormatVars((prev) => ({ ...prev, companyName: e.target.value }));
+                }}
               />
             </div>
             <div className="iir-cell-field">
@@ -526,9 +676,10 @@ export default function MastersPanel({ currentUser }) {
                 type="text"
                 disabled={!canManageMasters || busy}
                 value={formatVars.departmentName}
-                onChange={(e) =>
-                  setFormatVars((prev) => ({ ...prev, departmentName: e.target.value }))
-                }
+                onChange={(e) => {
+                  setFormatDirty(true);
+                  setFormatVars((prev) => ({ ...prev, departmentName: e.target.value }));
+                }}
               />
             </div>
             <div className="iir-cell-field">
@@ -538,9 +689,10 @@ export default function MastersPanel({ currentUser }) {
                 type="text"
                 disabled={!canManageMasters || busy}
                 value={formatVars.iirPrefix}
-                onChange={(e) =>
-                  setFormatVars((prev) => ({ ...prev, iirPrefix: e.target.value.toUpperCase() }))
-                }
+                onChange={(e) => {
+                  setFormatDirty(true);
+                  setFormatVars((prev) => ({ ...prev, iirPrefix: e.target.value.toUpperCase() }));
+                }}
               />
             </div>
             <div className="iir-cell-field">
@@ -550,9 +702,10 @@ export default function MastersPanel({ currentUser }) {
                 type="text"
                 disabled={!canManageMasters || busy}
                 value={formatVars.firPrefix}
-                onChange={(e) =>
-                  setFormatVars((prev) => ({ ...prev, firPrefix: e.target.value.toUpperCase() }))
-                }
+                onChange={(e) => {
+                  setFormatDirty(true);
+                  setFormatVars((prev) => ({ ...prev, firPrefix: e.target.value.toUpperCase() }));
+                }}
               />
             </div>
             <div className="iir-cell-field">
@@ -562,9 +715,10 @@ export default function MastersPanel({ currentUser }) {
                 type="text"
                 disabled={!canManageMasters || busy}
                 value={formatVars.virPrefix}
-                onChange={(e) =>
-                  setFormatVars((prev) => ({ ...prev, virPrefix: e.target.value.toUpperCase() }))
-                }
+                onChange={(e) => {
+                  setFormatDirty(true);
+                  setFormatVars((prev) => ({ ...prev, virPrefix: e.target.value.toUpperCase() }));
+                }}
               />
             </div>
             <div className="iir-cell-field">
@@ -574,9 +728,10 @@ export default function MastersPanel({ currentUser }) {
                 type="text"
                 disabled={!canManageMasters || busy}
                 value={formatVars.ncrPrefix}
-                onChange={(e) =>
-                  setFormatVars((prev) => ({ ...prev, ncrPrefix: e.target.value.toUpperCase() }))
-                }
+                onChange={(e) => {
+                  setFormatDirty(true);
+                  setFormatVars((prev) => ({ ...prev, ncrPrefix: e.target.value.toUpperCase() }));
+                }}
               />
             </div>
             <div className="iir-cell-field">
@@ -586,9 +741,10 @@ export default function MastersPanel({ currentUser }) {
                 type="text"
                 disabled={!canManageMasters || busy}
                 value={formatVars.drnPrefix}
-                onChange={(e) =>
-                  setFormatVars((prev) => ({ ...prev, drnPrefix: e.target.value.toUpperCase() }))
-                }
+                onChange={(e) => {
+                  setFormatDirty(true);
+                  setFormatVars((prev) => ({ ...prev, drnPrefix: e.target.value.toUpperCase() }));
+                }}
               />
             </div>
             <div className="iir-cell-field">
@@ -598,9 +754,10 @@ export default function MastersPanel({ currentUser }) {
                 type="text"
                 disabled={!canManageMasters || busy}
                 value={formatVars.dirPrefix}
-                onChange={(e) =>
-                  setFormatVars((prev) => ({ ...prev, dirPrefix: e.target.value.toUpperCase() }))
-                }
+                onChange={(e) => {
+                  setFormatDirty(true);
+                  setFormatVars((prev) => ({ ...prev, dirPrefix: e.target.value.toUpperCase() }));
+                }}
               />
             </div>
           </div>
@@ -624,7 +781,7 @@ export default function MastersPanel({ currentUser }) {
           )}
         </form>
       ) : (
-        <div className="mst-workspace">
+        <div className="mst-workspace section-transition">
           {canManageMasters && (
             <form className="mst-add-card" onSubmit={handleAddEntry}>
               <div className="mst-add-fields">
@@ -681,21 +838,30 @@ export default function MastersPanel({ currentUser }) {
                 <button
                   type="button"
                   className={`mst-subfilter-pill ${partFilter === 'all' ? 'is-active' : ''}`}
-                  onClick={() => setPartFilter('all')}
+                  onClick={() => {
+                    setPartFilter('all');
+                    triggerSync();
+                  }}
                 >
                   All Parts <span>{partMappingStats.total}</span>
                 </button>
                 <button
                   type="button"
                   className={`mst-subfilter-pill ${partFilter === 'mapped' ? 'is-active' : ''}`}
-                  onClick={() => setPartFilter('mapped')}
+                  onClick={() => {
+                    setPartFilter('mapped');
+                    triggerSync();
+                  }}
                 >
                   With Part No <span>{partMappingStats.mapped}</span>
                 </button>
                 <button
                   type="button"
                   className={`mst-subfilter-pill ${partFilter === 'missing' ? 'is-active' : ''}`}
-                  onClick={() => setPartFilter('missing')}
+                  onClick={() => {
+                    setPartFilter('missing');
+                    triggerSync();
+                  }}
                 >
                   Missing Part No <span>{partMappingStats.missing}</span>
                 </button>

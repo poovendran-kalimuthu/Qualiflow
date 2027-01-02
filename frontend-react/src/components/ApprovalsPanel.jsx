@@ -10,9 +10,12 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Unlock,
   X,
 } from 'lucide-react';
+import Modal from './Modal.jsx';
+import CustomSelect from './CustomSelect.jsx';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
 import { TaskTimelineModal } from './TaskTimelineOverview.jsx';
 import { confirmAction } from '../utils/confirmBus.js';
@@ -40,6 +43,7 @@ import {
   normalizeGrnNumber,
 } from '../utils/releaseLabelHelpers.js';
 import { useSlidingTabIndicator } from '../utils/animations.js';
+import { SlidingTabList } from './ui/SlidingTabList.jsx';
 import { notifyError } from '../utils/toastBus.js';
 
 function isInwardNcrEligible(ncr) {
@@ -70,6 +74,8 @@ export default function ApprovalsPanel({
   dirs = [],
   currentUser,
   loading = false,
+  syncing = false,
+  onSync,
   onApproveTask,
   onReturnTask,
   onReleaseGrn,
@@ -102,6 +108,22 @@ export default function ApprovalsPanel({
   }
   const [viewFilter, setViewFilter] = useState('pending'); // 'pending' | 'completed'
   const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('All');
+  const [priorityFilter, setPriorityFilter] = useState('All');
+  const [vendorFilter, setVendorFilter] = useState('All');
+  const [dateFilter, setDateFilter] = useState('All');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [sortBy, setSortBy] = useState('newest');
+  const [filterModalOpen, setFilterModalOpen] = useState(false);
+  const [draftCategory, setDraftCategory] = useState('All');
+  const [draftPriority, setDraftPriority] = useState('All');
+  const [draftVendor, setDraftVendor] = useState('All');
+  const [draftDate, setDraftDate] = useState('All');
+  const [draftDateFrom, setDraftDateFrom] = useState('');
+  const [draftDateTo, setDraftDateTo] = useState('');
+  const [isFilterSyncing, setIsFilterSyncing] = useState(false);
+  const filterSyncSeqRef = useRef(0);
   const [taskNotesById, setTaskNotesById] = useState({});
   const [releaseOrderNoById, setReleaseOrderNoById] = useState({});
   const [busyTaskId, setBusyTaskId] = useState('');
@@ -267,9 +289,239 @@ export default function ApprovalsPanel({
     return !hasOpenNcr;
   };
 
+  const getPresetDateBounds = (preset) => {
+    const toIso = (d) => {
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      return `${yyyy}-${mm}-${dd}`;
+    };
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    if (preset === 'Today') {
+      const iso = toIso(today);
+      return { from: iso, to: iso };
+    }
+    if (preset === 'Yesterday') {
+      const yest = new Date(today);
+      yest.setDate(yest.getDate() - 1);
+      const iso = toIso(yest);
+      return { from: iso, to: iso };
+    }
+    if (preset === 'Last 7 Days') {
+      const start = new Date(today);
+      start.setDate(start.getDate() - 6);
+      return { from: toIso(start), to: toIso(today) };
+    }
+    if (preset === 'This Month') {
+      const start = new Date(now.getFullYear(), now.getMonth(), 1);
+      return { from: toIso(start), to: toIso(today) };
+    }
+    return { from: '', to: '' };
+  };
+
+  const toDayIso = (raw) => {
+    if (!raw) return '';
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return '';
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+      d.getDate()
+    ).padStart(2, '0')}`;
+  };
+
+  const matchesActiveFilters = (item, kind, flt) => {
+    if (flt.category && flt.category !== 'All') {
+      if (kind === 'dir') {
+        const hasCat = Array.isArray(item?.entries)
+          ? item.entries.some((e) => e.qcCategory === flt.category)
+          : false;
+        if (!hasCat) return false;
+      } else {
+        const cat = item?.category || 'Inward Inspection';
+        if (cat !== flt.category) return false;
+      }
+    }
+    if (flt.priority && flt.priority !== 'All') {
+      if (kind === 'dir') return false;
+      const linked = kind === 'ncr' ? taskById.get(item?.taskId) : null;
+      const prio = (kind === 'ncr' ? linked?.priority : item?.priority) || 'Medium';
+      if (prio !== flt.priority) return false;
+    }
+    if (flt.vendor && flt.vendor !== 'All') {
+      const vendor =
+        kind === 'task'
+          ? item?.details?.vendorName || ''
+          : kind === 'ncr'
+            ? item?.vendorName || ''
+            : '';
+      if (String(vendor).trim() !== flt.vendor) return false;
+    }
+    if (flt.date && flt.date !== 'All') {
+      const rawDate =
+        kind === 'dir'
+          ? item?.reportDate || item?.updatedAt || item?.createdAt
+          : item?.updatedAt || item?.createdAt;
+      const dayStr = toDayIso(rawDate);
+      if (!dayStr) return false;
+      if (flt.date === 'Custom') {
+        if (flt.dateFrom && dayStr < flt.dateFrom) return false;
+        if (flt.dateTo && dayStr > flt.dateTo) return false;
+      } else {
+        const bounds = getPresetDateBounds(flt.date);
+        if (bounds.from && dayStr < bounds.from) return false;
+        if (bounds.to && dayStr > bounds.to) return false;
+      }
+    }
+    return true;
+  };
+
+  const sortApprovalList = (list, kind, sortKey) => {
+    const prioWeight = { High: 0, Medium: 1, Low: 2 };
+    return [...list].sort((a, b) => {
+      if (sortKey === 'oldest') {
+        return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
+      }
+      if (sortKey === 'updated') {
+        return (
+          new Date(b.updatedAt || b.createdAt || 0).getTime() -
+          new Date(a.updatedAt || a.createdAt || 0).getTime()
+        );
+      }
+      if (sortKey === 'priority' && kind !== 'dir') {
+        const pA =
+          prioWeight[
+            (kind === 'ncr' ? taskById.get(a.taskId)?.priority : a.priority) || 'Medium'
+          ] ?? 1;
+        const pB =
+          prioWeight[
+            (kind === 'ncr' ? taskById.get(b.taskId)?.priority : b.priority) || 'Medium'
+          ] ?? 1;
+        if (pA !== pB) return pA - pB;
+      }
+      if (sortKey === 'code') {
+        const refA = String(
+          a.drnNumber || a.ncrNumber || a.iirNumber || a.dirNumber || a.taskCode || ''
+        );
+        const refB = String(
+          b.drnNumber || b.ncrNumber || b.iirNumber || b.dirNumber || b.taskCode || ''
+        );
+        const cmp = refA.localeCompare(refB);
+        if (cmp !== 0) return cmp;
+      }
+      return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+    });
+  };
+
+  const activeFilters = {
+    category: categoryFilter,
+    priority: priorityFilter,
+    vendor: vendorFilter,
+    date: dateFilter,
+    dateFrom,
+    dateTo,
+  };
+
+  const vendorFilterOptions = useMemo(() => {
+    const set = new Set();
+    tasks.forEach((t) => {
+      const v = String(t?.details?.vendorName || '').trim();
+      if (v) set.add(v);
+    });
+    ncrs.forEach((n) => {
+      const v = String(n?.vendorName || '').trim();
+      if (v) set.add(v);
+    });
+    return [
+      { value: 'All', label: 'All Vendors' },
+      ...Array.from(set)
+        .sort((a, b) => a.localeCompare(b))
+        .map((v) => ({ value: v, label: v })),
+    ];
+  }, [tasks, ncrs]);
+
+  const activePopoverFilterCount =
+    (categoryFilter !== 'All' ? 1 : 0) +
+    (priorityFilter !== 'All' ? 1 : 0) +
+    (vendorFilter !== 'All' ? 1 : 0) +
+    (dateFilter !== 'All' ? 1 : 0);
+
+  async function triggerRealtimeFilterSync() {
+    if (typeof onSync !== 'function') return;
+    const seq = ++filterSyncSeqRef.current;
+    setIsFilterSyncing(true);
+    try {
+      await onSync();
+    } finally {
+      if (filterSyncSeqRef.current === seq) {
+        setIsFilterSyncing(false);
+      }
+    }
+  }
+
+  function openFilterModal() {
+    setDraftCategory(categoryFilter);
+    setDraftPriority(priorityFilter);
+    setDraftVendor(vendorFilter);
+    setDraftDate(dateFilter);
+    setDraftDateFrom(dateFrom);
+    setDraftDateTo(dateTo);
+    setFilterModalOpen(true);
+  }
+
+  function handleSelectDraftDatePreset(preset) {
+    setDraftDate(preset);
+    if (preset === 'All') {
+      setDraftDateFrom('');
+      setDraftDateTo('');
+      return;
+    }
+    if (preset === 'Custom') {
+      if (!draftDateFrom && !draftDateTo) {
+        const bounds = getPresetDateBounds('Today');
+        setDraftDateFrom(bounds.from);
+        setDraftDateTo(bounds.to);
+      }
+      return;
+    }
+    const bounds = getPresetDateBounds(preset);
+    setDraftDateFrom(bounds.from);
+    setDraftDateTo(bounds.to);
+  }
+
+  function applyModalFilters() {
+    setCategoryFilter(draftCategory);
+    setPriorityFilter(draftPriority);
+    setVendorFilter(draftVendor);
+    setDateFilter(draftDate);
+    setDateFrom(draftDateFrom);
+    setDateTo(draftDateTo);
+    setFilterModalOpen(false);
+    triggerRealtimeFilterSync();
+  }
+
+  function resetDraftFilters() {
+    setDraftCategory('All');
+    setDraftPriority('All');
+    setDraftVendor('All');
+    setDraftDate('All');
+    setDraftDateFrom('');
+    setDraftDateTo('');
+  }
+
+  function clearAllFilters() {
+    setCategoryFilter('All');
+    setPriorityFilter('All');
+    setVendorFilter('All');
+    setDateFilter('All');
+    setDateFrom('');
+    setDateTo('');
+    setSearch('');
+    triggerRealtimeFilterSync();
+  }
+
   // 2. GRN Approvals: Approved IIRs with no open NCR (or NCR cleared/approved) needing GRN closure
   const grnApprovalItems = useMemo(() => {
-    return tasks
+    const filtered = tasks
       .filter((t) => Boolean(t.iirNumber || t.iirReport))
       .filter((t) => {
         if (viewFilter === 'pending') {
@@ -277,12 +529,26 @@ export default function ApprovalsPanel({
         }
         return Boolean(t.iirReport?.grnClosed);
       })
-      .filter(matchesTaskSearch);
-  }, [tasks, ncrByTaskId, viewFilter, term]);
+      .filter(matchesTaskSearch)
+      .filter((t) => matchesActiveFilters(t, 'task', activeFilters));
+    return sortApprovalList(filtered, 'task', sortBy);
+  }, [
+    tasks,
+    ncrByTaskId,
+    viewFilter,
+    term,
+    categoryFilter,
+    priorityFilter,
+    vendorFilter,
+    dateFilter,
+    dateFrom,
+    dateTo,
+    sortBy,
+  ]);
 
   // 3. IIR / FIR Approvals: Inspector-completed IIR/FIRs awaiting assigned Manager/Engineer verification & approval
   const iirApprovalItems = useMemo(() => {
-    return tasks
+    const filtered = tasks
       .filter((t) => Boolean(t.iirNumber || t.iirReport) && t.category !== 'Vendor-line Inspection')
       .filter((t) => {
         if (viewFilter === 'pending') {
@@ -290,12 +556,27 @@ export default function ApprovalsPanel({
         }
         return t.status === 'Complete' && (isManagerOrAdmin || canApproveSubmittedIir(t, currentUser));
       })
-      .filter(matchesTaskSearch);
-  }, [tasks, viewFilter, term, currentUser, isManagerOrAdmin]);
+      .filter(matchesTaskSearch)
+      .filter((t) => matchesActiveFilters(t, 'task', activeFilters));
+    return sortApprovalList(filtered, 'task', sortBy);
+  }, [
+    tasks,
+    viewFilter,
+    term,
+    currentUser,
+    isManagerOrAdmin,
+    categoryFilter,
+    priorityFilter,
+    vendorFilter,
+    dateFilter,
+    dateFrom,
+    dateTo,
+    sortBy,
+  ]);
 
   // 7. Dispatch Approvals: Vendor-line Inspection (VIR) reports & dispatched parts awaiting Dispatch Approval
   const dispatchApprovalItems = useMemo(() => {
-    return tasks
+    const filtered = tasks
       .filter((t) => t.category === 'Vendor-line Inspection' && Boolean(t.iirNumber || t.iirReport))
       .filter((t) => {
         if (viewFilter === 'pending') {
@@ -303,12 +584,27 @@ export default function ApprovalsPanel({
         }
         return t.status === 'Complete' && (isManagerOrAdmin || canApproveSubmittedIir(t, currentUser));
       })
-      .filter(matchesTaskSearch);
-  }, [tasks, viewFilter, term, currentUser, isManagerOrAdmin]);
+      .filter(matchesTaskSearch)
+      .filter((t) => matchesActiveFilters(t, 'task', activeFilters));
+    return sortApprovalList(filtered, 'task', sortBy);
+  }, [
+    tasks,
+    viewFilter,
+    term,
+    currentUser,
+    isManagerOrAdmin,
+    categoryFilter,
+    priorityFilter,
+    vendorFilter,
+    dateFilter,
+    dateFrom,
+    dateTo,
+    sortBy,
+  ]);
 
   // 4. NCR Approvals: Non-DRN Inward NCR records needing CAPA / approval / disposition
   const ncrApprovalItems = useMemo(() => {
-    return ncrs
+    const filtered = ncrs
       .filter((n) => isInwardNcrEligible(n) && !isDrnRecord(n))
       .filter((n) => {
         if (viewFilter === 'pending') {
@@ -317,15 +613,24 @@ export default function ApprovalsPanel({
         return Boolean(n.grnClosed);
       })
       .filter(matchesNcrSearch)
-      .sort((a, b) => {
-        const rank = (s) => (s === 'Pending Approval' ? 0 : s === 'Review' ? 1 : 2);
-        return rank(a.status) - rank(b.status);
-      });
-  }, [ncrs, viewFilter, term]);
+      .filter((n) => matchesActiveFilters(n, 'ncr', activeFilters));
+    return sortApprovalList(filtered, 'ncr', sortBy);
+  }, [
+    ncrs,
+    viewFilter,
+    term,
+    categoryFilter,
+    priorityFilter,
+    vendorFilter,
+    dateFilter,
+    dateFrom,
+    dateTo,
+    sortBy,
+  ]);
 
   // 5. DRN Approvals: Registered DRNs needing QC Manager verification & approval / GRN closure
   const drnApprovalItems = useMemo(() => {
-    return ncrs
+    const filtered = ncrs
       .filter((n) => isDrnRecord(n))
       .filter((n) => {
         const approvedAndClosed = isDrnApprovedRecord(n) && Boolean(n.grnClosed);
@@ -334,8 +639,21 @@ export default function ApprovalsPanel({
         }
         return approvedAndClosed;
       })
-      .filter(matchesNcrSearch);
-  }, [ncrs, viewFilter, term]);
+      .filter(matchesNcrSearch)
+      .filter((n) => matchesActiveFilters(n, 'ncr', activeFilters));
+    return sortApprovalList(filtered, 'ncr', sortBy);
+  }, [
+    ncrs,
+    viewFilter,
+    term,
+    categoryFilter,
+    priorityFilter,
+    vendorFilter,
+    dateFilter,
+    dateFrom,
+    dateTo,
+    sortBy,
+  ]);
 
   // 6. DIR Approvals: Daily Inspection Reports (Pending Approval or Edit Requests)
   const isPendingDirItem = (d) =>
@@ -362,18 +680,108 @@ export default function ApprovalsPanel({
   };
 
   const dirApprovalItems = useMemo(() => {
-    return dirs
+    const filtered = dirs
       .filter((d) => {
         if (viewFilter === 'pending') return isPendingDirItem(d);
         return d.status === 'Approved' && d.editRequest?.status !== 'Pending';
       })
       .filter(matchesDirSearch)
-      .sort((a, b) => {
-        const rank = (d) =>
-          d.editRequest?.status === 'Pending' ? 0 : d.status === 'Pending Approval' ? 1 : 2;
-        return rank(a) - rank(b);
-      });
-  }, [dirs, viewFilter, term]);
+      .filter((d) => matchesActiveFilters(d, 'dir', activeFilters));
+    return sortApprovalList(filtered, 'dir', sortBy);
+  }, [
+    dirs,
+    viewFilter,
+    term,
+    categoryFilter,
+    priorityFilter,
+    vendorFilter,
+    dateFilter,
+    dateFrom,
+    dateTo,
+    sortBy,
+  ]);
+
+  const draftMatchCount = useMemo(() => {
+    if (!filterModalOpen) return 0;
+    const draftFilters = {
+      category: draftCategory,
+      priority: draftPriority,
+      vendor: draftVendor,
+      date: draftDate,
+      dateFrom: draftDateFrom,
+      dateTo: draftDateTo,
+    };
+    if (effectiveTab === 'grn') {
+      return tasks
+        .filter((t) => Boolean(t.iirNumber || t.iirReport))
+        .filter((t) => (viewFilter === 'pending' ? isGrnReadyTask(t) : Boolean(t.iirReport?.grnClosed)))
+        .filter(matchesTaskSearch)
+        .filter((t) => matchesActiveFilters(t, 'task', draftFilters)).length;
+    }
+    if (effectiveTab === 'iir') {
+      return tasks
+        .filter((t) => Boolean(t.iirNumber || t.iirReport) && t.category !== 'Vendor-line Inspection')
+        .filter((t) =>
+          viewFilter === 'pending'
+            ? t.status === 'Review' && canApproveSubmittedIir(t, currentUser)
+            : t.status === 'Complete' && (isManagerOrAdmin || canApproveSubmittedIir(t, currentUser))
+        )
+        .filter(matchesTaskSearch)
+        .filter((t) => matchesActiveFilters(t, 'task', draftFilters)).length;
+    }
+    if (effectiveTab === 'dispatch') {
+      return tasks
+        .filter((t) => t.category === 'Vendor-line Inspection' && Boolean(t.iirNumber || t.iirReport))
+        .filter((t) =>
+          viewFilter === 'pending'
+            ? t.status === 'Review' && canApproveSubmittedIir(t, currentUser)
+            : t.status === 'Complete' && (isManagerOrAdmin || canApproveSubmittedIir(t, currentUser))
+        )
+        .filter(matchesTaskSearch)
+        .filter((t) => matchesActiveFilters(t, 'task', draftFilters)).length;
+    }
+    if (effectiveTab === 'ncr') {
+      return ncrs
+        .filter((n) => isInwardNcrEligible(n) && !isDrnRecord(n))
+        .filter((n) => (viewFilter === 'pending' ? !n.grnClosed : Boolean(n.grnClosed)))
+        .filter(matchesNcrSearch)
+        .filter((n) => matchesActiveFilters(n, 'ncr', draftFilters)).length;
+    }
+    if (effectiveTab === 'drn') {
+      return ncrs
+        .filter((n) => isDrnRecord(n))
+        .filter((n) => {
+          const approvedAndClosed = isDrnApprovedRecord(n) && Boolean(n.grnClosed);
+          return viewFilter === 'pending' ? !approvedAndClosed : approvedAndClosed;
+        })
+        .filter(matchesNcrSearch)
+        .filter((n) => matchesActiveFilters(n, 'ncr', draftFilters)).length;
+    }
+    return dirs
+      .filter((d) =>
+        viewFilter === 'pending'
+          ? isPendingDirItem(d)
+          : d.status === 'Approved' && d.editRequest?.status !== 'Pending'
+      )
+      .filter(matchesDirSearch)
+      .filter((d) => matchesActiveFilters(d, 'dir', draftFilters)).length;
+  }, [
+    filterModalOpen,
+    effectiveTab,
+    viewFilter,
+    tasks,
+    ncrs,
+    dirs,
+    term,
+    currentUser,
+    isManagerOrAdmin,
+    draftCategory,
+    draftPriority,
+    draftVendor,
+    draftDate,
+    draftDateFrom,
+    draftDateTo,
+  ]);
 
   const pendingTaskCount = tasks.filter(isPendingTaskApproval).length;
   const pendingGrnCount = tasks.filter(isGrnReadyTask).length;
@@ -850,140 +1258,273 @@ export default function ApprovalsPanel({
 
   return (
     <section className="panel" aria-label="QC Manager Approvals">
-      <div className="panel-header ncr-header-bar">
-        <div>
-          <div className="iir-band-title">
-            <h2>QC Manager Approvals</h2>
-            {totalBadgeCount > 0 && (
-              <span className="iir-balance-pill is-warn">
-                {totalBadgeCount} pending
-              </span>
+      <div className="tm-sticky-header">
+        <div className="panel-header ncr-header-bar">
+          <div>
+            <div className="iir-band-title">
+              <h2>QC Manager Approvals</h2>
+              {totalBadgeCount > 0 && (
+                <span className="iir-balance-pill is-warn">
+                  {totalBadgeCount} pending
+                </span>
+              )}
+            </div>
+            <p className="panel-subtitle">
+              Manage {releaseTabMeta.searchToken} releases, IIR reviews, NCR dispositions, DRN
+              approvals, and Daily QC Work Logs (DIR).
+            </p>
+          </div>
+
+          <div className="kb-header-right">
+            {(loading || syncing || isFilterSyncing) && (
+              <SyncStatusBadge label="Syncing approvals..." />
             )}
-          </div>
-          <p className="panel-subtitle">
-            Manage {releaseTabMeta.searchToken} releases, IIR reviews, NCR dispositions, DRN approvals,
-            and Daily QC Work Logs (DIR).
-          </p>
-        </div>
 
-        <div className="kb-header-right">
-          {loading && <SyncStatusBadge label="Syncing approvals..." />}
-
-          <div className="kb-search-box">
-            <span className="kb-search-icon" aria-hidden="true">
-              <Search size={15} strokeWidth={1.75} />
-            </span>
-            <input
-              type="search"
-              autoComplete="off"
-              aria-label="Search approvals"
-              placeholder="Search task, GRN, Order #, IIR, NCR, DRN, DIR..."
-              value={search}
-              disabled={loading}
-              onChange={(e) => setSearch(e.target.value)}
-            />
+            <div className="kb-search-box">
+              <span className="kb-search-icon" aria-hidden="true">
+                <Search size={15} strokeWidth={1.75} />
+              </span>
+              <input
+                type="search"
+                autoComplete="off"
+                aria-label="Search approvals"
+                placeholder="Search task, GRN, Order #, IIR, NCR, DRN, DIR..."
+                value={search}
+                disabled={loading}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
           </div>
         </div>
-      </div>
 
-      <div className="approvals-toolbar">
-        <div
-          className="approvals-tabs"
-          role="tablist"
-          aria-label="Approval queues"
-        >
-          {isManagerOrAdmin && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveTab === 'grn'}
-              className={`approvals-tab ${effectiveTab === 'grn' ? 'is-active' : ''}`}
-              onClick={() => setActiveTab('grn')}
-            >
-              <span>{releaseTabMeta.tabLabel}</span>
-              <span className="ncr-filter-count">{pendingGrnCount}</span>
-            </button>
-          )}
-
-          {!isVendorEngineerLimited && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveTab === 'iir'}
-              className={`approvals-tab ${effectiveTab === 'iir' ? 'is-active' : ''}`}
-              onClick={() => setActiveTab('iir')}
-            >
-              <span>{isManagerOrAdmin ? '2. IIR / FIR Approvals' : 'IIR / FIR Approvals'}</span>
-              <span className="ncr-filter-count">{pendingIirCount}</span>
-            </button>
-          )}
-
-          {isManagerOrAdmin && (
-            <>
+        <div className="approvals-toolbar">
+          <SlidingTabList
+            activeKey={effectiveTab}
+            className="approvals-tabs"
+            ariaLabel="Approval queues"
+          >
+            {isManagerOrAdmin && (
               <button
                 type="button"
                 role="tab"
-                aria-selected={effectiveTab === 'ncr'}
-                className={`approvals-tab ${effectiveTab === 'ncr' ? 'is-active' : ''}`}
-                onClick={() => setActiveTab('ncr')}
+                aria-selected={effectiveTab === 'grn'}
+                className={`approvals-tab ${effectiveTab === 'grn' ? 'is-active' : ''}`}
+                onClick={() => setActiveTab('grn')}
               >
-                <span>3. NCR Approvals</span>
-                <span className="ncr-filter-count">{pendingNcrCount}</span>
+                <span>{releaseTabMeta.tabLabel}</span>
+                <span className="ncr-filter-count">{pendingGrnCount}</span>
               </button>
+            )}
 
+            {!isVendorEngineerLimited && (
               <button
                 type="button"
                 role="tab"
-                aria-selected={effectiveTab === 'drn'}
-                className={`approvals-tab ${effectiveTab === 'drn' ? 'is-active' : ''}`}
-                onClick={() => setActiveTab('drn')}
+                aria-selected={effectiveTab === 'iir'}
+                className={`approvals-tab ${effectiveTab === 'iir' ? 'is-active' : ''}`}
+                onClick={() => setActiveTab('iir')}
               >
-                <span>4. DRN Approvals</span>
-                <span className="ncr-filter-count">{pendingDrnCount}</span>
+                <span>{isManagerOrAdmin ? '2. IIR / FIR Approvals' : 'IIR / FIR Approvals'}</span>
+                <span className="ncr-filter-count">{pendingIirCount}</span>
               </button>
+            )}
 
+            {isManagerOrAdmin && (
+              <>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveTab === 'ncr'}
+                  className={`approvals-tab ${effectiveTab === 'ncr' ? 'is-active' : ''}`}
+                  onClick={() => setActiveTab('ncr')}
+                >
+                  <span>3. NCR Approvals</span>
+                  <span className="ncr-filter-count">{pendingNcrCount}</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveTab === 'drn'}
+                  className={`approvals-tab ${effectiveTab === 'drn' ? 'is-active' : ''}`}
+                  onClick={() => setActiveTab('drn')}
+                >
+                  <span>4. DRN Approvals</span>
+                  <span className="ncr-filter-count">{pendingDrnCount}</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveTab === 'dir'}
+                  className={`approvals-tab ${effectiveTab === 'dir' ? 'is-active' : ''}`}
+                  onClick={() => setActiveTab('dir')}
+                >
+                  <span>5. DIR Approvals</span>
+                  <span className="ncr-filter-count">{pendingDirCount}</span>
+                </button>
+              </>
+            )}
+
+            {isManagerOrAdmin && (
               <button
                 type="button"
                 role="tab"
-                aria-selected={effectiveTab === 'dir'}
-                className={`approvals-tab ${effectiveTab === 'dir' ? 'is-active' : ''}`}
-                onClick={() => setActiveTab('dir')}
+                aria-selected={effectiveTab === 'dispatch'}
+                className={`approvals-tab ${effectiveTab === 'dispatch' ? 'is-active' : ''}`}
+                onClick={() => setActiveTab('dispatch')}
               >
-                <span>5. DIR Approvals</span>
-                <span className="ncr-filter-count">{pendingDirCount}</span>
+                <span>6. VIR Approvals</span>
+                <span className="ncr-filter-count">{pendingDispatchCount}</span>
               </button>
-            </>
-          )}
-
-          {isManagerOrAdmin && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveTab === 'dispatch'}
-              className={`approvals-tab ${effectiveTab === 'dispatch' ? 'is-active' : ''}`}
-              onClick={() => setActiveTab('dispatch')}
-            >
-              <span>6. VIR Approvals</span>
-              <span className="ncr-filter-count">{pendingDispatchCount}</span>
-            </button>
-          )}
+            )}
+          </SlidingTabList>
         </div>
 
-        <div className="ncr-filter-row" style={{ marginBottom: 0 }}>
-          <button
-            type="button"
-            className={`ncr-filter-tab ${viewFilter === 'pending' ? 'is-active' : ''}`}
-            onClick={() => setViewFilter('pending')}
-          >
-            Pending
-          </button>
-          <button
-            type="button"
-            className={`ncr-filter-tab ${viewFilter === 'completed' ? 'is-active' : ''}`}
-            onClick={() => setViewFilter('completed')}
-          >
-            Approved / Closed
-          </button>
+        <div className="tm-filter-bar" role="region" aria-label="Approvals filters and sorting">
+          <div className="tm-simple-toolbar">
+            <SlidingTabList
+              activeKey={viewFilter}
+              className="tm-view-tabs-bar tm-stage-underline-tabs"
+              ariaLabel="Approval status"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewFilter === 'pending'}
+                className={`tm-view-tab ${viewFilter === 'pending' ? 'is-active' : ''}`}
+                onClick={() => {
+                  setViewFilter('pending');
+                  triggerRealtimeFilterSync();
+                }}
+              >
+                <span>Pending</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewFilter === 'completed'}
+                className={`tm-view-tab ${viewFilter === 'completed' ? 'is-active' : ''}`}
+                onClick={() => {
+                  setViewFilter('completed');
+                  triggerRealtimeFilterSync();
+                }}
+              >
+                <span>Approved / Closed</span>
+              </button>
+            </SlidingTabList>
+
+            <div className="tm-simple-controls">
+              <button
+                type="button"
+                className={`tm-filter-trigger ${filterModalOpen ? 'is-open' : ''} ${
+                  activePopoverFilterCount > 0 ? 'has-active' : ''
+                }`}
+                aria-haspopup="dialog"
+                aria-expanded={filterModalOpen}
+                onClick={openFilterModal}
+              >
+                <SlidersHorizontal size={14} strokeWidth={1.85} aria-hidden="true" />
+                <span>Filter</span>
+                {activePopoverFilterCount > 0 && (
+                  <span className="tm-filter-badge">{activePopoverFilterCount}</span>
+                )}
+              </button>
+
+              <div className="tm-sort-select">
+                <CustomSelect
+                  ariaLabel="Sort approvals by"
+                  value={sortBy}
+                  searchable={false}
+                  triggerPrefix="Sort By:"
+                  menuClassName="tm-compact-select-menu"
+                  options={[
+                    { value: 'newest', label: 'Newest First' },
+                    { value: 'oldest', label: 'Oldest First' },
+                    { value: 'updated', label: 'Recently Updated' },
+                    { value: 'priority', label: 'Priority (High → Low)' },
+                    { value: 'code', label: 'Ref Code (A → Z)' },
+                  ]}
+                  onChange={(val) => {
+                    setSortBy(val || 'newest');
+                    triggerRealtimeFilterSync();
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+
+          {(activePopoverFilterCount > 0 || search.trim().length > 0) && (
+            <div className="tm-active-chips">
+              {categoryFilter !== 'All' && (
+                <button
+                  type="button"
+                  className="tm-active-chip"
+                  onClick={() => {
+                    setCategoryFilter('All');
+                    triggerRealtimeFilterSync();
+                  }}
+                >
+                  <span>Category: {categoryFilter}</span>
+                  <X size={12} aria-hidden="true" />
+                </button>
+              )}
+              {priorityFilter !== 'All' && (
+                <button
+                  type="button"
+                  className="tm-active-chip"
+                  onClick={() => {
+                    setPriorityFilter('All');
+                    triggerRealtimeFilterSync();
+                  }}
+                >
+                  <span>Priority: {priorityFilter}</span>
+                  <X size={12} aria-hidden="true" />
+                </button>
+              )}
+              {vendorFilter !== 'All' && (
+                <button
+                  type="button"
+                  className="tm-active-chip"
+                  onClick={() => {
+                    setVendorFilter('All');
+                    triggerRealtimeFilterSync();
+                  }}
+                >
+                  <span>Vendor: {vendorFilter}</span>
+                  <X size={12} aria-hidden="true" />
+                </button>
+              )}
+              {dateFilter !== 'All' && (
+                <button
+                  type="button"
+                  className="tm-active-chip"
+                  onClick={() => {
+                    setDateFilter('All');
+                    setDateFrom('');
+                    setDateTo('');
+                    triggerRealtimeFilterSync();
+                  }}
+                >
+                  <span>
+                    Date:{' '}
+                    {dateFilter === 'Custom'
+                      ? `${dateFrom || '…'} → ${dateTo || '…'}`
+                      : dateFilter}
+                  </span>
+                  <X size={12} aria-hidden="true" />
+                </button>
+              )}
+              <button
+                type="button"
+                className="tm-filter-clear-link"
+                onClick={clearAllFilters}
+              >
+                <RotateCcw size={12} strokeWidth={1.85} aria-hidden="true" />
+                <span>Clear all</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -993,7 +1534,7 @@ export default function ApprovalsPanel({
           const isDispatchTab = effectiveTab === 'dispatch';
           const isIirTab = true;
           const list = isDispatchTab ? dispatchApprovalItems : iirApprovalItems;
-          if (loading) {
+          if (loading || isFilterSyncing) {
             return (
               <TasksSkeletonGrid
                 count={6}
@@ -1333,7 +1874,7 @@ export default function ApprovalsPanel({
 
       {/* 2. GRN / Order Approvals */}
       {isManagerOrAdmin && effectiveTab === 'grn' &&
-        (loading ? (
+        (loading || isFilterSyncing ? (
           <TasksSkeletonGrid count={6} label="Loading release approvals" />
         ) : grnApprovalItems.length === 0 ? (
           <div className="empty-state">
@@ -1574,7 +2115,7 @@ export default function ApprovalsPanel({
 
       {/* 4. NCR Approvals */}
       {effectiveTab === 'ncr' &&
-        (loading ? (
+        (loading || isFilterSyncing ? (
           <TasksSkeletonGrid count={6} label="Loading NCR approvals" />
         ) : ncrApprovalItems.length === 0 ? (
           <div className="empty-state">
@@ -1592,7 +2133,7 @@ export default function ApprovalsPanel({
 
       {/* 5. DRN Approvals */}
       {effectiveTab === 'drn' &&
-        (loading ? (
+        (loading || isFilterSyncing ? (
           <TasksSkeletonGrid count={6} label="Loading DRN approvals" />
         ) : drnApprovalItems.length === 0 ? (
           <div className="empty-state">
@@ -1610,7 +2151,7 @@ export default function ApprovalsPanel({
 
       {/* 6. DIR Approvals */}
       {effectiveTab === 'dir' &&
-        (loading ? (
+        (loading || isFilterSyncing ? (
           <TasksSkeletonGrid count={6} label="Loading DIR approvals" />
         ) : dirApprovalItems.length === 0 ? (
           <div className="empty-state">
@@ -2056,6 +2597,179 @@ export default function ApprovalsPanel({
         }}
         onOpenIir={onOpenIir}
       />
+
+      <Modal
+        open={filterModalOpen}
+        label="Filter Approvals"
+        cardClassName="tm-filter-modal-card"
+        onClose={() => setFilterModalOpen(false)}
+      >
+        <div className="tm-filter-modal-head">
+          <div className="tm-filter-modal-title-wrap">
+            <span className="tm-filter-modal-icon" aria-hidden="true">
+              <SlidersHorizontal size={16} strokeWidth={2} />
+            </span>
+            <div>
+              <h3>Filter Approvals</h3>
+              <p className="tm-filter-modal-sub">
+                Narrow down approvals by inspection category, priority, vendor, or date range.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="tm-filter-close-btn"
+            aria-label="Close filter modal"
+            onClick={() => setFilterModalOpen(false)}
+          >
+            <X size={16} strokeWidth={2} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="tm-filter-modal-body">
+          <div className="tm-filter-section">
+            <span className="tm-filter-section-label">Inspection Category</span>
+            <div className="tm-filter-pills" role="group" aria-label="Inspection Category">
+              {[
+                { value: 'All', label: 'All Categories' },
+                { value: 'Inward Inspection', label: 'Inward Inspection' },
+                { value: 'Device Inspection', label: 'Device Inspection' },
+                { value: 'Vendor-line Inspection', label: 'Vendor - line QC' },
+              ].map((cat) => (
+                <button
+                  key={cat.value}
+                  type="button"
+                  className={`tm-filter-pill ${draftCategory === cat.value ? 'is-active' : ''}`}
+                  onClick={() => setDraftCategory(cat.value)}
+                >
+                  <span>{cat.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="tm-filter-section">
+            <span className="tm-filter-section-label">Priority</span>
+            <div className="tm-priority-segment" role="group" aria-label="Priority">
+              {[
+                { value: 'All', label: 'All Priorities', dot: null },
+                { value: 'High', label: 'High', dot: 'is-high' },
+                { value: 'Medium', label: 'Medium', dot: 'is-medium' },
+                { value: 'Low', label: 'Low', dot: 'is-low' },
+              ].map((p) => (
+                <button
+                  key={p.value}
+                  type="button"
+                  className={`tm-priority-seg-btn ${draftPriority === p.value ? 'is-active' : ''}`}
+                  onClick={() => setDraftPriority(p.value)}
+                >
+                  {p.dot && <span className={`tm-priority-dot ${p.dot}`} aria-hidden="true" />}
+                  <span>{p.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="tm-filter-section">
+            <span className="tm-filter-section-label">Date Range</span>
+            <div className="tm-filter-pills" role="group" aria-label="Date Range Presets">
+              {[
+                { value: 'All', label: 'All Dates' },
+                { value: 'Today', label: 'Today' },
+                { value: 'Yesterday', label: 'Yesterday' },
+                { value: 'Last 7 Days', label: 'Last 7 Days' },
+                { value: 'This Month', label: 'This Month' },
+                { value: 'Custom', label: 'Custom Range' },
+              ].map((d) => (
+                <button
+                  key={d.value}
+                  type="button"
+                  className={`tm-filter-pill ${draftDate === d.value ? 'is-active' : ''}`}
+                  onClick={() => handleSelectDraftDatePreset(d.value)}
+                >
+                  {d.label}
+                </button>
+              ))}
+            </div>
+            <div className="tm-date-range-inputs">
+              <div className="tm-filter-field">
+                <span>From Date</span>
+                <input
+                  type="date"
+                  aria-label="Filter from date"
+                  className="tm-filter-date-input"
+                  value={draftDateFrom}
+                  max={draftDateTo || undefined}
+                  onChange={(e) => {
+                    setDraftDate('Custom');
+                    setDraftDateFrom(e.target.value);
+                  }}
+                />
+              </div>
+              <div className="tm-filter-field">
+                <span>To Date</span>
+                <input
+                  type="date"
+                  aria-label="Filter to date"
+                  className="tm-filter-date-input"
+                  value={draftDateTo}
+                  min={draftDateFrom || undefined}
+                  onChange={(e) => {
+                    setDraftDate('Custom');
+                    setDraftDateTo(e.target.value);
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="tm-filter-section">
+            <div className="tm-filter-field">
+              <span>Vendor</span>
+              <CustomSelect
+                ariaLabel="Filter by vendor"
+                value={draftVendor}
+                options={vendorFilterOptions}
+                inlineSearch
+                onChange={(val) => setDraftVendor(val || 'All')}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="tm-filter-modal-foot">
+          <div className="tm-filter-modal-foot-left">
+            <span className="tm-filter-result-count">
+              <strong>{draftMatchCount}</strong> matching item
+              {draftMatchCount === 1 ? '' : 's'}
+            </span>
+            <button
+              type="button"
+              className="tm-filter-clear-link"
+              onClick={resetDraftFilters}
+            >
+              <RotateCcw size={12} strokeWidth={1.85} aria-hidden="true" />
+              <span>Reset all</span>
+            </button>
+          </div>
+          <div className="tm-filter-modal-foot-actions">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => setFilterModalOpen(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn-kb-new"
+              onClick={applyModalFilters}
+            >
+              Apply Filters
+            </button>
+          </div>
+        </div>
+      </Modal>
     </section>
   );
 }

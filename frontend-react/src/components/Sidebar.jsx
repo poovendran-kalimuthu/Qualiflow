@@ -10,6 +10,7 @@ import {
   Cloud,
   Cpu,
   Database,
+  DatabaseBackup,
   Factory,
   FileBarChart2,
   FileCheck2,
@@ -192,11 +193,14 @@ export default function Sidebar({
     if (canManageMcp) {
       items.push({ id: 'ai-integrations', label: 'AI Integrations', icon: Bot });
     }
+    if (isAdministration) {
+      items.push({ id: 'db-backup', label: 'Backup & Restore', icon: DatabaseBackup });
+    }
     if (canFlushDb) {
       items.push({ id: 'db-flush', label: 'Database Flush', icon: Database });
     }
     return items;
-  }, [canManageUsers, canManageRbac, canOpenAutomation, canManageMcp, canFlushDb]);
+  }, [canManageUsers, canManageRbac, canOpenAutomation, canManageMcp, isAdministration, canFlushDb]);
 
   const query = navSearch.trim().toLowerCase();
 
@@ -631,6 +635,7 @@ export default function Sidebar({
                       activeSection === 'rbac' ||
                       activeSection === 'automation' ||
                       activeSection === 'ai-integrations' ||
+                      activeSection === 'db-backup' ||
                       activeSection === 'db-flush'
                       ? 'active'
                       : ''

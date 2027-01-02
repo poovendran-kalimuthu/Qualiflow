@@ -188,6 +188,7 @@ export async function getDriveAuthUrlHandler(req, res, next) {
     const url = generateDriveAuthUrl({
       organizationId,
       userEmail: normalizeEmail(req.user?.email || ''),
+      returnTo: req.query?.returnTo === '/admin/database-backup' ? '/admin/database-backup' : '/automation',
     });
     return res.json({ data: { url } });
   } catch (error) {
@@ -200,16 +201,20 @@ export async function googleDriveOAuthCallback(req, res) {
     /\/+$/,
     ''
   );
+  let safeReturnPath = '/automation';
   try {
     const { code, state, error } = req.query;
     if (error) {
-      return res.redirect(`${frontendBase}/automation?drive=error&reason=${encodeURIComponent(String(error))}`);
+      return res.redirect(`${frontendBase}${safeReturnPath}?drive=error&reason=${encodeURIComponent(String(error))}`);
     }
-    await handleDriveOAuthCallback({ code, state });
-    return res.redirect(`${frontendBase}/automation?drive=connected`);
+    const result = await handleDriveOAuthCallback({ code, state });
+    if (result?.returnTo === '/admin/database-backup') {
+      safeReturnPath = '/admin/database-backup';
+    }
+    return res.redirect(`${frontendBase}${safeReturnPath}?drive=connected`);
   } catch (err) {
     return res.redirect(
-      `${frontendBase}/automation?drive=error&reason=${encodeURIComponent(err.message || 'oauth_failed')}`
+      `${frontendBase}${safeReturnPath}?drive=error&reason=${encodeURIComponent(err.message || 'oauth_failed')}`
     );
   }
 }

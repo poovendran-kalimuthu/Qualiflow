@@ -113,20 +113,45 @@ export function useSlidingTabIndicator(containerRef, activeKey) {
       const activeBtn =
         el.querySelector('[aria-selected="true"]') || el.querySelector('.is-active');
       if (!activeBtn) {
-        setIndicator((prev) => ({ ...prev, ready: false }));
+        setIndicator((prev) => (prev.ready ? { ...prev, ready: false } : prev));
         return;
       }
-      setIndicator({
-        left: activeBtn.offsetLeft,
-        top: activeBtn.offsetTop + activeBtn.offsetHeight - 2.5,
-        width: activeBtn.offsetWidth,
-        ready: true,
+      const nextLeft = activeBtn.offsetLeft;
+      const nextTop = activeBtn.offsetTop + activeBtn.offsetHeight - 2;
+      const nextWidth = activeBtn.offsetWidth;
+      setIndicator((prev) => {
+        if (
+          prev.ready &&
+          prev.left === nextLeft &&
+          prev.top === nextTop &&
+          prev.width === nextWidth
+        ) {
+          return prev;
+        }
+        return {
+          left: nextLeft,
+          top: nextTop,
+          width: nextWidth,
+          ready: true,
+        };
       });
     }
 
     measure();
+    const rafId = window.requestAnimationFrame(measure);
     window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
+
+    let observer = null;
+    if (typeof window.ResizeObserver === 'function') {
+      observer = new window.ResizeObserver(measure);
+      observer.observe(el);
+    }
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', measure);
+      if (observer) observer.disconnect();
+    };
   }, [containerRef, activeKey]);
 
   return indicator;

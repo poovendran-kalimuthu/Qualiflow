@@ -50,6 +50,7 @@ import { downloadIirPdfReport } from '../utils/iirPdfReport.js';
 import { getTaskOverview } from '../utils/taskTimeline.js';
 import { isValidGrnNumber, normalizeGrnNumber } from '../utils/releaseLabelHelpers.js';
 import { useSlidingTabIndicator } from '../utils/animations.js';
+import { SlidingTabList } from './ui/SlidingTabList.jsx';
 import {
   canAssignerDeleteTask,
   canUserWorkOnTask,
@@ -2626,10 +2627,10 @@ export default function TasksPanel({
       {/* Simple SaaS Task Manager Toolbar: Underline Stage Tabs + Filter + Sort By + View By */}
       <div className="tm-filter-bar" role="region" aria-label="Task Manager filters and view options">
         <div className="tm-simple-toolbar">
-          <div
+          <SlidingTabList
+            activeKey={statusFilter}
             className="tm-view-tabs-bar tm-stage-underline-tabs"
-            role="tablist"
-            aria-label="Filter tasks by workflow stage"
+            ariaLabel="Filter tasks by workflow stage"
           >
             {['All', ...TASK_STAGES].map((st) => {
               const active = statusFilter === st;
@@ -2652,7 +2653,7 @@ export default function TasksPanel({
                 </button>
               );
             })}
-          </div>
+          </SlidingTabList>
 
           <div className="tm-simple-controls">
             <button

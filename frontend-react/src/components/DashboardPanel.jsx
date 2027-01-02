@@ -21,6 +21,7 @@ export default function DashboardPanel({
       }}
     >
       <img
+        className="qms-animated-svg"
         src={underConstructionImg}
         alt={title}
         style={{

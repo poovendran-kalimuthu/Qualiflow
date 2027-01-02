@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { SyncStatusBadge, TasksSkeletonGrid } from './SkeletonLoaders.jsx';
 import { useFlipListAnimation } from '../utils/animations.js';
+import { SlidingTabList } from './ui/SlidingTabList.jsx';
 
 const RECORD_TYPES = [
   'Customer Complaint',
@@ -230,7 +231,11 @@ export default function ComplaintsPanel({
 
       {/* Filter Bar */}
       <div className="support-filters-bar">
-        <div className="ncr-filter-row" role="tablist" aria-label="Filter complaints by status">
+        <SlidingTabList
+          activeKey={statusFilter}
+          className="ncr-filter-row"
+          ariaLabel="Filter complaints by status"
+        >
           {STATUS_TABS.map((st) => {
             const active = statusFilter === st;
             const count =
@@ -251,7 +256,7 @@ export default function ComplaintsPanel({
               </button>
             );
           })}
-        </div>
+        </SlidingTabList>
 
         <div className="support-channel-pills">
           {['All', ...RECORD_TYPES].map((rt) => (

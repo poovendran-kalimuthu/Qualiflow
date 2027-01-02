@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { ensureDBConnected, getDBStatus, getLastDBError } from '../config/db.js';
+import { getInMemoryMaintenanceMode } from '../middleware/maintenanceMode.js';
 
 const router = Router();
 
@@ -13,10 +14,13 @@ router.get('/', async (req, res) => {
   }
   const dbStatus = getDBStatus();
   const dbError = getLastDBError();
+  const maintenance = getInMemoryMaintenanceMode();
   res.json({
     service: 'ikin QMS API',
     status: 'ok',
     database: dbStatus,
+    maintenanceMode: maintenance.enabled,
+    ...(maintenance.enabled ? { maintenance } : {}),
     ...(dbError ? { dbError } : {}),
     timestamp: new Date().toISOString(),
   });
